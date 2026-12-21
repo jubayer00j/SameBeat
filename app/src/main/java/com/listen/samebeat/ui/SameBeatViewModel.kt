@@ -20,6 +20,7 @@ import com.listen.samebeat.data.remote.AlreadyInRoomException
 import com.listen.samebeat.data.remote.AuthResult
 import com.listen.samebeat.data.remote.InvalidRoomPasswordException
 import com.listen.samebeat.data.remote.PasswordRequiredException
+import com.listen.samebeat.playback.PlaybackDiagnostics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +48,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val playbackMode: StateFlow<PlaybackMode> = container.playbackController.playbackMode
     val positionMs: StateFlow<Long> = container.playbackController.positionMs
     val durationMs: StateFlow<Long> = container.playbackController.durationMs
+    val isActuallyPlaying: StateFlow<Boolean> = container.playbackController.isActuallyPlaying
+    val isBuffering: StateFlow<Boolean> = container.playbackController.isBuffering
+    val playbackDiagnostics: StateFlow<PlaybackDiagnostics> = container.playbackController.diagnostics
 
     val recentRooms: StateFlow<List<RecentRoomItem>> = container.database.recentRoomDao()
         .observeRecent()

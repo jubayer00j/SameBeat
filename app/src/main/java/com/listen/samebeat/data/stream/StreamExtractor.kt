@@ -40,6 +40,8 @@ data class StreamSource(
     val headers: Map<String, String> = emptyMap(),
     val durationMs: Long = 0L,
     val clientId: StreamClientId = StreamClientId.ANDROID_VR,
+    val mimeType: String = "",
+    val probeHttpCode: Int? = null,
     val expiresAtMs: Long = System.currentTimeMillis() + DEFAULT_TTL_MS
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs >= expiresAtMs
@@ -51,7 +53,26 @@ data class StreamSource(
     }
 }
 
+data class AudioCandidate(
+    val url: String,
+    val mimeType: String,
+    val bitrate: Int,
+    val audioChannels: Int = 2,
+    val isMuxed: Boolean = false
+)
+
+data class ProbeResult(
+    val isPlayable: Boolean,
+    val httpCode: Int?,
+    val contentType: String?,
+    val bytesRead: Int,
+    val failureReason: String? = null
+)
+
 interface StreamExtractor {
+    val lastProbeHttpCode: Int?
+    val lastProbeError: String?
+
     suspend fun resolve(
         track: Track,
         audioOnly: Boolean,
@@ -66,13 +87,18 @@ interface StreamExtractor {
 /**
  * Sustainable multi-client YouTube / YouTube Music stream resolver:
  * Ordered fallback chain:
- *   1) ANDROID_VR (direct unencrypted adaptive audio/video, fast & unthrottled)
- *   2) IOS (direct adaptive & HLS/MP4 fallback)
+ *   1) ANDROID_VR (direct unencrypted adaptive audio/video)
+ *   2) IOS (direct adaptive & MP4 fallback)
  *   3) TVHTML5_SIMPLY_EMBEDDED_PLAYER (embed fallback)
  *   4) NewPipeExtractor v0.26.5 (full web JS cipher & n-parameter deobfuscation fallback)
  *
- * Includes conservative 25-minute TTL cache with instant invalidation on HTTP 403/410/416/IO errors.
- * NEVER plays synthetic/placeholder audio when stream resolution fails.
+ * Key audio reliability guarantees:
+ *  - Strictly prefers stereo AAC (`audio/mp4` / `mp4a`, e.g. itag 140) for universal Android 8.1+
+ *    hardware decoding; rejects unsupported surround codecs (`ec-3`, `ac-3`, `dts`, `iamf`, >2ch)
+ *    that cause ExoPlayer to advance silently with zero audio output.
+ *  - Verifies every candidate URL with a fast byte-range probe (`Range: bytes=0-1023`) checking
+ *    HTTP 200/206 + `audio/` or `video/` Content-Type + non-empty payload before returning it.
+ *  - NEVER plays synthetic/placeholder audio when stream resolution fails.
  */
 class YouTubeStreamExtractor : StreamExtractor {
 
@@ -83,11 +109,26 @@ class YouTubeStreamExtractor : StreamExtractor {
         .followSslRedirects(true)
         .build()
 
+    private val probeHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val streamCache = ConcurrentHashMap<String, StreamSource>()
 
     @Volatile
     private var newPipeInitialized = false
+
+    @Volatile
+    override var lastProbeHttpCode: Int? = null
+        private set
+
+    @Volatile
+    override var lastProbeError: String? = null
+        private set
 
     private fun cacheKey(trackId: String, audioOnly: Boolean, dataSaver: Boolean): String =
         "$trackId|${if (audioOnly) "A" else "V"}|${if (dataSaver) "DS" else "HQ"}"
@@ -95,7 +136,7 @@ class YouTubeStreamExtractor : StreamExtractor {
     override fun invalidateCache(trackId: String) {
         val prefix = "$trackId|"
         streamCache.keys.filter { it.startsWith(prefix) }.forEach { streamCache.remove(it) }
-        Log.d(TAG, "Invalidated stream cache for track=$trackId")
+        runCatching { Log.d(TAG, "Invalidated stream cache for track=$trackId") }
     }
 
     private fun ensureNewPipeInitialized() {
@@ -120,8 +161,14 @@ class YouTubeStreamExtractor : StreamExtractor {
             return@withContext Result.failure(IllegalArgumentException("Track has an empty ID."))
         }
 
-        // Direct http(s) media URL passthrough
+        // Direct http(s) media URL passthrough (still probed!)
         if (rawId.startsWith("http://") || rawId.startsWith("https://")) {
+            val probe = probeStreamUrl(rawId, StreamSource.DEFAULT_STREAM_USER_AGENT, emptyMap())
+            if (!probe.isPlayable) {
+                return@withContext Result.failure(
+                    IllegalStateException("Direct URL probe failed (${probe.failureReason})")
+                )
+            }
             val uri = Uri.parse(rawId)
             return@withContext Result.success(
                 StreamSource(
@@ -129,7 +176,9 @@ class YouTubeStreamExtractor : StreamExtractor {
                     audioUri = uri,
                     videoUri = if (audioOnly) null else uri,
                     durationMs = track.durationMs,
-                    clientId = StreamClientId.DIRECT_URL
+                    clientId = StreamClientId.DIRECT_URL,
+                    mimeType = probe.contentType.orEmpty(),
+                    probeHttpCode = probe.httpCode
                 )
             )
         }
@@ -138,8 +187,31 @@ class YouTubeStreamExtractor : StreamExtractor {
         if (!bypassCache) {
             val cached = streamCache[key]
             if (cached != null && !cached.isExpired() && cached.clientId !in excludedClients) {
-                Log.i(TAG, "[SameBeatPlayback] Cache hit track=$rawId client=${cached.clientId.label} audioOnly=$audioOnly")
-                return@withContext Result.success(cached)
+                val quickProbe = probeStreamUrl(
+                    url = cached.audioUri.toString(),
+                    userAgent = cached.userAgent,
+                    headers = cached.headers
+                )
+                if (quickProbe.isPlayable) {
+                    val refreshed = cached.copy(probeHttpCode = quickProbe.httpCode)
+                    streamCache[key] = refreshed
+                    runCatching {
+                        Log.i(
+                            TAG,
+                            "[SameBeatPlayback] Cache hit verified track=$rawId client=${cached.clientId.label} " +
+                                "mime=${cached.mimeType} http=${quickProbe.httpCode}"
+                        )
+                    }
+                    return@withContext Result.success(refreshed)
+                } else {
+                    streamCache.remove(key)
+                    runCatching {
+                        Log.w(
+                            TAG,
+                            "[SameBeatPlayback] Cached stream stale for $rawId (${quickProbe.failureReason}); re-resolving"
+                        )
+                    }
+                }
             }
         }
 
@@ -159,7 +231,8 @@ class YouTubeStreamExtractor : StreamExtractor {
                     "deviceModel" to "Quest 3",
                     "osName" to "Android",
                     "osVersion" to "12L"
-                )
+                ),
+                sendWebOriginOnStream = false
             ),
             PlayerClientConfig(
                 id = StreamClientId.IOS,
@@ -172,7 +245,8 @@ class YouTubeStreamExtractor : StreamExtractor {
                     "deviceModel" to "iPhone16,2",
                     "osName" to "iPhone",
                     "osVersion" to "18.3.2.22D82"
-                )
+                ),
+                sendWebOriginOnStream = false
             ),
             PlayerClientConfig(
                 id = StreamClientId.TVHTML5_EMBED,
@@ -181,7 +255,8 @@ class YouTubeStreamExtractor : StreamExtractor {
                 userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
                 clientNameHeader = "85",
                 extraFields = emptyMap(),
-                includeThirdPartyEmbed = true
+                includeThirdPartyEmbed = true,
+                sendWebOriginOnStream = true
             )
         )
 
@@ -191,14 +266,17 @@ class YouTubeStreamExtractor : StreamExtractor {
             if (res.isSuccess) {
                 val source = res.getOrThrow()
                 streamCache[key] = source
-                Log.i(
-                    TAG,
-                    "[SameBeatPlayback] Resolved track=$rawId client=${cfg.id.label} audioOnly=$audioOnly durMs=${source.durationMs}"
-                )
+                runCatching {
+                    Log.i(
+                        TAG,
+                        "[SameBeatPlayback] Resolved+probed track=$rawId client=${cfg.id.label} " +
+                            "mime=${source.mimeType} http=${source.probeHttpCode} durMs=${source.durationMs}"
+                    )
+                }
                 return@withContext Result.success(source)
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "failed"
-                Log.w(TAG, "[SameBeatPlayback] Client ${cfg.id.label} failed for $rawId: $msg")
+                runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${cfg.id.label} failed for $rawId: $msg") }
                 errors.add("${cfg.id.label}: $msg")
             }
         }
@@ -209,21 +287,24 @@ class YouTubeStreamExtractor : StreamExtractor {
             if (npResult.isSuccess) {
                 val source = npResult.getOrThrow()
                 streamCache[key] = source
-                Log.i(
-                    TAG,
-                    "[SameBeatPlayback] Resolved track=$rawId client=${StreamClientId.NEWPIPE_WEB.label} audioOnly=$audioOnly durMs=${source.durationMs}"
-                )
+                runCatching {
+                    Log.i(
+                        TAG,
+                        "[SameBeatPlayback] Resolved+probed track=$rawId client=${StreamClientId.NEWPIPE_WEB.label} " +
+                            "mime=${source.mimeType} http=${source.probeHttpCode} durMs=${source.durationMs}"
+                    )
+                }
                 return@withContext Result.success(source)
             } else {
                 val err = npResult.exceptionOrNull()?.message ?: "NewPipe extraction failed"
-                Log.w(TAG, "[SameBeatPlayback] Client NewPipeExtractor failed for $rawId: $err")
+                runCatching { Log.w(TAG, "[SameBeatPlayback] Client NewPipeExtractor failed for $rawId: $err") }
                 errors.add("NewPipe: $err")
             }
         }
 
         Result.failure(
             IllegalStateException(
-                "Could not load stream for \"${track.title}\". ${errors.lastOrNull() ?: "No playable source found"}"
+                "Could not load playable stream for \"${track.title}\". ${errors.lastOrNull() ?: "No playable source found"}"
             )
         )
     }
@@ -276,7 +357,7 @@ class YouTubeStreamExtractor : StreamExtractor {
         httpClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}")
+                throw IllegalStateException("Player API HTTP ${resp.code}")
             }
             val json = JsonParser.parseString(body).asJsonObject
             val statusObj = json.getAsJsonObject("playabilityStatus")
@@ -289,53 +370,96 @@ class YouTubeStreamExtractor : StreamExtractor {
             val streamingData = json.getAsJsonObject("streamingData")
                 ?: throw IllegalStateException("Missing streamingData")
 
-            val audioCandidates = mutableListOf<InnerTubeFormat>()
-            val muxedCandidates = mutableListOf<InnerTubeFormat>()
+            val allAudioCandidates = mutableListOf<AudioCandidate>()
+            val muxedVideoCandidates = mutableListOf<InnerTubeFormat>()
 
             streamingData.getAsJsonArray("adaptiveFormats")?.forEach { el ->
                 val f = parseDirectFormat(el.asJsonObject) ?: return@forEach
-                if (f.mimeType.startsWith("audio/")) audioCandidates.add(f)
+                if (f.mimeType.startsWith("audio/", ignoreCase = true)) {
+                    allAudioCandidates.add(
+                        AudioCandidate(
+                            url = f.url,
+                            mimeType = f.mimeType,
+                            bitrate = f.bitrate,
+                            audioChannels = f.audioChannels,
+                            isMuxed = false
+                        )
+                    )
+                }
             }
             streamingData.getAsJsonArray("formats")?.forEach { el ->
                 val f = parseDirectFormat(el.asJsonObject) ?: return@forEach
-                if (f.mimeType.startsWith("video/")) muxedCandidates.add(f)
+                if (f.mimeType.startsWith("video/", ignoreCase = true)) {
+                    muxedVideoCandidates.add(f)
+                    allAudioCandidates.add(
+                        AudioCandidate(
+                            url = f.url,
+                            mimeType = f.mimeType,
+                            bitrate = f.bitrate,
+                            audioChannels = f.audioChannels,
+                            isMuxed = true
+                        )
+                    )
+                }
             }
 
-            val preferredAudio = audioCandidates.filter {
-                val m = it.mimeType.lowercase()
-                m.contains("mp4") || m.contains("m4a") || m.contains("webm") || m.contains("opus")
-            }.ifEmpty { audioCandidates }
+            val rankedAudio = rankAudioCandidates(allAudioCandidates, dataSaver)
+            if (rankedAudio.isEmpty()) {
+                throw IllegalStateException("Only ciphered or unsupported codecs returned")
+            }
 
-            val bestAudio = if (dataSaver) {
-                preferredAudio.sortedBy { it.bitrate }
-                    .firstOrNull { it.bitrate >= 48_000 } ?: preferredAudio.firstOrNull()
+            val streamHeaders = if (cfg.sendWebOriginOnStream) {
+                mapOf(
+                    "Origin" to "https://www.youtube.com",
+                    "Referer" to "https://www.youtube.com/",
+                    "Accept" to "*/*"
+                )
             } else {
-                preferredAudio.maxByOrNull { it.bitrate }
-            } ?: muxedCandidates.firstOrNull()
-                ?: throw IllegalStateException("Only ciphered or empty formats returned")
+                mapOf("Accept" to "*/*")
+            }
+
+            // Probe top ranked stereo candidates (preferring audio/mp4 AAC first) until one passes 200/206 + audio/*
+            var verifiedCandidate: AudioCandidate? = null
+            var verifiedProbe: ProbeResult? = null
+            var lastFailure = "Probe failed"
+
+            for (candidate in rankedAudio.take(3)) {
+                val probe = probeStreamUrl(candidate.url, cfg.userAgent, streamHeaders)
+                if (probe.isPlayable) {
+                    verifiedCandidate = candidate
+                    verifiedProbe = probe
+                    break
+                } else {
+                    lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
+                }
+            }
+
+            val chosenAudio = verifiedCandidate
+                ?: throw IllegalStateException("Stream probe rejected (${lastFailure})")
 
             val bestVideo = if (!audioOnly) {
-                muxedCandidates
+                muxedVideoCandidates
                     .filter { it.mimeType.contains("mp4", true) }
                     .sortedBy { it.height }
                     .lastOrNull { it.height <= if (dataSaver) 480 else 720 }
-                    ?: muxedCandidates.firstOrNull()
+                    ?: muxedVideoCandidates.firstOrNull()
             } else null
 
             val durationSec = json.getAsJsonObject("videoDetails")
                 ?.get("lengthSeconds")?.asString?.toLongOrNull() ?: 0L
 
+            val finalMime = chosenAudio.mimeType.ifBlank { verifiedProbe?.contentType.orEmpty() }
+
             StreamSource(
                 trackId = videoId,
-                audioUri = Uri.parse(bestAudio.url),
+                audioUri = Uri.parse(chosenAudio.url),
                 videoUri = bestVideo?.url?.let { Uri.parse(it) },
                 userAgent = cfg.userAgent,
-                headers = mapOf(
-                    "Origin" to "https://www.youtube.com",
-                    "Referer" to "https://www.youtube.com/"
-                ),
+                headers = streamHeaders,
                 durationMs = durationSec * 1000L,
                 clientId = cfg.id,
+                mimeType = finalMime,
+                probeHttpCode = verifiedProbe?.httpCode,
                 expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
             )
         }
@@ -350,9 +474,69 @@ class YouTubeStreamExtractor : StreamExtractor {
         val url = "https://www.youtube.com/watch?v=$videoId"
         val info = StreamInfo.getInfo(ServiceList.YouTube, url)
 
-        val audioStreams = info.audioStreams.filter { !it.content.isNullOrBlank() }
-        val selectedAudio = pickBestNewPipeAudio(audioStreams, dataSaver)
-            ?: throw IllegalStateException("No playable audio streams returned")
+        val candidates = mutableListOf<AudioCandidate>()
+        info.audioStreams
+            .filter { !it.content.isNullOrBlank() }
+            .forEach { s: AudioStream ->
+                val mime = buildString {
+                    append(s.format?.mimeType.orEmpty())
+                    val codec = s.codec.orEmpty()
+                    if (codec.isNotBlank() && !s.format?.mimeType.orEmpty().contains("codecs", ignoreCase = true)) {
+                        append("; codecs=\"$codec\"")
+                    }
+                }
+                candidates.add(
+                    AudioCandidate(
+                        url = s.content,
+                        mimeType = mime,
+                        bitrate = (s.averageBitrate.takeIf { it > 0 } ?: 128) * 1000,
+                        audioChannels = 2,
+                        isMuxed = false
+                    )
+                )
+            }
+        info.videoStreams
+            .filter { !it.content.isNullOrBlank() && it.format?.mimeType?.contains("mp4", true) == true }
+            .forEach { v: VideoStream ->
+                candidates.add(
+                    AudioCandidate(
+                        url = v.content,
+                        mimeType = v.format?.mimeType ?: "video/mp4",
+                        bitrate = 128_000,
+                        audioChannels = 2,
+                        isMuxed = true
+                    )
+                )
+            }
+
+        val rankedAudio = rankAudioCandidates(candidates, dataSaver)
+        if (rankedAudio.isEmpty()) {
+            throw IllegalStateException("No playable Android audio streams returned by NewPipe")
+        }
+
+        val headers = mapOf(
+            "Origin" to "https://www.youtube.com",
+            "Referer" to "https://www.youtube.com/",
+            "Accept" to "*/*"
+        )
+
+        var chosenAudio: AudioCandidate? = null
+        var chosenProbe: ProbeResult? = null
+        var lastFailure = "Probe failed"
+
+        for (candidate in rankedAudio.take(3)) {
+            val probe = probeStreamUrl(candidate.url, OkHttpNewPipeDownloader.USER_AGENT, headers)
+            if (probe.isPlayable) {
+                chosenAudio = candidate
+                chosenProbe = probe
+                break
+            } else {
+                lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
+            }
+        }
+
+        val verifiedAudio = chosenAudio
+            ?: throw IllegalStateException("NewPipe stream probe rejected ($lastFailure)")
 
         val selectedVideo: VideoStream? = if (!audioOnly) {
             val muxed = info.videoStreams
@@ -364,32 +548,71 @@ class YouTubeStreamExtractor : StreamExtractor {
         val durationMs = if (info.duration > 0L) info.duration * 1000L else 0L
         StreamSource(
             trackId = videoId,
-            audioUri = Uri.parse(selectedAudio.content),
+            audioUri = Uri.parse(verifiedAudio.url),
             videoUri = selectedVideo?.content?.let { Uri.parse(it) },
             userAgent = OkHttpNewPipeDownloader.USER_AGENT,
-            headers = mapOf(
-                "Origin" to "https://www.youtube.com",
-                "Referer" to "https://www.youtube.com/"
-            ),
+            headers = headers,
             durationMs = durationMs,
             clientId = StreamClientId.NEWPIPE_WEB,
+            mimeType = verifiedAudio.mimeType.ifBlank { chosenProbe?.contentType.orEmpty() },
+            probeHttpCode = chosenProbe?.httpCode,
             expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
         )
     }
 
-    private fun pickBestNewPipeAudio(streams: List<AudioStream>, dataSaver: Boolean): AudioStream? {
-        if (streams.isEmpty()) return null
-        val preferred = streams.filter {
-            val mime = it.format?.mimeType.orEmpty().lowercase()
-            mime.contains("mp4") || mime.contains("m4a") || mime.contains("webm") || mime.contains("opus")
-        }.ifEmpty { streams }
+    /**
+     * Performs a fast byte-range probe (`Range: bytes=0-1023`) to verify the resolved URL
+     * returns HTTP 200/206 with an actual `audio/` or `video/` Content-Type and non-empty body.
+     */
+    private fun probeStreamUrl(
+        url: String,
+        userAgent: String,
+        headers: Map<String, String>
+    ): ProbeResult {
+        return try {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .get()
+                .header("User-Agent", userAgent)
+                .header("Range", "bytes=0-1023")
+            headers.forEach { (k, v) ->
+                if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            probeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val code = resp.code
+                val contentType = resp.header("Content-Type")
+                val buf = ByteArray(1024)
+                val bytesRead = if (code == 200 || code == 206) {
+                    runCatching { resp.body?.byteStream()?.read(buf) ?: 0 }.getOrDefault(0)
+                } else 0
 
-        return if (dataSaver) {
-            preferred.sortedBy { it.averageBitrate.takeIf { b -> b > 0 } ?: 128 }
-                .firstOrNull { (it.averageBitrate.takeIf { b -> b > 0 } ?: 128) >= 48 }
-                ?: preferred.first()
-        } else {
-            preferred.maxByOrNull { it.averageBitrate } ?: preferred.first()
+                lastProbeHttpCode = code
+                val playable = isValidProbeResponse(code, contentType, bytesRead)
+                val reason = if (playable) null else {
+                    "HTTP $code, contentType=${contentType ?: "none"}, bytes=$bytesRead"
+                }
+                lastProbeError = reason
+                ProbeResult(
+                    isPlayable = playable,
+                    httpCode = code,
+                    contentType = contentType,
+                    bytesRead = bytesRead,
+                    failureReason = reason
+                )
+            }
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: e.javaClass.simpleName
+            lastProbeHttpCode = null
+            lastProbeError = msg
+            ProbeResult(
+                isPlayable = false,
+                httpCode = null,
+                contentType = null,
+                bytesRead = 0,
+                failureReason = msg
+            )
         }
     }
 
@@ -402,14 +625,22 @@ class YouTubeStreamExtractor : StreamExtractor {
         val mime = obj.get("mimeType")?.asString.orEmpty()
         val bitrate = obj.get("bitrate")?.asInt ?: 0
         val height = obj.get("height")?.asInt ?: 0
-        return InnerTubeFormat(url = url, mimeType = mime, bitrate = bitrate, height = height)
+        val audioChannels = obj.get("audioChannels")?.asInt ?: 2
+        return InnerTubeFormat(
+            url = url,
+            mimeType = mime,
+            bitrate = bitrate,
+            height = height,
+            audioChannels = audioChannels
+        )
     }
 
     private data class InnerTubeFormat(
         val url: String,
         val mimeType: String,
         val bitrate: Int,
-        val height: Int
+        val height: Int,
+        val audioChannels: Int
     )
 
     private data class PlayerClientConfig(
@@ -419,7 +650,8 @@ class YouTubeStreamExtractor : StreamExtractor {
         val userAgent: String,
         val clientNameHeader: String,
         val extraFields: Map<String, Any>,
-        val includeThirdPartyEmbed: Boolean = false
+        val includeThirdPartyEmbed: Boolean = false,
+        val sendWebOriginOnStream: Boolean = false
     )
 
     private class OkHttpNewPipeDownloader(
@@ -470,5 +702,76 @@ class YouTubeStreamExtractor : StreamExtractor {
 
     companion object {
         private const val TAG = "SameBeatStreamExtractor"
+
+        private val UNSUPPORTED_CODEC_TOKENS = listOf(
+            "ec-3", "ac-3", "eac3", "dtse", "dts", "iamf", "alac", "flac"
+        )
+
+        /**
+         * Returns true only for stereo audio codecs natively decodable on Android 8.1+ (API 27+).
+         * Explicitly rejects surround/spatial codecs (`ec-3`, `ac-3`, `dts`, `iamf`, >2 channels)
+         * that cause ExoPlayer to silently advance with no audio output.
+         */
+        fun isSupportedAndroidAudioCodec(mimeType: String, audioChannels: Int = 2): Boolean {
+            if (audioChannels > 2) return false
+            val m = mimeType.lowercase().trim()
+            if (m.isBlank()) return false
+            if (UNSUPPORTED_CODEC_TOKENS.any { m.contains(it) }) return false
+            return m.startsWith("audio/mp4") ||
+                m.startsWith("audio/m4a") ||
+                m.startsWith("audio/aac") ||
+                m.startsWith("audio/webm") ||
+                m.startsWith("audio/mpeg") ||
+                m.startsWith("video/mp4")
+        }
+
+        /**
+         * Ranks playable audio candidates with strict preference for:
+         *  0) Stereo AAC `audio/mp4` / `audio/m4a` (`mp4a`, e.g. itag 140) — best Android 8.1+ compatibility
+         *  1) Stereo `audio/webm` (`opus`) or `audio/mpeg`
+         *  2) Muxed `video/mp4` fallback (e.g. itag 18)
+         */
+        fun rankAudioCandidates(
+            candidates: List<AudioCandidate>,
+            dataSaver: Boolean
+        ): List<AudioCandidate> {
+            val supported = candidates.filter { isSupportedAndroidAudioCodec(it.mimeType, it.audioChannels) }
+            if (supported.isEmpty()) return emptyList()
+
+            fun tierOf(c: AudioCandidate): Int {
+                val m = c.mimeType.lowercase()
+                return when {
+                    !c.isMuxed && (m.startsWith("audio/mp4") || m.startsWith("audio/m4a") || m.startsWith("audio/aac")) -> 0
+                    !c.isMuxed && (m.startsWith("audio/webm") || m.startsWith("audio/mpeg")) -> 1
+                    else -> 2
+                }
+            }
+
+            return supported
+                .groupBy { tierOf(it) }
+                .toSortedMap()
+                .values
+                .flatMap { tierList ->
+                    if (dataSaver) {
+                        val validLow = tierList.filter { it.bitrate >= 48_000 }.sortedBy { it.bitrate }
+                        val rest = tierList.filter { it.bitrate < 48_000 }.sortedByDescending { it.bitrate }
+                        validLow + rest
+                    } else {
+                        tierList.sortedByDescending { it.bitrate }
+                    }
+                }
+        }
+
+        /**
+         * Validates a byte-range probe response:
+         * requires HTTP 200 or 206, >0 payload bytes, and an `audio/` or `video/` Content-Type
+         * (rejecting `text/html`, `application/json`, `403`, etc.).
+         */
+        fun isValidProbeResponse(httpCode: Int, contentType: String?, bytesRead: Int): Boolean {
+            if (httpCode != 200 && httpCode != 206) return false
+            if (bytesRead <= 0) return false
+            val ct = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            return ct.startsWith("audio/") || ct.startsWith("video/")
+        }
     }
 }

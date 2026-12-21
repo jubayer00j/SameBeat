@@ -5,6 +5,8 @@ import com.listen.samebeat.data.local.SecureCookieStore
 import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.data.remote.RoomSecurityUtils
 import com.listen.samebeat.data.remote.RoomSyncRepository
+import com.listen.samebeat.data.stream.AudioCandidate
+import com.listen.samebeat.data.stream.YouTubeStreamExtractor
 import com.listen.samebeat.emoji.EmojiTextUtils
 import com.listen.samebeat.playback.ChunkedRangeHttpDataSource
 import org.junit.Assert.assertEquals
@@ -62,6 +64,33 @@ class SameBeatCoreTest {
         assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("7k2m9"))
         assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("  SB7K2M9  "))
         assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("samebeat://room/sb-7k2m9"))
+    }
+
+    @Test
+    fun streamSelector_prefersStereoAacAndRejectsDolbySurround() {
+        val candidates = listOf(
+            AudioCandidate("https://cdn/ec3", "audio/mp4; codecs=\"ec-3\"", bitrate = 384_000, audioChannels = 6),
+            AudioCandidate("https://cdn/ac3", "audio/mp4; codecs=\"ac-3\"", bitrate = 384_000, audioChannels = 2),
+            AudioCandidate("https://cdn/aac51", "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 384_000, audioChannels = 6),
+            AudioCandidate("https://cdn/opus", "audio/webm; codecs=\"opus\"", bitrate = 160_000, audioChannels = 2),
+            AudioCandidate("https://cdn/aac128", "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 128_000, audioChannels = 2),
+            AudioCandidate("https://cdn/muxed", "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", bitrate = 500_000, audioChannels = 2, isMuxed = true)
+        )
+        val ranked = YouTubeStreamExtractor.rankAudioCandidates(candidates, dataSaver = false)
+        assertEquals(3, ranked.size)
+        assertEquals("https://cdn/aac128", ranked[0].url)
+        assertEquals("https://cdn/opus", ranked[1].url)
+        assertEquals("https://cdn/muxed", ranked[2].url)
+    }
+
+    @Test
+    fun streamProbeValidator_acceptsAudio206AndRejectsHtmlOr403() {
+        assertTrue(YouTubeStreamExtractor.isValidProbeResponse(206, "audio/mp4", 1024))
+        assertTrue(YouTubeStreamExtractor.isValidProbeResponse(200, "audio/webm; codecs=opus", 512))
+        assertTrue(YouTubeStreamExtractor.isValidProbeResponse(206, "video/mp4", 1024))
+        assertFalse(YouTubeStreamExtractor.isValidProbeResponse(403, "audio/mp4", 1024))
+        assertFalse(YouTubeStreamExtractor.isValidProbeResponse(200, "text/html; charset=utf-8", 1024))
+        assertFalse(YouTubeStreamExtractor.isValidProbeResponse(206, "audio/mp4", 0))
     }
 
     @Test

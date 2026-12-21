@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -155,6 +156,7 @@ fun MemberAvatar(
 fun AuroraNowPlayingCard(
     track: Track?,
     isPlaying: Boolean,
+    isBuffering: Boolean,
     positionMs: Long,
     durationMs: Long,
     imageLoader: ImageLoader,
@@ -362,33 +364,54 @@ fun AuroraNowPlayingCard(
                 Spacer(modifier = Modifier.width(24.dp))
 
                 Box(
-                    modifier = Modifier
-                        .size(60.dp)
-                        .shadow(
-                            elevation = if (isPlaying) 14.dp else 6.dp,
-                            shape = CircleShape,
-                            ambientColor = SameBeatColors.AuroraCyan,
-                            spotColor = SameBeatColors.AuroraCyan
-                        )
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(
-                                    SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
-                                    SameBeatColors.ElevatedSurface
-                                )
-                            )
-                        )
-                        .border(2.dp, SameBeatColors.AuroraCyan, CircleShape)
-                        .clickable(onClick = onTogglePlayPause),
+                    modifier = Modifier.size(66.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = SameBeatColors.PrimaryText,
-                        modifier = Modifier.size(32.dp)
-                    )
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            color = SameBeatColors.AuroraCyan,
+                            trackColor = SameBeatColors.BorderSubtle,
+                            strokeWidth = 2.6.dp,
+                            modifier = Modifier.size(66.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .shadow(
+                                elevation = if (isPlaying || isBuffering) 14.dp else 6.dp,
+                                shape = CircleShape,
+                                ambientColor = SameBeatColors.AuroraCyan,
+                                spotColor = SameBeatColors.AuroraCyan
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
+                                        SameBeatColors.ElevatedSurface
+                                    )
+                                )
+                            )
+                            .border(
+                                width = if (isBuffering) 1.dp else 2.dp,
+                                color = if (isBuffering) SameBeatColors.CyanBorder else SameBeatColors.AuroraCyan,
+                                shape = CircleShape
+                            )
+                            .clickable(onClick = onTogglePlayPause),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = when {
+                                isBuffering -> "Buffering"
+                                isPlaying -> "Pause"
+                                else -> "Play"
+                            },
+                            tint = SameBeatColors.PrimaryText,
+                            modifier = Modifier.size(31.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(24.dp))

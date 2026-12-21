@@ -116,6 +116,9 @@ class MainActivity : ComponentActivity() {
                 val playbackMode by viewModel.playbackMode.collectAsState()
                 val positionMs by viewModel.positionMs.collectAsState()
                 val durationMs by viewModel.durationMs.collectAsState()
+                val isActuallyPlaying by viewModel.isActuallyPlaying.collectAsState()
+                val isBuffering by viewModel.isBuffering.collectAsState()
+                val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsState()
                 val isBusy by viewModel.isBusy.collectAsState()
                 val snackbarMessage by viewModel.snackbarMessage.collectAsState()
                 val authLoading by viewModel.authLoading.collectAsState()
@@ -227,6 +230,8 @@ class MainActivity : ComponentActivity() {
                                         playbackMode = playbackMode,
                                         positionMs = positionMs,
                                         durationMs = durationMs,
+                                        isActuallyPlaying = isActuallyPlaying,
+                                        isBuffering = isBuffering,
                                         ytMusicStatus = ytMusicStatus,
                                         ytMusicError = ytMusicError,
                                         isSyncingYtm = isSyncingYtm,
@@ -289,6 +294,7 @@ class MainActivity : ComponentActivity() {
                                     preferences = preferences,
                                     ytMusicStatus = ytMusicStatus,
                                     activeRoom = activeRoom,
+                                    playbackDiagnostics = playbackDiagnostics,
                                     imageLoader = container.imageLoader,
                                     onBack = { navController.popBackStack() },
                                     onInviteFriends = ::shareRoomInvite,

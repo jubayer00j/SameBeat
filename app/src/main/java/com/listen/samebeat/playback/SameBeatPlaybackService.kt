@@ -27,6 +27,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -66,12 +67,13 @@ data class PlaybackErrorInfo(
 )
 
 /**
- * Foreground Media3 MediaSessionService with:
+ * Foreground Media3 MediaSessionService — the single owner of the app's only [ExoPlayer] instance:
+ *  - AudioAttributes(USAGE_MEDIA, AUDIO_CONTENT_TYPE_MUSIC) + handleAudioFocus = true
+ *  - Explicit volume enforcement (`0f` in Remote Mode, `1f` otherwise) and guaranteed `TRACK_TYPE_AUDIO` enabled
  *  - ChunkedRangeHttpDataSource.Factory (3 MB bounded Range chunks preventing 3:30 freeze / HTTP 403)
  *  - Clean stop() + clearMediaItems() resets before every new track load
- *  - Structured HTTP 403/410/416/IO error reporting for silent automatic recovery
- *  - Screen-off audio protection (PARTIAL_WAKE_LOCK, AudioFocus, Android 8.1+ & 14+ foreground compliance)
- *  - Palette-colorized MediaStyle notification + real-time Room Activity join alerts
+ *  - Tracks inspection detecting silent unsupported-codec audio streams immediately
+ *  - Screen-off audio protection (PARTIAL_WAKE_LOCK, Android 8.1+ & 14+ foreground compliance)
  */
 @OptIn(UnstableApi::class)
 class SameBeatPlaybackService : MediaSessionService() {
@@ -100,11 +102,20 @@ class SameBeatPlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val container = (application as? SameBeatApp)?.container
+        val initialRemoteMode = container?.preferencesRepository?.preferences?.value?.remoteMode ?: false
+
         val exoPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(chunkedFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+
+        exoPlayer.volume = if (initialRemoteMode) 0f else 1f
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
 
         exoPlayer.addListener(object : Player.Listener {
@@ -115,6 +126,7 @@ class SameBeatPlaybackService : MediaSessionService() {
                 } else {
                     releasePartialWakeLock()
                 }
+                (application as? SameBeatApp)?.container?.playbackController?.onExoPlayerStateChanged()
                 updatePlaybackNotification()
             }
 
@@ -127,13 +139,39 @@ class SameBeatPlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val controller = (application as? SameBeatApp)?.container?.playbackController
+                controller?.onExoPlayerStateChanged()
                 if (playbackState == Player.STATE_ENDED) {
-                    val controller = (application as? SameBeatApp)?.container?.playbackController
                     if (controller != null) {
                         serviceScope.launch { controller.onTrackEnded() }
                     }
                 }
                 updatePlaybackNotification()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val audioSelected = tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+                var selectedAudioMime: String? = null
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSelected(i)) {
+                                val fmt = group.getTrackFormat(i)
+                                selectedAudioMime = buildString {
+                                    append(fmt.sampleMimeType ?: fmt.containerMimeType ?: "audio")
+                                    fmt.codecs?.takeIf { it.isNotBlank() }?.let { append(" ($it)") }
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+                val controller = (application as? SameBeatApp)?.container?.playbackController
+                controller?.onAudioTracksChanged(
+                    audioSelected = audioSelected,
+                    selectedAudioMime = selectedAudioMime,
+                    hasAnyTracks = tracks.groups.isNotEmpty()
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -151,6 +189,7 @@ class SameBeatPlaybackService : MediaSessionService() {
                     "[SameBeatPlayback] onPlayerError code=${error.errorCodeName} http=$httpStatus recoverable=$isRecoverable posMs=$savedPos"
                 )
                 val controller = (application as? SameBeatApp)?.container?.playbackController
+                controller?.onExoPlayerStateChanged()
                 controller?.onPlayerError(
                     PlaybackErrorInfo(
                         errorCode = error.errorCode,
@@ -200,7 +239,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             }
         })
 
-        val container = (application as? SameBeatApp)?.container
         container?.playbackController?.attachService(this, exoPlayer)
 
         container?.roomSyncRepository?.let { repo ->
@@ -213,23 +251,41 @@ class SameBeatPlaybackService : MediaSessionService() {
     }
 
     /**
-     * Safely resets ExoPlayer (stop + clearMediaItems) and loads a resolved stream through
-     * [ChunkedRangeHttpDataSource.Factory] with matching User-Agent and headers so one failed
-     * song can NEVER poison subsequent tracks and long tracks never freeze past ~3:30.
+     * Explicitly enforces audio volume (`0f` in Remote Mode, `1f` otherwise) and guarantees
+     * audio track selection is never disabled.
+     */
+    fun applyRemoteModeVolume(remoteMode: Boolean) {
+        val exo = player ?: return
+        runCatching {
+            exo.volume = if (remoteMode) 0f else 1f
+            exo.trackSelectionParameters = exo.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .build()
+        }
+    }
+
+    /**
+     * Safely resets ExoPlayer (stop + clearMediaItems), locks audio volume & track selection,
+     * and loads a verified stream through [ChunkedRangeHttpDataSource.Factory].
      */
     fun loadMediaWithHeaders(
         mediaItem: MediaItem,
         userAgent: String,
         headers: Map<String, String>,
         seekPositionMs: Long,
-        playWhenReady: Boolean
+        playWhenReady: Boolean,
+        audioOnly: Boolean,
+        remoteMode: Boolean
     ) {
         val exo = player ?: return
-        // Clean reset so any prior error state is completely cleared before loading the next stream
         runCatching {
             exo.stop()
             exo.clearMediaItems()
         }
+        setAudioOnlyTrackSelection(audioOnly)
+        applyRemoteModeVolume(remoteMode)
+
         val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
             userAgent = userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT },
             headers = headers
@@ -312,6 +368,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             val params = exo.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                 .build()
             exo.trackSelectionParameters = params
             if (audioOnly) {
@@ -416,7 +473,8 @@ class SameBeatPlaybackService : MediaSessionService() {
         val container = (application as? SameBeatApp)?.container
         val room = container?.roomSyncRepository?.activeRoom?.value
         val track = room?.currentTrack
-        val isPlaying = exo.isPlaying || (room?.isPlaying == true)
+        val remoteMode = container?.preferencesRepository?.preferences?.value?.remoteMode ?: false
+        val isPlaying = if (remoteMode) (room?.isPlaying == true) else exo.isPlaying
 
         val title = track?.title?.ifBlank { "SameBeat" }
             ?: exo.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }

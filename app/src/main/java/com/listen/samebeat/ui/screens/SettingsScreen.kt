@@ -1,10 +1,13 @@
 package com.listen.samebeat.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +34,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Share
@@ -59,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +77,9 @@ import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.UserPreferences
 import com.listen.samebeat.data.model.UserProfile
 import com.listen.samebeat.data.model.YtMusicStatus
+import com.listen.samebeat.playback.PlaybackDiagnostics
 import com.listen.samebeat.ui.components.MemberAvatar
+import com.listen.samebeat.ui.components.formatTimeMs
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlin.math.roundToInt
 
@@ -82,6 +92,7 @@ fun SettingsScreen(
     preferences: UserPreferences,
     ytMusicStatus: YtMusicStatus,
     activeRoom: RoomState?,
+    playbackDiagnostics: PlaybackDiagnostics,
     imageLoader: ImageLoader,
     onBack: () -> Unit,
     onInviteFriends: (String) -> Unit,
@@ -101,6 +112,7 @@ fun SettingsScreen(
         mutableStateOf(claimedUsername.ifBlank { userProfile.displayName.lowercase().filter { it.isLetterOrDigit() || it == '_' } })
     }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var showDiagnosticsExpanded by remember { mutableStateOf(true) }
 
     val isBatteryExempt = remember(context) {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -616,6 +628,146 @@ fun SettingsScreen(
                 }
             }
 
+            // Compact Toggleable Playback Diagnostics Panel
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(20.dp))
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showDiagnosticsExpanded = !showDiagnosticsExpanded },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.CyanBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Playback Diagnostics",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${playbackDiagnostics.exoStateLabel} • ${playbackDiagnostics.activeClient}",
+                                color = if (playbackDiagnostics.isPlaying) SameBeatColors.AuroraEmerald else SameBeatColors.SecondaryText,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showDiagnosticsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle Diagnostics",
+                            tint = SameBeatColors.SecondaryText
+                        )
+                    }
+
+                    if (showDiagnosticsExpanded) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = SameBeatColors.BorderSubtle, thickness = 1.dp)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DiagnosticRow(
+                                label = "ExoPlayer State",
+                                value = buildString {
+                                    append(playbackDiagnostics.exoStateLabel)
+                                    if (playbackDiagnostics.isBuffering) append(" (Buffering)")
+                                },
+                                highlight = playbackDiagnostics.exoStateLabel == "READY"
+                            )
+                            DiagnosticRow(
+                                label = "Playing | Vol | Remote",
+                                value = "${playbackDiagnostics.isPlaying} | ${String.format("%.2f", playbackDiagnostics.volume)} | ${playbackDiagnostics.remoteMode}"
+                            )
+                            DiagnosticRow(
+                                label = "Audio Track Active",
+                                value = if (playbackDiagnostics.audioTrackSelected) "Yes" else "No",
+                                highlight = playbackDiagnostics.audioTrackSelected
+                            )
+                            DiagnosticRow(
+                                label = "Exo vs Room Sync",
+                                value = "${formatTimeMs(playbackDiagnostics.exoPositionMs)} vs ${formatTimeMs(playbackDiagnostics.roomSyncPositionMs)}"
+                            )
+                            DiagnosticRow(
+                                label = "Active Client",
+                                value = playbackDiagnostics.activeClient
+                            )
+                            DiagnosticRow(
+                                label = "MIME / Codec",
+                                value = playbackDiagnostics.mimeType
+                            )
+                            DiagnosticRow(
+                                label = "Last Probe HTTP",
+                                value = playbackDiagnostics.lastProbeHttpCode?.toString() ?: "N/A",
+                                highlight = playbackDiagnostics.lastProbeHttpCode in setOf(200, 206)
+                            )
+                            DiagnosticRow(
+                                label = "Last Error",
+                                value = playbackDiagnostics.lastPlaybackError ?: "None",
+                                isError = !playbackDiagnostics.lastPlaybackError.isNullOrBlank()
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        "SameBeat Diagnostics",
+                                        playbackDiagnostics.toClipboardSummary()
+                                    )
+                                )
+                                Toast.makeText(context, "Playback diagnostics copied", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, SameBeatColors.CyanBorder),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Copy Diagnostics",
+                                color = SameBeatColors.AuroraCyan,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
     }
@@ -733,6 +885,42 @@ private fun SettingsToggleRow(
                 uncheckedThumbColor = SameBeatColors.SecondaryText,
                 uncheckedTrackColor = SameBeatColors.ElevatedSurface
             )
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticRow(
+    label: String,
+    value: String,
+    highlight: Boolean = false,
+    isError: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            color = SameBeatColors.SecondaryText,
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(end = 10.dp)
+        )
+        Text(
+            text = value,
+            color = when {
+                isError -> SameBeatColors.DangerCoral
+                highlight -> SameBeatColors.AuroraEmerald
+                else -> SameBeatColors.PrimaryText
+            },
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (highlight || isError) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

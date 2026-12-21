@@ -45,10 +45,12 @@
 -keep class com.google.android.gms.common.** { *; }
 -dontwarn com.google.android.gms.**
 
-# --- Media3 / ExoPlayer & DataSources ---
+# --- Media3 / ExoPlayer, Extractors, Audio Renderers & DataSources ---
 -keep class androidx.media3.** { *; }
 -keep interface androidx.media3.** { *; }
 -keep class androidx.media3.datasource.** { *; }
+-keep class androidx.media3.extractor.** { *; }
+-keep class androidx.media3.exoplayer.audio.** { *; }
 -keepclassmembers class * implements androidx.media3.common.Player { *; }
 -keepclassmembers class * implements androidx.media3.datasource.DataSource { *; }
 -dontwarn androidx.media3.**
