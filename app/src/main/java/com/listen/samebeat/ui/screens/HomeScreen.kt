@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,18 +27,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -80,12 +79,14 @@ fun HomeScreen(
     userProfile: UserProfile,
     preferences: UserPreferences,
     activeRoom: RoomState?,
+    userActiveRoomCode: String?,
     recentRooms: List<RecentRoomItem>,
     isBusy: Boolean,
     imageLoader: ImageLoader,
     onStartRoom: () -> Unit,
     onJoinRoom: (String) -> Unit,
-    onReturnToActiveRoom: () -> Unit,
+    onReturnToActiveRoom: (String) -> Unit,
+    onLeaveActiveRoom: () -> Unit,
     onSaveRoomDefaults: (HostSettings) -> Unit,
     onDeleteRecentRoom: (String) -> Unit,
     onOpenSettings: () -> Unit
@@ -93,342 +94,384 @@ fun HomeScreen(
     var codeInput by remember { mutableStateOf("") }
     var showDefaultsSheet by remember { mutableStateOf(false) }
 
-    val displayRecentRooms = remember(recentRooms) {
-        if (recentRooms.isNotEmpty()) recentRooms
-        else listOf(
-            RecentRoomItem(
-                code = "SB-7K2",
-                title = "Midnight Beats",
-                coverUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&q=80",
-                memberCount = 11,
-                memberAvatars = listOf("Maya", "Arif", "Luna"),
-                lastActiveMs = System.currentTimeMillis() - 4 * 60_000L
-            ),
-            RecentRoomItem(
-                code = "SB-4M9",
-                title = "Chill Vibe Sync",
-                coverUrl = "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=400&q=80",
-                memberCount = 53,
-                memberAvatars = listOf("Sora", "Devon", "Kira"),
-                lastActiveMs = System.currentTimeMillis() - 12 * 60_000L
-            ),
-            RecentRoomItem(
-                code = "SB-9R5",
-                title = "Indie Wave",
-                coverUrl = "https://images.unsplash.com/photo-1459749411175-04bf5292ceea?w=400&q=80",
-                memberCount = 13,
-                memberAvatars = listOf("Nadia", "Tariq", "Zoe"),
-                lastActiveMs = System.currentTimeMillis() - 28 * 60_000L
-            )
-        )
-    }
+    val blockingRoomCode = activeRoom?.code ?: userActiveRoomCode
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(SameBeatColors.Background)
     ) {
-        // Subtle warm ambient top aura
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .background(SameBeatColors.SubtleGlowGradient)
-        )
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Top Bar: SameBeat vinyl icon + name on left, live wave badge + profile/settings gear on right
+            // Minimal Midnight Aurora Header matching Option B Screen 1
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(id = R.drawable.samebeat_logo),
-                            contentDescription = "SameBeat logo",
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "SameBeat",
-                            color = SameBeatColors.PrimaryText,
-                            fontSize = 23.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (activeRoom != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(id = R.drawable.samebeat_logo),
+                                contentDescription = "SameBeat logo",
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "SameBeat",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenSettings)
+                                .padding(2.dp)
+                        ) {
+                            MemberAvatar(
+                                name = userProfile.displayName,
+                                avatarUrl = userProfile.avatarUrl,
+                                imageLoader = imageLoader,
+                                size = 32.dp,
+                                borderColor = SameBeatColors.BorderSubtle
+                            )
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(SameBeatColors.SurfaceCard)
-                                    .border(1.dp, SameBeatColors.AmberBorder, CircleShape)
-                                    .clickable(onClick = onReturnToActiveRoom),
+                                    .border(1.dp, SameBeatColors.BorderSubtle, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = "Return to live room",
-                                    tint = SameBeatColors.AmberGold,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    tint = SameBeatColors.PrimaryText,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onOpenSettings)
-                                .padding(2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                MemberAvatar(
-                                    name = userProfile.displayName,
-                                    avatarUrl = userProfile.avatarUrl,
-                                    imageLoader = imageLoader,
-                                    size = 34.dp,
-                                    borderColor = SameBeatColors.AmberGold.copy(alpha = 0.55f)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(SameBeatColors.SurfaceCard)
-                                        .border(1.dp, SameBeatColors.SubtleBorder, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Settings",
-                                        tint = SameBeatColors.PrimaryText,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = SameBeatColors.BorderSubtle, thickness = 1.dp)
                 }
             }
 
-            // Optional Resume Active Room Banner
-            if (activeRoom != null) {
+            // Single-Room Limit Banner when the user is already in/hosting an active room
+            if (!blockingRoomCode.isNullOrBlank()) {
                 item {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(20.dp))
                             .background(SameBeatColors.SurfaceCard)
-                            .border(1.dp, SameBeatColors.AmberBorder, RoundedCornerShape(16.dp))
-                            .clickable(onClick = onReturnToActiveRoom)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(20.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(SameBeatColors.OnlineGreen)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Live in ${activeRoom.code} • ${activeRoom.title}",
-                                color = SameBeatColors.PrimaryText,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(SameBeatColors.AuroraEmerald)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = activeRoom.currentTrack?.title ?: "Tap to return to listening room",
-                                color = SameBeatColors.SecondaryText,
-                                fontSize = 12.sp,
+                                text = "You're already in room $blockingRoomCode",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = "Open",
-                            color = SameBeatColors.AmberGold,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            maxLines = 1
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onReturnToActiveRoom(blockingRoomCode) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SameBeatColors.AuroraCyan,
+                                    contentColor = SameBeatColors.Background
+                                ),
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Return to $blockingRoomCode",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onLeaveActiveRoom,
+                                shape = RoundedCornerShape(999.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    SameBeatColors.DangerCoral.copy(alpha = 0.65f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Leave room first",
+                                    color = SameBeatColors.DangerCoral,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Hero Split CTA Button (Amber-to-Coral Gradient): "Start a Room" + Inline Room Defaults icon
+            // Glowing Frosted "Start a Room" Pill with inline settings gear (Option B Screen 1)
             item {
-                Spacer(modifier = Modifier.height(6.dp))
+                val canCreate = blockingRoomCode.isNullOrBlank() && !isBusy
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(60.dp)
-                        .shadow(14.dp, RoundedCornerShape(999.dp), ambientColor = SameBeatColors.AmberGold, spotColor = SameBeatColors.SunsetCoral)
+                        .height(58.dp)
+                        .shadow(
+                            elevation = if (canCreate) 16.dp else 0.dp,
+                            shape = RoundedCornerShape(999.dp),
+                            ambientColor = SameBeatColors.AuroraCyan,
+                            spotColor = SameBeatColors.AuroraEmerald
+                        )
                         .clip(RoundedCornerShape(999.dp))
-                        .background(SameBeatColors.AccentGradient),
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(
+                            if (canCreate) SameBeatColors.AuroraGlassFill
+                            else SolidColor(SameBeatColors.SurfaceCard)
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            brush = if (canCreate) SameBeatColors.AuroraBorderGradient
+                            else SolidColor(SameBeatColors.BorderSubtle),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable(enabled = canCreate, onClick = onStartRoom)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clickable(enabled = !isBusy, onClick = onStartRoom),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isBusy) "Opening Room..." else "Start a Room",
-                            color = SameBeatColors.Background,
-                            fontSize = 17.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(start = 26.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(28.dp)
-                            .background(SameBeatColors.Background.copy(alpha = 0.22f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(62.dp)
-                            .fillMaxSize()
+                            .size(38.dp)
+                            .clip(CircleShape)
                             .clickable { showDefaultsSheet = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Tune,
+                            imageVector = Icons.Rounded.Settings,
                             contentDescription = "Room Defaults",
-                            tint = SameBeatColors.Background,
-                            modifier = Modifier.size(22.dp)
+                            tint = if (canCreate) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            isBusy -> "Creating Room..."
+                            !blockingRoomCode.isNullOrBlank() -> "Leave $blockingRoomCode to Start New"
+                            else -> "Start a Room"
+                        },
+                        color = if (canCreate) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            // "Join with Code" Rounded Glass Input Pill + Arrow Button
+            // Clean "Join with Code" Glass Box matching Option B Screen 1
             item {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(SameBeatColors.InputGlass)
-                        .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(999.dp))
-                        .padding(start = 20.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (codeInput.isEmpty()) {
-                            Text(
-                                text = "Join with Code  (e.g. SB-7K2)",
-                                color = SameBeatColors.SecondaryText.copy(alpha = 0.8f),
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    Text(
+                        text = "Join with Code",
+                        color = SameBeatColors.PrimaryText,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (codeInput.isEmpty()) {
+                                Text(
+                                    text = "Enter 6-char room code (SB-7K2)",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = codeInput,
+                                onValueChange = { next ->
+                                    if (next.length <= 8) codeInput = next.uppercase()
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Characters,
+                                    imeAction = ImeAction.Go
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onGo = {
+                                        if (codeInput.isNotBlank() && !isBusy) onJoinRoom(codeInput)
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        BasicTextField(
-                            value = codeInput,
-                            onValueChange = { next ->
-                                if (next.length <= 8) codeInput = next.uppercase()
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = SameBeatColors.PrimaryText,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            cursorBrush = SolidColor(SameBeatColors.AmberGold),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Characters,
-                                imeAction = ImeAction.Go
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onGo = {
-                                    if (codeInput.isNotBlank()) onJoinRoom(codeInput)
-                                }
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
 
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (codeInput.isNotBlank()) SameBeatColors.AmberGold
-                                else Color(0xFF332B27)
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (codeInput.isNotBlank()) SameBeatColors.AuroraCyan
+                                    else SameBeatColors.ElevatedSurface
+                                )
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .clickable(enabled = codeInput.isNotBlank() && !isBusy) {
+                                    onJoinRoom(codeInput)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "Join Room",
+                                tint = if (codeInput.isNotBlank()) SameBeatColors.Background else SameBeatColors.SecondaryText,
+                                modifier = Modifier.size(20.dp)
                             )
-                            .clickable(enabled = codeInput.isNotBlank() && !isBusy) {
-                                onJoinRoom(codeInput)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Join Room",
-                            tint = if (codeInput.isNotBlank()) SameBeatColors.Background else SameBeatColors.SecondaryText,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        }
                     }
                 }
             }
 
-            // "Recent Rooms" Section Header
+            // Compact Real "Recent Rooms" List (Zero Demo Data)
             item {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "Recent Rooms",
                     color = SameBeatColors.PrimaryText,
-                    fontSize = 18.sp,
+                    fontSize = 16.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
             }
 
-            // Recent Room Cards matching Screen 1
-            items(displayRecentRooms, key = { it.code }) { room ->
-                RecentRoomCard(
-                    room = room,
-                    imageLoader = imageLoader,
-                    onClick = { onJoinRoom(room.code) },
-                    onRemove = { onDeleteRecentRoom(room.code) }
-                )
+            if (recentRooms.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(SameBeatColors.SurfaceCard)
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 20.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.BorderSubtle, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraCyan.copy(alpha = 0.7f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "No recent rooms yet",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Start a room or enter a friend's code above to listen in sync.",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            } else {
+                items(recentRooms, key = { it.code }) { room ->
+                    RecentRoomRowCard(
+                        room = room,
+                        imageLoader = imageLoader,
+                        onClick = { onJoinRoom(room.code) },
+                        onRemove = { onDeleteRecentRoom(room.code) }
+                    )
+                }
             }
 
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            item { Spacer(modifier = Modifier.height(20.dp)) }
         }
     }
 
-    // Quick Room Defaults Bottom Sheet
     if (showDefaultsSheet) {
         RoomDefaultsSheet(
             initial = HostSettings(
@@ -446,19 +489,18 @@ fun HomeScreen(
 }
 
 @Composable
-private fun RecentRoomCard(
+private fun RecentRoomRowCard(
     room: RecentRoomItem,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(20.dp))
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -467,100 +509,45 @@ private fun RecentRoomCard(
             url = room.coverUrl,
             contentDescription = room.title,
             imageLoader = imageLoader,
-            cornerRadius = 14.dp,
-            modifier = Modifier.size(66.dp)
+            cornerRadius = 12.dp,
+            modifier = Modifier.size(52.dp)
         )
-
-        Spacer(modifier = Modifier.width(14.dp))
-
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = room.title,
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "Room options",
-                            tint = SameBeatColors.SecondaryText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        modifier = Modifier.background(SameBeatColors.ElevatedSurface)
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Rejoin ${room.code}", color = SameBeatColors.PrimaryText) },
-                            onClick = {
-                                menuExpanded = false
-                                onClick()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Remove from recent", color = SameBeatColors.SunsetCoral) },
-                            onClick = {
-                                menuExpanded = false
-                                onRemove()
-                            }
-                        )
-                    }
-                }
-            }
-
             Text(
-                text = "${room.memberCount} Members • ${room.code}",
-                color = SameBeatColors.SecondaryText,
-                fontSize = 12.5.sp,
+                text = room.title,
+                color = SameBeatColors.PrimaryText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Overlapping circular member avatars
-                Box(modifier = Modifier.height(24.dp)) {
-                    room.memberAvatars.take(3).forEachIndexed { idx, name ->
-                        Box(modifier = Modifier.offset(x = (idx * 16).dp)) {
-                            MemberAvatar(
-                                name = name,
-                                avatarUrl = null,
-                                imageLoader = imageLoader,
-                                size = 24.dp,
-                                borderColor = SameBeatColors.SurfaceCard
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = formatRelativeTime(room.lastActiveMs),
-                    color = SameBeatColors.SecondaryText,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "${room.code} • ${room.memberCount} listening • ${formatRelativeTime(room.lastActiveMs)}",
+                color = SameBeatColors.SecondaryText,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Remove recent room",
+                tint = SameBeatColors.SecondaryText,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = SameBeatColors.SecondaryText,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -586,11 +573,11 @@ private fun RoomDefaultsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = "Room Defaults",
-                fontSize = 20.sp,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = SameBeatColors.PrimaryText
             )
@@ -632,23 +619,22 @@ private fun RoomDefaultsSheet(
                     )
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = SameBeatColors.AmberGold,
+                    containerColor = SameBeatColors.AuroraCyan,
                     contentColor = SameBeatColors.Background
                 ),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(48.dp)
             ) {
                 Text(
                     text = "Save as defaults",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.5.sp,
+                    fontSize = 15.sp,
                     maxLines = 1
                 )
             }
-
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }
@@ -665,6 +651,7 @@ private fun DefaultToggleRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(SameBeatColors.ElevatedSurface)
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -688,9 +675,9 @@ private fun DefaultToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = SameBeatColors.Background,
-                checkedTrackColor = SameBeatColors.AmberGold,
+                checkedTrackColor = SameBeatColors.AuroraCyan,
                 uncheckedThumbColor = SameBeatColors.SecondaryText,
-                uncheckedTrackColor = SameBeatColors.InputGlass
+                uncheckedTrackColor = SameBeatColors.SurfaceCard
             )
         )
     }

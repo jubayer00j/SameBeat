@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,20 +43,17 @@ import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -70,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -82,20 +82,21 @@ import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.RepeatMode
+import com.listen.samebeat.data.model.RoomMember
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.YtMusicStatus
 import com.listen.samebeat.emoji.EmojiCategory
 import com.listen.samebeat.emoji.EmojiTextUtils
 import com.listen.samebeat.emoji.EmojiVisualTransformation
+import com.listen.samebeat.ui.components.AuroraNowPlayingCard
 import com.listen.samebeat.ui.components.FloatingRoomBottomDock
 import com.listen.samebeat.ui.components.InAppVideoPopupCard
 import com.listen.samebeat.ui.components.MemberAvatar
 import com.listen.samebeat.ui.components.PlaybackModeSegmentedSwitch
 import com.listen.samebeat.ui.components.RoomTab
 import com.listen.samebeat.ui.components.SameBeatArtwork
-import com.listen.samebeat.ui.components.SpinningVinylPlayer
-import com.listen.samebeat.ui.components.WaveformProgressScrubber
+import com.listen.samebeat.ui.components.formatElapsedTimer
 import com.listen.samebeat.ui.components.formatTimeMs
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.delay
@@ -104,15 +105,19 @@ import kotlinx.coroutines.delay
 fun ActiveRoomScreen(
     room: RoomState,
     currentUserUid: String,
+    serverTimeOffsetMs: Long,
     playbackMode: PlaybackMode,
     positionMs: Long,
     durationMs: Long,
     ytMusicStatus: YtMusicStatus,
+    ytMusicError: String?,
+    isSyncingYtm: Boolean,
     likedSongs: List<Track>,
     playlists: List<PlaylistSummary>,
     listenAgain: List<Track>,
     searchQuery: String,
     searchResults: List<Track>,
+    searchError: String?,
     isSearching: Boolean,
     recentEmojis: List<String>,
     emojiFontFamily: FontFamily,
@@ -131,26 +136,32 @@ fun ActiveRoomScreen(
     onShuffleQueue: () -> Unit,
     onClearQueue: () -> Unit,
     onToggleTrackLike: (String) -> Unit,
+    onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onRemoveTrackFromQueue: (String) -> Unit,
+    onPlayPlaylist: (PlaylistSummary) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onConnectYouTubeMusic: () -> Unit,
+    onRefreshYouTubeMusic: () -> Unit,
     onSendChat: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onRecordEmoji: (String) -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
-    var elapsedSec by remember(room.createdAtMs) {
-        mutableLongStateOf(((System.currentTimeMillis() - room.createdAtMs) / 1000L).coerceAtLeast(0L))
+    var elapsedSec by remember(room.createdAtMs, serverTimeOffsetMs) {
+        mutableLongStateOf(
+            (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L).coerceAtLeast(0L)
+        )
     }
     var showInAppPopupPreview by remember(playbackMode) {
         mutableStateOf(playbackMode == PlaybackMode.VIDEO_POPUP)
     }
 
-    LaunchedEffect(room.createdAtMs) {
+    LaunchedEffect(room.createdAtMs, serverTimeOffsetMs) {
         while (true) {
-            elapsedSec = ((System.currentTimeMillis() - room.createdAtMs) / 1000L).coerceAtLeast(0L)
+            elapsedSec = (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L)
+                .coerceAtLeast(0L)
             delay(1_000L)
         }
     }
@@ -163,9 +174,9 @@ fun ActiveRoomScreen(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Room Top Bar matching Screen 2 & Screen 3
+            // Centered Live Pill Top Bar: Back | [● SB-7K2 • LIVE • 04:12] | Settings
             RoomTopBar(
-                room = room,
+                roomCode = room.code,
                 elapsedSec = elapsedSec,
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
@@ -184,6 +195,7 @@ fun ActiveRoomScreen(
                         onSeek = onSeek,
                         onSkipNext = onSkipNext,
                         onSkipPrevious = onSkipPrevious,
+                        onOpenDiscover = { selectedTab = RoomTab.DISCOVER },
                         onSelectPlaybackMode = { mode ->
                             onSelectPlaybackMode(mode)
                             showInAppPopupPreview = (mode == PlaybackMode.VIDEO_POPUP)
@@ -193,6 +205,7 @@ fun ActiveRoomScreen(
                         onShuffleQueue = onShuffleQueue,
                         onClearQueue = onClearQueue,
                         onToggleTrackLike = onToggleTrackLike,
+                        onMoveTrackInQueue = onMoveTrackInQueue,
                         onPlayTrackNow = onPlayTrackNow,
                         onAddTrackToQueue = onAddTrackToQueue,
                         onRemoveTrackFromQueue = onRemoveTrackFromQueue
@@ -200,65 +213,57 @@ fun ActiveRoomScreen(
 
                     RoomTab.DISCOVER -> DiscoverTabContent(
                         ytMusicStatus = ytMusicStatus,
+                        ytMusicError = ytMusicError,
+                        isSyncingYtm = isSyncingYtm,
                         likedSongs = likedSongs,
                         playlists = playlists,
                         listenAgain = listenAgain,
                         searchQuery = searchQuery,
                         searchResults = searchResults,
+                        searchError = searchError,
                         isSearching = isSearching,
                         imageLoader = imageLoader,
                         onSearchQueryChange = onSearchQueryChange,
                         onConnectYouTubeMusic = onConnectYouTubeMusic,
+                        onRefreshYouTubeMusic = onRefreshYouTubeMusic,
                         onPlayTrackNow = onPlayTrackNow,
-                        onAddTrackToQueue = onAddTrackToQueue
+                        onAddTrackToQueue = onAddTrackToQueue,
+                        onPlayPlaylist = onPlayPlaylist
                     )
 
                     RoomTab.CHAT -> ChatTabContent(
+                        roomCode = room.code,
+                        members = room.members,
                         messages = room.chatMessages,
                         currentUserUid = currentUserUid,
+                        currentTrack = room.currentTrack,
+                        showPopupPreview = playbackMode == PlaybackMode.VIDEO_POPUP && showInAppPopupPreview,
                         recentEmojis = recentEmojis,
                         emojiFontFamily = emojiFontFamily,
                         imageLoader = imageLoader,
+                        onSwitchToAudioOnlyFromPopup = {
+                            showInAppPopupPreview = false
+                            onSwitchToAudioOnlyFromPopup()
+                        },
+                        onDismissPopupPreview = { showInAppPopupPreview = false },
                         onSend = onSendChat,
                         onToggleReaction = onToggleReaction,
                         onRecordEmoji = onRecordEmoji
                     )
                 }
 
-                // In-app Video Pop-up preview in top-right when viewing Chat or Discover in Video Pop-up mode (Screen 3)
-                val currentTrack = room.currentTrack
-                if (selectedTab != RoomTab.QUEUE &&
-                    playbackMode == PlaybackMode.VIDEO_POPUP &&
-                    showInAppPopupPreview &&
-                    currentTrack != null
-                ) {
-                    InAppVideoPopupCard(
-                        track = currentTrack,
-                        imageLoader = imageLoader,
-                        onSwitchToAudioOnly = {
-                            showInAppPopupPreview = false
-                            onSwitchToAudioOnlyFromPopup()
-                        },
-                        onClose = { showInAppPopupPreview = false },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 8.dp, end = 14.dp)
-                    )
-                }
-
-                // Floating 3-tab bottom dock (hidden only while typing in Chat? Kept compact above composer in Queue/Discover, docked smoothly)
+                // Floating 3-tab bottom dock over Queue & Discover
                 if (selectedTab != RoomTab.CHAT) {
                     FloatingRoomBottomDock(
                         selectedTab = selectedTab,
                         onSelectTab = { selectedTab = it },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 14.dp)
+                            .padding(bottom = 12.dp)
                     )
                 }
             }
 
-            // In Chat tab, place a slim bottom switcher cleanly below the composer so IME never overlaps it
             if (selectedTab == RoomTab.CHAT) {
                 Box(
                     modifier = Modifier
@@ -278,7 +283,7 @@ fun ActiveRoomScreen(
 
 @Composable
 private fun RoomTopBar(
-    room: RoomState,
+    roomCode: String,
     elapsedSec: Long,
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
@@ -288,7 +293,8 @@ private fun RoomTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
             Icon(
@@ -298,59 +304,30 @@ private fun RoomTopBar(
             )
         }
 
-        // Amber-bordered room code pill (tap to share invite link)
+        // Centered Live Room Pill: ● SB-7K2 • LIVE • 04:12 (tap to share invite)
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(999.dp))
                 .background(SameBeatColors.SurfaceCard)
-                .border(1.dp, SameBeatColors.AmberBorder, RoundedCornerShape(10.dp))
+                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
                 .clickable(onClick = onShareInvite)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Text(
-                text = room.code,
-                color = SameBeatColors.AmberGold,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(SameBeatColors.AuroraEmerald)
             )
-            Icon(
-                imageVector = Icons.Rounded.Share,
-                contentDescription = "Share room code",
-                tint = SameBeatColors.AmberGold.copy(alpha = 0.8f),
-                modifier = Modifier.size(13.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (room.isPlaying) SameBeatColors.SunsetCoral else SameBeatColors.OnlineGreen)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                val listenerCount = room.members.size.coerceAtLeast(1)
-                Text(
-                    text = "$listenerCount listening • ${formatElapsed(elapsedSec)}",
-                    color = SameBeatColors.SecondaryText,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             Text(
-                text = room.title,
+                text = "$roomCode • LIVE • ${formatElapsedTimer(elapsedSec)}",
                 color = SameBeatColors.PrimaryText,
-                fontSize = 14.5.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -376,208 +353,159 @@ private fun QueueTabContent(
     onSeek: (Long) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    onOpenDiscover: () -> Unit,
     onSelectPlaybackMode: (PlaybackMode) -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
     onShuffleQueue: () -> Unit,
     onClearQueue: () -> Unit,
     onToggleTrackLike: (String) -> Unit,
+    onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onRemoveTrackFromQueue: (String) -> Unit
 ) {
-    val track = room.currentTrack
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Spinning Vinyl Player Card
+        // Large Rounded Midnight Aurora Now Playing Card (Option B Screen 2)
+        item {
+            AuroraNowPlayingCard(
+                track = room.currentTrack,
+                isPlaying = room.isPlaying,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                imageLoader = imageLoader,
+                onTogglePlayPause = onTogglePlayPause,
+                onSeek = onSeek,
+                onSkipPrevious = onSkipPrevious,
+                onSkipNext = onSkipNext,
+                onOpenDiscover = onOpenDiscover
+            )
+        }
+
+        // Segmented "Video | Audio-Only" Pill Switch
+        item {
+            PlaybackModeSegmentedSwitch(
+                mode = playbackMode,
+                onSelect = onSelectPlaybackMode
+            )
+        }
+
+        // Tidy Frosted "Up Next" Card Container
         item {
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                SpinningVinylPlayer(
-                    track = track,
-                    isPlaying = room.isPlaying,
-                    imageLoader = imageLoader,
-                    onTogglePlayPause = onTogglePlayPause,
-                    size = 212.dp
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                WaveformProgressScrubber(
-                    trackId = track?.id ?: "idle",
-                    positionMs = positionMs,
-                    durationMs = durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 210_000L),
-                    onSeek = onSeek
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = track?.title ?: "No track playing",
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = track?.artist ?: "Pick a song in Discover",
-                    color = SameBeatColors.SecondaryText,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Compact transport row (Prev / Play-Pause / Next)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(22.dp)
-                ) {
-                    IconButton(onClick = onSkipPrevious) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = SameBeatColors.PrimaryText,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(SameBeatColors.AccentGradient)
-                            .clickable(onClick = onTogglePlayPause),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (room.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (room.isPlaying) "Pause" else "Play",
-                            tint = SameBeatColors.Background,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    IconButton(onClick = onSkipNext) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Next",
-                            tint = SameBeatColors.PrimaryText,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Prominent Segmented Switch ("Video Pop-up" | "Audio-Only")
-                PlaybackModeSegmentedSwitch(
-                    mode = playbackMode,
-                    onSelect = onSelectPlaybackMode
-                )
-            }
-        }
-
-        // Queue Controls Strip (Autoplay, Repeat, Shuffle, Clear)
-        item {
-            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .background(SameBeatColors.SurfaceCard)
-                    .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ControlChip(
-                    icon = Icons.Rounded.AllInclusive,
-                    label = "Autoplay",
-                    active = room.autoplay,
-                    onClick = onToggleAutoplay
-                )
-                ControlChip(
-                    icon = if (room.repeatMode == RepeatMode.TRACK) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    label = when (room.repeatMode) {
-                        RepeatMode.OFF -> "Repeat"
-                        RepeatMode.QUEUE -> "Queue"
-                        RepeatMode.TRACK -> "Track"
-                    },
-                    active = room.repeatMode != RepeatMode.OFF,
-                    onClick = onCycleRepeat
-                )
-                ControlChip(
-                    icon = Icons.Rounded.Shuffle,
-                    label = "Shuffle",
-                    active = false,
-                    onClick = onShuffleQueue
-                )
-                ControlChip(
-                    icon = Icons.Rounded.DeleteSweep,
-                    label = "Clear",
-                    active = false,
-                    onClick = onClearQueue
-                )
-            }
-        }
-
-        // "Up Next" Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Up Next",
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 17.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-                Text(
-                    text = "${room.queue.size} tracks",
-                    color = SameBeatColors.SecondaryText,
-                    fontSize = 12.5.sp,
-                    maxLines = 1
-                )
-            }
-        }
-
-        if (room.queue.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(SameBeatColors.SurfaceCard)
-                        .padding(20.dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Queue is empty — switch to Discover to add tracks.",
+                        text = "Up Next",
+                        color = SameBeatColors.PrimaryText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "${room.queue.size} queued",
                         color = SameBeatColors.SecondaryText,
-                        fontSize = 13.5.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
-            }
-        } else {
-            items(room.queue, key = { it.id }) { itemTrack ->
-                QueueTrackRow(
-                    track = itemTrack,
-                    imageLoader = imageLoader,
-                    onClick = { onPlayTrackNow(itemTrack) },
-                    onToggleLike = { onToggleTrackLike(itemTrack.id) },
-                    onPlayNext = { onAddTrackToQueue(itemTrack, true) },
-                    onRemove = { onRemoveTrackFromQueue(itemTrack.id) }
-                )
+
+                // Compact Queue Controls Row (Autoplay, Repeat, Shuffle, Clear)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SameBeatColors.ElevatedSurface)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ControlChip(
+                        icon = Icons.Rounded.AllInclusive,
+                        label = "Autoplay",
+                        active = room.autoplay,
+                        onClick = onToggleAutoplay
+                    )
+                    ControlChip(
+                        icon = if (room.repeatMode == RepeatMode.TRACK) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        label = when (room.repeatMode) {
+                            RepeatMode.OFF -> "Repeat"
+                            RepeatMode.QUEUE -> "Queue"
+                            RepeatMode.TRACK -> "Track"
+                        },
+                        active = room.repeatMode != RepeatMode.OFF,
+                        onClick = onCycleRepeat
+                    )
+                    ControlChip(
+                        icon = Icons.Rounded.Shuffle,
+                        label = "Shuffle",
+                        active = false,
+                        onClick = onShuffleQueue
+                    )
+                    ControlChip(
+                        icon = Icons.Rounded.DeleteSweep,
+                        label = "Clear",
+                        active = false,
+                        onClick = onClearQueue
+                    )
+                }
+
+                if (room.queue.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Queue is empty",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Add songs from Discover to build the room playlist",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    room.queue.forEachIndexed { index, itemTrack ->
+                        QueueTrackRow(
+                            track = itemTrack,
+                            index = index,
+                            totalCount = room.queue.size,
+                            imageLoader = imageLoader,
+                            onClick = { onPlayTrackNow(itemTrack) },
+                            onToggleLike = { onToggleTrackLike(itemTrack.id) },
+                            onPlayNext = { onAddTrackToQueue(itemTrack, true) },
+                            onMoveUp = { onMoveTrackInQueue(index, index - 1) },
+                            onMoveDown = { onMoveTrackInQueue(index, index + 1) },
+                            onRemove = { onRemoveTrackFromQueue(itemTrack.id) }
+                        )
+                        if (index < room.queue.lastIndex) {
+                            HorizontalDivider(color = SameBeatColors.BorderSubtle, thickness = 0.8.dp)
+                        }
+                    }
+                }
             }
         }
     }
@@ -585,28 +513,28 @@ private fun QueueTabContent(
 
 @Composable
 private fun ControlChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     active: Boolean,
     onClick: () -> Unit
 ) {
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
-            modifier = Modifier.size(19.dp)
+            tint = if (active) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+            modifier = Modifier.size(18.dp)
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            color = if (active) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
+            color = if (active) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
             fontSize = 10.5.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -618,10 +546,14 @@ private fun ControlChip(
 @Composable
 private fun QueueTrackRow(
     track: Track,
+    index: Int,
+    totalCount: Int,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
     onPlayNext: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onRemove: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -629,32 +561,29 @@ private fun QueueTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(10.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SameBeatArtwork(
             url = track.thumbUrl,
             contentDescription = track.title,
             imageLoader = imageLoader,
-            cornerRadius = 11.dp,
-            modifier = Modifier.size(48.dp)
+            cornerRadius = 10.dp,
+            modifier = Modifier.size(44.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
                 color = SameBeatColors.PrimaryText,
-                fontSize = 15.sp,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${formatTimeMs(track.durationMs)} • ${track.artist}",
+                text = "${track.artist.ifBlank { "Unknown" }} • ${formatTimeMs(track.durationMs)}",
                 color = SameBeatColors.SecondaryText,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -662,27 +591,25 @@ private fun QueueTrackRow(
             )
         }
 
-        // Like / Vote button
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .clickable(onClick = onToggleLike)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.ThumbUp,
                 contentDescription = "Vote track",
-                tint = if (track.likedByMe) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
-                modifier = Modifier.size(17.dp)
+                tint = if (track.likedByMe) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                modifier = Modifier.size(16.dp)
             )
             if (track.likesCount > 0) {
                 Text(
                     text = "${track.likesCount}",
-                    color = if (track.likedByMe) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = if (track.likedByMe) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    fontSize = 11.5.sp,
                     maxLines = 1
                 )
             }
@@ -691,13 +618,13 @@ private fun QueueTrackRow(
         Box {
             IconButton(
                 onClick = { menuExpanded = true },
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(28.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "More options",
+                    contentDescription = "Queue options",
                     tint = SameBeatColors.SecondaryText,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             DropdownMenu(
@@ -719,8 +646,26 @@ private fun QueueTrackRow(
                         onPlayNext()
                     }
                 )
+                if (index > 0) {
+                    DropdownMenuItem(
+                        text = { Text("Move up", color = SameBeatColors.PrimaryText) },
+                        onClick = {
+                            menuExpanded = false
+                            onMoveUp()
+                        }
+                    )
+                }
+                if (index < totalCount - 1) {
+                    DropdownMenuItem(
+                        text = { Text("Move down", color = SameBeatColors.PrimaryText) },
+                        onClick = {
+                            menuExpanded = false
+                            onMoveDown()
+                        }
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("Remove from queue", color = SameBeatColors.SunsetCoral) },
+                    text = { Text("Remove", color = SameBeatColors.DangerCoral) },
                     onClick = {
                         menuExpanded = false
                         onRemove()
@@ -734,17 +679,22 @@ private fun QueueTrackRow(
 @Composable
 private fun DiscoverTabContent(
     ytMusicStatus: YtMusicStatus,
+    ytMusicError: String?,
+    isSyncingYtm: Boolean,
     likedSongs: List<Track>,
     playlists: List<PlaylistSummary>,
     listenAgain: List<Track>,
     searchQuery: String,
     searchResults: List<Track>,
+    searchError: String?,
     isSearching: Boolean,
     imageLoader: ImageLoader,
     onSearchQueryChange: (String) -> Unit,
     onConnectYouTubeMusic: () -> Unit,
+    onRefreshYouTubeMusic: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
-    onAddTrackToQueue: (Track, Boolean) -> Unit
+    onAddTrackToQueue: (Track, Boolean) -> Unit,
+    onPlayPlaylist: (PlaylistSummary) -> Unit
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
 
@@ -753,15 +703,15 @@ private fun DiscoverTabContent(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Search Bar ("Search for a song...")
+        // Search Bar
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(48.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(SameBeatColors.InputGlass)
-                    .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(999.dp))
+                    .background(SameBeatColors.SurfaceCard)
+                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -775,9 +725,9 @@ private fun DiscoverTabContent(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search for a song...",
+                            text = "Search YouTube Music...",
                             color = SameBeatColors.SecondaryText,
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             maxLines = 1
                         )
                     }
@@ -789,111 +739,125 @@ private fun DiscoverTabContent(
                             color = SameBeatColors.PrimaryText,
                             fontSize = 14.5.sp
                         ),
-                        cursorBrush = SolidColor(SameBeatColors.AmberGold),
+                        cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                if (isSearching) {
+                if (isSearching || isSyncingYtm) {
                     CircularProgressIndicator(
-                        color = SameBeatColors.AmberGold,
+                        color = SameBeatColors.AuroraCyan,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
-                }
-            }
-        }
-
-        // YouTube Music status banner when disconnected or expired
-        if (ytMusicStatus != YtMusicStatus.CONNECTED) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SameBeatColors.SurfaceCard)
-                        .border(1.dp, SameBeatColors.AmberBorder, RoundedCornerShape(16.dp))
-                        .clickable(onClick = onConnectYouTubeMusic)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (ytMusicStatus == YtMusicStatus.EXPIRED) {
-                                "YouTube Music session expired"
-                            } else {
-                                "Connect YouTube Music"
-                            },
-                            color = SameBeatColors.PrimaryText,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "Sync your real Liked songs, playlists & Listen again",
-                            color = SameBeatColors.SecondaryText,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                } else if (ytMusicStatus == YtMusicStatus.CONNECTED && searchQuery.isBlank()) {
+                    IconButton(onClick = onRefreshYouTubeMusic, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh library",
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (ytMusicStatus == YtMusicStatus.EXPIRED) "Reconnect" else "Connect",
-                        color = SameBeatColors.AmberGold,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        maxLines = 1
-                    )
                 }
             }
         }
 
-        // Search Results
+        // Private YouTube Music Connector / Error / Reconnect Banner
+        if (ytMusicStatus != YtMusicStatus.CONNECTED || !ytMusicError.isNullOrBlank()) {
+            item {
+                val isErrorOrExpired = ytMusicStatus == YtMusicStatus.EXPIRED || !ytMusicError.isNullOrBlank()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(
+                            1.dp,
+                            if (isErrorOrExpired) SameBeatColors.DangerCoral.copy(alpha = 0.55f)
+                            else SameBeatColors.CyanBorder,
+                            RoundedCornerShape(18.dp)
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = when {
+                            ytMusicStatus == YtMusicStatus.EXPIRED -> "YouTube Music session expired"
+                            !ytMusicError.isNullOrBlank() -> "Couldn't sync YouTube Music"
+                            else -> "Connect your YouTube Music"
+                        },
+                        color = SameBeatColors.PrimaryText,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.5.sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = ytMusicError
+                            ?: "Load your private Liked songs, playlists & listening history. Cookies stay encrypted on your device.",
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SameBeatColors.AuroraCyan)
+                                .clickable(onClick = onConnectYouTubeMusic)
+                                .padding(horizontal = 16.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = if (isErrorOrExpired) "Reconnect" else "Connect",
+                                color = SameBeatColors.Background,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (ytMusicStatus == YtMusicStatus.CONNECTED && !ytMusicError.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(SameBeatColors.ElevatedSurface)
+                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onRefreshYouTubeMusic)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    color = SameBeatColors.PrimaryText,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Search Results Mode
         if (searchQuery.isNotBlank()) {
             item {
                 Text(
                     text = "Search Results",
                     color = SameBeatColors.PrimaryText,
-                    fontSize = 16.5.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            items(searchResults, key = { "sr_${it.id}" }) { track ->
-                DiscoverTrackListRow(
-                    track = track,
-                    imageLoader = imageLoader,
-                    onPlay = { onPlayTrackNow(track) },
-                    onAdd = { onAddTrackToQueue(track, false) }
-                )
-            }
-        } else {
-            // Liked Songs Section with "See all"
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            if (!searchError.isNullOrBlank()) {
+                item {
                     Text(
-                        text = "Liked songs",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = if (showAllLiked) "Show less" else "See all",
-                        color = SameBeatColors.AmberGold,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier.clickable { showAllLiked = !showAllLiked }
+                        text = searchError,
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 13.sp
                     )
                 }
-            }
-
-            if (showAllLiked) {
-                items(likedSongs, key = { "lk_full_${it.id}" }) { track ->
+            } else {
+                items(searchResults, key = { "sr_${it.id}" }) { track ->
                     DiscoverTrackListRow(
                         track = track,
                         imageLoader = imageLoader,
@@ -901,153 +865,211 @@ private fun DiscoverTabContent(
                         onAdd = { onAddTrackToQueue(track, false) }
                     )
                 }
-            } else {
+            }
+        } else {
+            // Liked Songs (real YouTube Music FEmusic_liked_videos)
+            if (likedSongs.isNotEmpty()) {
                 item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(likedSongs, key = { "lk_${it.id}" }) { track ->
-                            Column(
-                                modifier = Modifier
-                                    .width(126.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SameBeatColors.SurfaceCard)
-                                    .clickable { onAddTrackToQueue(track, false) }
-                                    .padding(8.dp)
-                            ) {
-                                SameBeatArtwork(
-                                    url = track.thumbUrl,
-                                    contentDescription = track.title,
-                                    imageLoader = imageLoader,
-                                    cornerRadius = 12.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                )
-                                Spacer(modifier = Modifier.height(7.dp))
-                                Text(
-                                    text = track.title,
-                                    color = SameBeatColors.PrimaryText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist,
-                                    color = SameBeatColors.SecondaryText,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Liked songs",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (showAllLiked) "Show less" else "See all",
+                            color = SameBeatColors.AuroraCyan,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.clickable { showAllLiked = !showAllLiked }
+                        )
                     }
                 }
-            }
-
-            // "Your Playlists" Section
-            item {
-                Text(
-                    text = "Your Playlists",
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(playlists, key = { it.id }) { pl ->
-                        Row(
-                            modifier = Modifier
-                                .width(204.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(SameBeatColors.SurfaceCard)
-                                .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(16.dp))
-                                .clickable {
-                                    pl.tracks.firstOrNull()?.let { onPlayTrackNow(it) }
-                                    pl.tracks.drop(1).forEach { onAddTrackToQueue(it, false) }
-                                }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SameBeatArtwork(
-                                url = pl.thumbUrl,
-                                contentDescription = pl.title,
-                                imageLoader = imageLoader,
-                                cornerRadius = 10.dp,
-                                modifier = Modifier.size(52.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = pl.title,
-                                    color = SameBeatColors.PrimaryText,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${pl.trackCount} songs",
-                                    color = SameBeatColors.SecondaryText,
-                                    fontSize = 12.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                if (showAllLiked) {
+                    items(likedSongs, key = { "lk_full_${it.id}" }) { track ->
+                        DiscoverTrackListRow(
+                            track = track,
+                            imageLoader = imageLoader,
+                            onPlay = { onPlayTrackNow(track) },
+                            onAdd = { onAddTrackToQueue(track, false) }
+                        )
                     }
-                }
-            }
-
-            // 3-Column "Listen again" Grid
-            item {
-                Text(
-                    text = "Listen again",
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-            item {
-                val rows = listenAgain.chunked(3)
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEach { track ->
+                } else {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(likedSongs, key = { "lk_${it.id}" }) { track ->
                                 Column(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .width(126.dp)
+                                        .clip(RoundedCornerShape(16.dp))
                                         .background(SameBeatColors.SurfaceCard)
-                                        .clickable { onPlayTrackNow(track) }
-                                        .padding(6.dp)
+                                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                        .clickable { onAddTrackToQueue(track, false) }
+                                        .padding(8.dp)
                                 ) {
                                     SameBeatArtwork(
                                         url = track.thumbUrl,
                                         contentDescription = track.title,
                                         imageLoader = imageLoader,
-                                        cornerRadius = 10.dp,
+                                        cornerRadius = 11.dp,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
                                     )
-                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Spacer(modifier = Modifier.height(7.dp))
                                     Text(
                                         text = track.title,
                                         color = SameBeatColors.PrimaryText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        color = SameBeatColors.SecondaryText,
                                         fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            repeat(3 - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // Your Playlists (real YouTube Music FEmusic_library_playlists)
+            if (playlists.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Your Playlists",
+                        color = SameBeatColors.PrimaryText,
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(playlists, key = { it.id }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .width(204.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(SameBeatColors.SurfaceCard)
+                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                    .clickable { onPlayPlaylist(pl) }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SameBeatArtwork(
+                                    url = pl.thumbUrl,
+                                    contentDescription = pl.title,
+                                    imageLoader = imageLoader,
+                                    cornerRadius = 10.dp,
+                                    modifier = Modifier.size(50.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pl.title,
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (pl.trackCount > 0) "${pl.trackCount} songs" else "Tap to queue",
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3-Column "Listen again" Grid (YouTube Music FEmusic_history + Local Room playback history)
+            item {
+                Text(
+                    text = "Listen again",
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            if (listenAgain.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(SameBeatColors.SurfaceCard)
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(18.dp))
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Songs you play in SameBeat or YouTube Music will appear here.",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            } else {
+                item {
+                    val rows = listenAgain.chunked(3)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowItems.forEach { track ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(SameBeatColors.SurfaceCard)
+                                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                            .clickable { onPlayTrackNow(track) }
+                                            .padding(6.dp)
+                                    ) {
+                                        SameBeatArtwork(
+                                            url = track.thumbUrl,
+                                            contentDescription = track.title,
+                                            imageLoader = imageLoader,
+                                            cornerRadius = 10.dp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                        )
+                                        Spacer(modifier = Modifier.height(5.dp))
+                                        Text(
+                                            text = track.title,
+                                            color = SameBeatColors.PrimaryText,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -1069,6 +1091,7 @@ private fun DiscoverTrackListRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(SameBeatColors.SurfaceCard)
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
             .clickable(onClick = onPlay)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1102,7 +1125,7 @@ private fun DiscoverTrackListRow(
             Icon(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = "Add to queue",
-                tint = SameBeatColors.AmberGold
+                tint = SameBeatColors.AuroraCyan
             )
         }
     }
@@ -1110,11 +1133,17 @@ private fun DiscoverTrackListRow(
 
 @Composable
 private fun ChatTabContent(
+    roomCode: String,
+    members: List<RoomMember>,
     messages: List<ChatMessage>,
     currentUserUid: String,
+    currentTrack: Track?,
+    showPopupPreview: Boolean,
     recentEmojis: List<String>,
     emojiFontFamily: FontFamily,
     imageLoader: ImageLoader,
+    onSwitchToAudioOnlyFromPopup: () -> Unit,
+    onDismissPopupPreview: () -> Unit,
     onSend: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onRecordEmoji: (String) -> Unit
@@ -1125,14 +1154,14 @@ private fun ChatTabContent(
     var activeReactionTargetId by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
+    val emojiVisualTransformation = remember(emojiFontFamily) {
+        EmojiVisualTransformation(emojiFontFamily)
+    }
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
-    }
-
-    val emojiVisualTransformation = remember(emojiFontFamily) {
-        EmojiVisualTransformation(emojiFontFamily)
     }
 
     Column(
@@ -1140,47 +1169,123 @@ private fun ChatTabContent(
             .fillMaxSize()
             .imePadding()
     ) {
-        LazyColumn(
-            state = listState,
+        // Live Chat header bar with real member avatars + count (Option B Screen 3)
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxWidth()
+                .background(SameBeatColors.SurfaceCard)
+                .border(0.8.dp, SameBeatColors.BorderSubtle)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            items(messages, key = { it.id }) { msg ->
-                ChatMessageRow(
-                    message = msg,
-                    currentUserUid = currentUserUid,
-                    showQuickReactBar = activeReactionTargetId == msg.id,
-                    emojiFontFamily = emojiFontFamily,
-                    imageLoader = imageLoader,
-                    onToggleQuickReactBar = {
-                        activeReactionTargetId = if (activeReactionTargetId == msg.id) null else msg.id
-                    },
-                    onReact = { emoji ->
-                        onToggleReaction(msg.id, emoji)
-                        activeReactionTargetId = null
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$roomCode • Live Chat",
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val shownMembers = members.take(3)
+                    Box(modifier = Modifier.width((shownMembers.size * 18 + 12).dp).height(24.dp)) {
+                        shownMembers.forEachIndexed { idx, m ->
+                            Box(modifier = Modifier.offset(x = (idx * 16).dp)) {
+                                MemberAvatar(
+                                    name = m.displayName,
+                                    avatarUrl = m.avatarUrl,
+                                    imageLoader = imageLoader,
+                                    size = 24.dp,
+                                    borderColor = SameBeatColors.SurfaceCard
+                                )
+                            }
+                        }
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${members.size.coerceAtLeast(1)} online",
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        // Messages list
+        if (messages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Say hello to the room — messages and WhatsApp emojis sync live.",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 13.sp
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    ChatMessageRow(
+                        message = msg,
+                        currentUserUid = currentUserUid,
+                        showQuickReactBar = activeReactionTargetId == msg.id,
+                        emojiFontFamily = emojiFontFamily,
+                        imageLoader = imageLoader,
+                        onToggleQuickReactBar = {
+                            activeReactionTargetId = if (activeReactionTargetId == msg.id) null else msg.id
+                        },
+                        onReact = { emoji ->
+                            onToggleReaction(msg.id, emoji)
+                            activeReactionTargetId = null
+                        }
+                    )
+                }
+            }
+        }
+
+        // Compact floating Video Pop-up card with circular cyan Music Note "Audio-Only" toggle (Option B Screen 3)
+        if (showPopupPreview && currentTrack != null) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                InAppVideoPopupCard(
+                    track = currentTrack,
+                    imageLoader = imageLoader,
+                    onSwitchToAudioOnly = onSwitchToAudioOnlyFromPopup,
+                    onClose = onDismissPopupPreview
                 )
             }
         }
 
-        // Composer Pill Bar matching Screen 3
+        // Composer Pill Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 6.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(SameBeatColors.InputGlass)
-                .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(999.dp))
+                .background(SameBeatColors.SurfaceCard)
+                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
                 .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 if (messageInput.isEmpty()) {
                     Text(
-                        text = "Type a message...",
+                        text = "Message room...",
                         color = SameBeatColors.SecondaryText,
                         fontSize = 14.5.sp,
                         maxLines = 1
@@ -1195,7 +1300,7 @@ private fun ChatTabContent(
                         fontFamily = FontFamily.SansSerif
                     ),
                     visualTransformation = emojiVisualTransformation,
-                    cursorBrush = SolidColor(SameBeatColors.AmberGold),
+                    cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
@@ -1211,43 +1316,43 @@ private fun ChatTabContent(
             }
 
             IconButton(
+                onClick = { showEmojiDrawer = !showEmojiDrawer },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Mood,
+                    contentDescription = "WhatsApp Emoji Picker",
+                    tint = if (showEmojiDrawer) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            IconButton(
                 onClick = {
                     if (messageInput.isNotBlank()) {
                         onSend(messageInput)
                         messageInput = ""
                     }
                 },
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "Send",
-                    tint = if (messageInput.isNotBlank()) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
+                    tint = if (messageInput.isNotBlank()) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     modifier = Modifier.size(20.dp)
-                )
-            }
-
-            IconButton(
-                onClick = { showEmojiDrawer = !showEmojiDrawer },
-                modifier = Modifier.size(38.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Mood,
-                    contentDescription = "WhatsApp Emoji Picker",
-                    tint = if (showEmojiDrawer) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
-                    modifier = Modifier.size(22.dp)
                 )
             }
         }
 
-        // In-App WhatsApp Emoji Picker Drawer (Recent, Smileys, Hearts, Music)
+        // Collapsible WhatsApp Emoji Picker Drawer
         AnimatedVisibility(visible = showEmojiDrawer) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(228.dp)
                     .background(SameBeatColors.SurfaceCard)
-                    .border(1.dp, SameBeatColors.SubtleBorder)
+                    .border(1.dp, SameBeatColors.BorderSubtle)
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Row(
@@ -1262,7 +1367,7 @@ private fun ChatTabContent(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(
-                                        if (selected) SameBeatColors.AmberGold.copy(alpha = 0.22f)
+                                        if (selected) SameBeatColors.AuroraCyan.copy(alpha = 0.20f)
                                         else Color.Transparent
                                     )
                                     .clickable { selectedEmojiCategory = cat }
@@ -1273,7 +1378,7 @@ private fun ChatTabContent(
                                         "${cat.icon} ${cat.label}",
                                         emojiFontFamily
                                     ),
-                                    color = if (selected) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
+                                    color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                                     fontSize = 11.5.sp,
                                     fontFamily = FontFamily.SansSerif,
                                     maxLines = 1,
@@ -1283,11 +1388,8 @@ private fun ChatTabContent(
                         }
                     }
 
-                    // Grapheme-cluster-safe Backspace (never slices mid-emoji)
                     IconButton(
-                        onClick = {
-                            messageInput = EmojiTextUtils.deleteLastGrapheme(messageInput)
-                        },
+                        onClick = { messageInput = EmojiTextUtils.deleteLastGrapheme(messageInput) },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -1351,6 +1453,7 @@ private fun ChatMessageRow(
     val styledMessage = remember(message.text, emojiFontFamily) {
         EmojiTextUtils.buildEmojiAnnotatedString(message.text, emojiFontFamily)
     }
+    val isMine = message.senderUid == currentUserUid
 
     Row(
         modifier = Modifier
@@ -1362,23 +1465,20 @@ private fun ChatMessageRow(
             name = message.senderName,
             avatarUrl = message.senderAvatar,
             imageLoader = imageLoader,
-            size = 34.dp,
+            size = 30.dp,
             borderColor = SameBeatColors.Background
         )
         Spacer(modifier = Modifier.width(10.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = message.senderName,
-                color = SameBeatColors.SecondaryText,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-
             if (isJumboEmoji) {
+                Text(
+                    text = message.senderName,
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 11.5.sp,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = message.text,
                     fontSize = 30.sp,
@@ -1386,17 +1486,26 @@ private fun ChatMessageRow(
                     color = SameBeatColors.PrimaryText
                 )
             } else {
-                Box(
+                Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp))
                         .background(SameBeatColors.SurfaceCard)
                         .border(
                             1.dp,
-                            if (message.senderUid == currentUserUid) SameBeatColors.AmberBorder else SameBeatColors.SubtleBorder,
+                            if (isMine) SameBeatColors.CyanBorder else SameBeatColors.BorderSubtle,
                             RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
                         )
                         .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
+                    Text(
+                        text = message.senderName,
+                        color = if (isMine) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = styledMessage,
                         color = SameBeatColors.PrimaryText,
@@ -1406,7 +1515,6 @@ private fun ChatMessageRow(
                 }
             }
 
-            // Existing reaction chips
             if (message.reactions.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1416,12 +1524,12 @@ private fun ChatMessageRow(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (reactedByMe) SameBeatColors.AmberGold.copy(alpha = 0.22f)
+                                    if (reactedByMe) SameBeatColors.AuroraCyan.copy(alpha = 0.20f)
                                     else SameBeatColors.ElevatedSurface
                                 )
                                 .border(
                                     1.dp,
-                                    if (reactedByMe) SameBeatColors.AmberGold else SameBeatColors.SubtleBorder,
+                                    if (reactedByMe) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
                                     RoundedCornerShape(999.dp)
                                 )
                                 .clickable { onReact(emoji) }
@@ -1441,14 +1549,13 @@ private fun ChatMessageRow(
                 }
             }
 
-            // Tap-to-react live emoji picker pill
             AnimatedVisibility(visible = showQuickReactBar) {
                 Row(
                     modifier = Modifier
                         .padding(top = 6.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(SameBeatColors.ElevatedSurface)
-                        .border(1.dp, SameBeatColors.AmberBorder, RoundedCornerShape(999.dp))
+                        .border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(999.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1464,11 +1571,4 @@ private fun ChatMessageRow(
             }
         }
     }
-}
-
-private fun formatElapsed(sec: Long): String {
-    val h = sec / 3600L
-    val m = (sec % 3600L) / 60L
-    val s = sec % 60L
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

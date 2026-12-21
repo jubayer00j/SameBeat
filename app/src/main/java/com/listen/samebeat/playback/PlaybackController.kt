@@ -12,8 +12,8 @@ import com.listen.samebeat.data.local.ListenAgainDao
 import com.listen.samebeat.data.local.ListenAgainEntity
 import com.listen.samebeat.data.local.PreferencesRepository
 import com.listen.samebeat.data.model.PlaybackMode
+import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.RoomState
-import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.remote.RoomSyncRepository
 import com.listen.samebeat.data.stream.StreamExtractor
 import kotlinx.coroutines.CoroutineScope
@@ -27,12 +27,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
- * Coordinates synchronized room playback across:
- *  - Firebase RTDB RoomSyncRepository (with .info/serverTimeOffset drift correction)
- *  - Media3 SameBeatPlaybackService (screen-off foreground audio + colorized MediaStyle notification)
- *  - FloatingVideoOverlayManager (draggable pop-up video overlay + seamless Audio-Only handoff)
+ * Coordinates synchronized room playback with crash-proof guards on stream URIs,
+ * Android 8.1+/14+ foreground service lifecycle, drift auto-resync, and
+ * Video Pop-up -> Audio-Only handoff.
  */
 class PlaybackController(
     private val context: Context,
@@ -48,6 +48,7 @@ class PlaybackController(
     private var exoPlayer: ExoPlayer? = null
     private var loadedTrackId: String? = null
     private var driftJob: Job? = null
+    private var resolveJob: Job? = null
     private var isAppInForeground: Boolean = true
 
     private val _playbackMode = MutableStateFlow(PlaybackMode.AUDIO_ONLY)
@@ -100,13 +101,14 @@ class PlaybackController(
     fun ensurePlaybackServiceStarted() {
         if (service != null) return
         val intent = Intent(context, SameBeatPlaybackService::class.java)
-        try {
+        runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
-        } catch (_: Exception) {
+        }.onFailure {
+            // Android 12+ background start fallback
             runCatching { context.startService(intent) }
         }
     }
@@ -119,11 +121,6 @@ class PlaybackController(
         }
     }
 
-    /**
-     * Called when MainActivity moves to background.
-     * If user is in Video Pop-up mode with an active room track, opens the floating overlay
-     * (returns true if overlay launched, false if caller should fall back to Picture-in-Picture).
-     */
     fun onAppBackgrounded(): Boolean {
         isAppInForeground = false
         val room = roomSyncRepository.activeRoom.value
@@ -142,7 +139,6 @@ class PlaybackController(
         service?.setAudioOnlyTrackSelection(audioOnly)
 
         if (audioOnly) {
-            // Completely dismiss pop-up window and leave zero floating widget on screen
             overlayManager.dismiss()
             _isOverlayVisible.value = false
             service?.updatePlaybackNotification()
@@ -153,24 +149,18 @@ class PlaybackController(
         }
     }
 
-    /**
-     * Core Custom Feature #2 handoff:
-     * 1. Disables video decoding/surface and dismisses the pop-up window completely.
-     * 2. Keeps exact playback timestamp seamlessly in MediaSessionService audio-only stream.
-     * 3. Updates colorized MediaStyle notification for screen-off control.
-     */
     fun switchToAudioOnlyFromOverlay() {
-        val exactPos = exoPlayer?.currentPosition ?: _positionMs.value
+        val exactPos = runCatching { exoPlayer?.currentPosition }.getOrNull() ?: _positionMs.value
         _playbackMode.value = PlaybackMode.AUDIO_ONLY
         overlayManager.dismiss()
         _isOverlayVisible.value = false
         service?.setAudioOnlyTrackSelection(true)
         exoPlayer?.let { player ->
-            if (exactPos > 0L) {
-                player.seekTo(exactPos)
-            }
-            if (roomSyncRepository.activeRoom.value?.isPlaying == true && !player.isPlaying) {
-                player.play()
+            runCatching {
+                if (exactPos > 0L) player.seekTo(exactPos)
+                if (roomSyncRepository.activeRoom.value?.isPlaying == true && !player.isPlaying) {
+                    player.play()
+                }
             }
         }
         service?.updatePlaybackNotification()
@@ -183,16 +173,20 @@ class PlaybackController(
 
     fun togglePlayPause() {
         val room = roomSyncRepository.activeRoom.value ?: return
+        if (room.currentTrack == null) {
+            _statusBanner.value = "Add a song from Discover to start listening."
+            return
+        }
         val nextPlaying = !room.isPlaying
-        val currentPos = exoPlayer?.currentPosition ?: _positionMs.value
+        val currentPos = runCatching { exoPlayer?.currentPosition }.getOrNull() ?: _positionMs.value
         roomSyncRepository.updatePlaybackState(isPlaying = nextPlaying, positionMs = currentPos)
         if (nextPlaying) {
             ensurePlaybackServiceStarted()
             if (!preferencesRepository.preferences.value.remoteMode) {
-                exoPlayer?.play()
+                runCatching { exoPlayer?.play() }
             }
         } else {
-            exoPlayer?.pause()
+            runCatching { exoPlayer?.pause() }
         }
         overlayManager.update(exoPlayer, room.currentTrack, nextPlaying)
         service?.updatePlaybackNotification()
@@ -200,22 +194,24 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val room = roomSyncRepository.activeRoom.value ?: return
+        if (room.currentTrack == null) return
         val clamped = positionMs.coerceAtLeast(0L)
         _positionMs.value = clamped
-        exoPlayer?.seekTo(clamped)
+        runCatching { exoPlayer?.seekTo(clamped) }
         roomSyncRepository.updatePlaybackState(isPlaying = room.isPlaying, positionMs = clamped)
     }
 
     fun skipNext() {
-        ensurePlaybackServiceStarted()
         val next = roomSyncRepository.skipToNext()
-        if (next == null) {
-            exoPlayer?.pause()
+        if (next != null) {
+            ensurePlaybackServiceStarted()
+        } else {
+            runCatching { exoPlayer?.pause() }
         }
     }
 
     fun skipPrevious() {
-        val currentPos = exoPlayer?.currentPosition ?: _positionMs.value
+        val currentPos = runCatching { exoPlayer?.currentPosition }.getOrNull() ?: _positionMs.value
         if (currentPos > 3_500L) {
             seekTo(0L)
         } else {
@@ -225,20 +221,42 @@ class PlaybackController(
 
     fun onTrackEnded() {
         val room = roomSyncRepository.activeRoom.value ?: return
-        if (room.autoplay || room.queue.isNotEmpty() || room.repeatMode != com.listen.samebeat.data.model.RepeatMode.OFF) {
+        if (room.autoplay || room.queue.isNotEmpty() || room.repeatMode != RepeatMode.OFF) {
             roomSyncRepository.skipToNext()
         } else {
             roomSyncRepository.updatePlaybackState(isPlaying = false, positionMs = 0L)
         }
     }
 
-    fun stopAndLeaveRoom() {
+    fun onPlayerError(reason: String) {
+        val room = roomSyncRepository.activeRoom.value
+        val trackTitle = room?.currentTrack?.title ?: "Track"
+        if (room != null && room.hostSettings.skipUnavailableTracks && room.queue.isNotEmpty()) {
+            _statusBanner.value = "Skipped unavailable track ($trackTitle)"
+            roomSyncRepository.skipToNext()
+        } else {
+            _statusBanner.value = "Playback error for $trackTitle: $reason"
+            room?.let {
+                roomSyncRepository.updatePlaybackState(isPlaying = false, positionMs = _positionMs.value)
+            }
+        }
+    }
+
+    fun stopAndLeaveRoom(explicitUid: String? = null) {
+        resolveJob?.cancel()
         overlayManager.dismiss()
         _isOverlayVisible.value = false
-        exoPlayer?.stop()
-        exoPlayer?.clearMediaItems()
+        runCatching {
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+        }
         loadedTrackId = null
-        roomSyncRepository.leaveRoom()
+        _positionMs.value = 0L
+        _durationMs.value = 0L
+        service?.stopForegroundSafely()
+        scope.launch {
+            roomSyncRepository.leaveRoom(explicitUid)
+        }
     }
 
     fun clearStatusBanner() {
@@ -249,17 +267,25 @@ class PlaybackController(
         scope.launch {
             roomSyncRepository.activeRoom.collectLatest { room ->
                 if (room == null) {
-                    exoPlayer?.pause()
+                    resolveJob?.cancel()
+                    runCatching { exoPlayer?.pause() }
                     overlayManager.dismiss()
                     _isOverlayVisible.value = false
                     loadedTrackId = null
+                    _positionMs.value = 0L
+                    _durationMs.value = 0L
                     return@collectLatest
                 }
                 val track = room.currentTrack
                 _durationMs.value = track?.durationMs ?: 0L
                 if (track != null) {
+                    // Only start foreground playback service once a real track exists
                     ensurePlaybackServiceStarted()
                     syncPlayerToRoom(room)
+                } else {
+                    runCatching { exoPlayer?.pause() }
+                    loadedTrackId = null
+                    _positionMs.value = 0L
                 }
                 overlayManager.update(exoPlayer, track, room.isPlaying)
                 service?.updatePlaybackNotification()
@@ -271,12 +297,11 @@ class PlaybackController(
         scope.launch {
             preferencesRepository.preferences.collectLatest { prefs ->
                 if (prefs.remoteMode) {
-                    // Remote mode: stay synced in UI/room controls without playing local audio
-                    exoPlayer?.pause()
+                    runCatching { exoPlayer?.pause() }
                 } else {
                     roomSyncRepository.activeRoom.value?.let { room ->
                         if (room.isPlaying && room.currentTrack != null) {
-                            exoPlayer?.play()
+                            runCatching { exoPlayer?.play() }
                         }
                     }
                 }
@@ -285,8 +310,23 @@ class PlaybackController(
         }
     }
 
+    private fun isValidPlayableUri(uri: Uri?): Boolean {
+        if (uri == null || uri == Uri.EMPTY) return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        return when (scheme) {
+            "http", "https" -> !uri.host.isNullOrBlank()
+            "file" -> {
+                val path = uri.path
+                !path.isNullOrBlank() && File(path).let { it.exists() && it.length() > 44L }
+            }
+            "content", "android.resource" -> true
+            else -> false
+        }
+    }
+
     private fun syncPlayerToRoom(room: RoomState) {
         val track = room.currentTrack ?: return
+        if (track.id.isBlank()) return
         val prefs = preferencesRepository.preferences.value
         val targetPos = roomSyncRepository.calculateTargetPositionMs(room)
         _positionMs.value = targetPos
@@ -294,40 +334,59 @@ class PlaybackController(
         val player = exoPlayer ?: return
         if (loadedTrackId != track.id) {
             loadedTrackId = track.id
-            scope.launch {
-                val resolved = streamExtractor.resolve(
-                    track = track,
-                    audioOnly = _playbackMode.value == PlaybackMode.AUDIO_ONLY,
-                    dataSaver = prefs.dataSaver
-                )
+            resolveJob?.cancel()
+            resolveJob = scope.launch {
+                val resolved = runCatching {
+                    streamExtractor.resolve(
+                        track = track,
+                        audioOnly = _playbackMode.value == PlaybackMode.AUDIO_ONLY,
+                        dataSaver = prefs.dataSaver
+                    )
+                }.getOrElse { Result.failure(it) }
+
                 resolved.onSuccess { source ->
-                    val mediaUri = if (_playbackMode.value == PlaybackMode.VIDEO_POPUP && source.videoUri != null) {
-                        source.videoUri
+                    val mediaUri = if (_playbackMode.value == PlaybackMode.VIDEO_POPUP && isValidPlayableUri(source.videoUri)) {
+                        source.videoUri!!
                     } else {
                         source.audioUri
                     }
+
+                    if (!isValidPlayableUri(mediaUri)) {
+                        onPlayerError("No valid stream URL available")
+                        return@onSuccess
+                    }
+
+                    val artUri = track.thumbUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
                     val metadata = MediaMetadata.Builder()
-                        .setTitle(track.title)
-                        .setArtist(track.artist)
-                        .setArtworkUri(track.thumbUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                        .setTitle(track.title.ifBlank { "SameBeat" })
+                        .setArtist(track.artist.ifBlank { "Unknown Artist" })
+                        .setArtworkUri(artUri)
                         .build()
+
                     val item = MediaItem.Builder()
                         .setMediaId(track.id)
                         .setUri(mediaUri)
                         .setMediaMetadata(metadata)
                         .build()
 
-                    player.setMediaItem(item)
-                    player.prepare()
-                    val safeSeek = if (source.isFallbackPreview) {
-                        targetPos % 16_000L
-                    } else {
-                        targetPos
+                    runCatching {
+                        val livePlayer = exoPlayer ?: return@runCatching
+                        livePlayer.setMediaItem(item)
+                        livePlayer.prepare()
+                        val safeSeek = if (source.isFallbackPreview) {
+                            targetPos % 16_000L
+                        } else {
+                            targetPos
+                        }
+                        if (safeSeek > 0L) livePlayer.seekTo(safeSeek)
+                        livePlayer.playWhenReady = room.isPlaying && !prefs.remoteMode
+                    }.onFailure { err ->
+                        onPlayerError(err.localizedMessage ?: "ExoPlayer prepare failed")
                     }
-                    if (safeSeek > 0L) player.seekTo(safeSeek)
-                    player.playWhenReady = room.isPlaying && !prefs.remoteMode
 
-                    // Persist in local Listen Again cache
+                    // Persist in local Room "Listen again" cache
                     scope.launch(Dispatchers.IO) {
                         runCatching {
                             listenAgainDao.upsert(
@@ -341,29 +400,27 @@ class PlaybackController(
                             )
                         }
                     }
-                }.onFailure {
-                    if (room.hostSettings.skipUnavailableTracks) {
-                        _statusBanner.value = "Skipped unavailable track: ${track.title}"
-                        roomSyncRepository.skipToNext()
-                    } else {
-                        _statusBanner.value = "Unable to stream ${track.title}"
-                    }
+                }.onFailure { err ->
+                    loadedTrackId = null
+                    onPlayerError(err.localizedMessage ?: "Could not resolve audio stream")
                 }
             }
         } else {
-            val shouldPlayLocally = room.isPlaying && !prefs.remoteMode
-            if (player.playWhenReady != shouldPlayLocally) {
-                player.playWhenReady = shouldPlayLocally
-            }
-            if (prefs.autoResync && roomSyncRepository.exceedsDriftTolerance(
-                    actualPositionMs = player.currentPosition,
-                    targetPositionMs = targetPos,
-                    toleratedGapSec = prefs.toleratedGapSec
-                )
-            ) {
-                val duration = player.duration.takeIf { it > 0L } ?: track.durationMs
-                val seekTarget = if (duration > 0L) targetPos.coerceIn(0L, duration) else targetPos
-                player.seekTo(seekTarget)
+            runCatching {
+                val shouldPlayLocally = room.isPlaying && !prefs.remoteMode
+                if (player.playWhenReady != shouldPlayLocally) {
+                    player.playWhenReady = shouldPlayLocally
+                }
+                if (prefs.autoResync && roomSyncRepository.exceedsDriftTolerance(
+                        actualPositionMs = player.currentPosition,
+                        targetPositionMs = targetPos,
+                        toleratedGapSec = prefs.toleratedGapSec
+                    )
+                ) {
+                    val duration = player.duration.takeIf { it > 0L } ?: track.durationMs
+                    val seekTarget = if (duration > 0L) targetPos.coerceIn(0L, duration) else targetPos
+                    player.seekTo(seekTarget)
+                }
             }
         }
     }
@@ -377,13 +434,12 @@ class PlaybackController(
                 if (room != null && room.currentTrack != null) {
                     val targetPos = roomSyncRepository.calculateTargetPositionMs(room)
                     val player = exoPlayer
-                    val actualDur = player?.duration?.takeIf { it > 0L }
+                    val actualDur = runCatching { player?.duration?.takeIf { it > 0L } }.getOrNull()
                     val trackDur = room.currentTrack.durationMs.takeIf { it > 0L } ?: (actualDur ?: 210_000L)
                     _durationMs.value = trackDur
 
                     if (player != null && !prefs.remoteMode && actualDur != null && actualDur > 20_000L) {
-                        // Real full-length track stream
-                        val currentPos = player.currentPosition.coerceAtLeast(0L)
+                        val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(targetPos)
                         _positionMs.value = currentPos
                         if (prefs.autoResync && room.isPlaying && roomSyncRepository.exceedsDriftTolerance(
                                 actualPositionMs = currentPos,
@@ -391,10 +447,9 @@ class PlaybackController(
                                 toleratedGapSec = prefs.toleratedGapSec
                             )
                         ) {
-                            player.seekTo(targetPos.coerceIn(0L, actualDur))
+                            runCatching { player.seekTo(targetPos.coerceIn(0L, actualDur)) }
                         }
                     } else {
-                        // Remote mode or short ambient fallback preview: follow authoritative room clock
                         _positionMs.value = targetPos.coerceIn(0L, trackDur)
                         if (room.isPlaying && targetPos >= trackDur && trackDur > 0L) {
                             onTrackEnded()

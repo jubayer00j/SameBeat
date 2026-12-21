@@ -1,3 +1,79 @@
-# Keep Firebase RTDB data classes and Gson models
+# ============================================================
+# SameBeat ProGuard / R8 Keep Rules (Release Minified Builds)
+# ============================================================
+
+# Preserve generic signatures, annotations, and inner classes for reflection/serialization
+-keepattributes Signature,EnclosingMethod,InnerClasses,*Annotation*,SourceFile,LineNumberTable
+
+# --- SameBeat App Models, Local Room DB & Remote DTOs ---
 -keep class com.listen.samebeat.data.model.** { *; }
 -keep class com.listen.samebeat.data.remote.** { *; }
+-keep class com.listen.samebeat.data.local.** { *; }
+-keep class com.listen.samebeat.data.stream.** { *; }
+
+# --- Firebase Realtime Database & Auth ---
+-keepattributes Exceptions
+-keepclassmembers class * {
+    @com.google.firebase.database.PropertyName <fields>;
+    @com.google.firebase.database.PropertyName <methods>;
+}
+-keep class com.google.firebase.database.** { *; }
+-keep class com.google.firebase.auth.** { *; }
+-dontwarn com.google.firebase.**
+
+# --- Google Sign-In & AndroidX Credential Manager ---
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.gms.common.** { *; }
+-dontwarn com.google.android.gms.**
+
+# --- Media3 / ExoPlayer ---
+-keep class androidx.media3.** { *; }
+-keep interface androidx.media3.** { *; }
+-keepclassmembers class * implements androidx.media3.common.Player { *; }
+-dontwarn androidx.media3.**
+
+# --- Room Database ---
+-keep class * extends androidx.room.RoomDatabase
+-keep class * extends androidx.room.RoomDatabase$*
+-keep class com.listen.samebeat.data.local.*_Impl { *; }
+-dontwarn androidx.room.paging.**
+
+# --- Coil Image Loading ---
+-keep class coil.** { *; }
+-dontwarn coil.**
+
+# --- OkHttp & Okio ---
+-keep class okhttp3.** { *; }
+-keep interface okhttp3.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn javax.annotation.**
+
+# --- Gson ---
+-keep class com.google.gson.** { *; }
+-keep class * extends com.google.gson.TypeAdapter
+-keep class * implements com.google.gson.TypeAdapterFactory
+-keep class * implements com.google.gson.JsonSerializer
+-keep class * implements com.google.gson.JsonDeserializer
+-keepclassmembers class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+
+# --- EncryptedSharedPreferences & Tink Crypto ---
+-keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**
+-dontwarn com.google.errorprone.annotations.**
+
+# --- Kotlinx Coroutines & Serialization ---
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-keepclassmembers class kotlinx.coroutines.** {
+    volatile <fields>;
+}
+-dontwarn kotlinx.serialization.**

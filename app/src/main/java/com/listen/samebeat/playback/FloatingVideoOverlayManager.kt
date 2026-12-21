@@ -28,16 +28,13 @@ import com.listen.samebeat.data.model.Track
 import kotlin.math.abs
 
 /**
- * Draggable floating pop-up video overlay (SYSTEM_ALERT_WINDOW) styled in the Warm Amber Vinyl theme
- * matching the 3-screen UI mockup.
- *
- * Includes:
+ * Draggable floating pop-up video overlay (SYSTEM_ALERT_WINDOW) styled in the
+ * Midnight Aurora OLED theme matching Option B Screen 3:
+ *  - Translucent dark glass card (#EE0E1015) with glowing cyan border (#22D3EE)
  *  - Video TextureView + album art backdrop
- *  - Highlighted circular amber Music Note icon labeled "Audio-Only"
- *  - Play/Pause, Next, Expand (back to app), and Close (X) controls
- *
- * When "Audio-Only" is tapped, immediately removes the overlay window completely (zero widget left),
- * detaches video decoding, and hands off seamlessly to the screen-off MediaSessionService audio stream.
+ *  - Glowing circular cyan Music Note button labeled "Audio-Only"
+ *  - Tapping "Audio-Only" immediately destroys the overlay window (zero widget left),
+ *    disables video decoding, and hands off seamlessly to the MediaStyle notification.
  */
 class FloatingVideoOverlayManager(
     private val context: Context,
@@ -75,7 +72,7 @@ class FloatingVideoOverlayManager(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val widthPx = dp(184)
+        val widthPx = dp(196)
         val params = WindowManager.LayoutParams(
             widthPx,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -86,28 +83,28 @@ class FloatingVideoOverlayManager(
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = dp(14)
-            y = dp(74)
+            y = dp(78)
         }
 
         val card = buildOverlayView(params)
         rootView = card
-        try {
+        return try {
             windowManager.addView(card, params)
             update(player, track, isPlaying)
-            return true
+            true
         } catch (_: Exception) {
             rootView = null
-            return false
+            false
         }
     }
 
     fun update(player: ExoPlayer?, track: Track?, isPlaying: Boolean) {
         if (rootView == null) return
         if (attachedPlayer !== player) {
-            attachedPlayer?.clearVideoTextureView(textureView)
+            runCatching { attachedPlayer?.clearVideoTextureView(textureView) }
             attachedPlayer = player
             if (player != null && textureView != null) {
-                player.setVideoTextureView(textureView)
+                runCatching { player.setVideoTextureView(textureView) }
             }
         }
         titleLabel?.text = track?.title?.ifBlank { "SameBeat" } ?: "SameBeat"
@@ -122,12 +119,8 @@ class FloatingVideoOverlayManager(
         }
     }
 
-    /**
-     * Completely removes the floating video overlay from WindowManager and detaches ExoPlayer's
-     * video surface so NO floating widget remains on screen.
-     */
     fun dismiss() {
-        attachedPlayer?.clearVideoTextureView(textureView)
+        runCatching { attachedPlayer?.clearVideoTextureView(textureView) }
         attachedPlayer = null
         val view = rootView
         if (view != null) {
@@ -143,25 +136,31 @@ class FloatingVideoOverlayManager(
     private fun buildOverlayView(params: WindowManager.LayoutParams): View {
         val cardBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(18).toFloat()
-            setColor(Color.parseColor("#EE1C1715"))
-            setStroke(dp(1), Color.parseColor("#66FFAD42"))
+            cornerRadius = dp(20).toFloat()
+            setColor(Color.parseColor("#F00E1015"))
+            setStroke(dp(1), Color.parseColor("#8822D3EE"))
         }
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg
-            elevation = dp(10).toFloat()
+            elevation = dp(12).toFloat()
             clipToOutline = true
         }
 
-        // Video + Backdrop Viewport (16:10 compact aspect matching mockup Screen 3)
         val mediaFrame = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(118)
+                dp(124)
             )
-            setBackgroundColor(Color.parseColor("#120F0E"))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    Color.parseColor("#FF211A3D"),
+                    Color.parseColor("#FF0E1B2A"),
+                    Color.parseColor("#FF0D2E2A")
+                )
+            )
         }
 
         val backdrop = ImageView(context).apply {
@@ -170,7 +169,7 @@ class FloatingVideoOverlayManager(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             scaleType = ImageView.ScaleType.CENTER_CROP
-            alpha = 0.72f
+            alpha = 0.65f
         }
         backdropImage = backdrop
         mediaFrame.addView(backdrop)
@@ -184,7 +183,6 @@ class FloatingVideoOverlayManager(
         textureView = videoTexture
         mediaFrame.addView(videoTexture)
 
-        // Subtle warm dark scrim so the highlighted amber Music Note button pops
         val scrim = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -192,19 +190,18 @@ class FloatingVideoOverlayManager(
             )
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#55120F0E"), Color.parseColor("#BB120F0E"))
+                intArrayOf(Color.parseColor("#44000000"), Color.parseColor("#C40E1015"))
             )
         }
         mediaFrame.addView(scrim)
 
-        // Top row: Expand (left) and Close X (right)
         val expandBtn = ImageView(context).apply {
             layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.START).apply {
-                setMargins(dp(6), dp(6), 0, 0)
+                setMargins(dp(7), dp(7), 0, 0)
             }
             setPadding(dp(5), dp(5), dp(5), dp(5))
             setImageResource(android.R.drawable.ic_menu_crop)
-            setColorFilter(Color.parseColor("#F7F2EC"))
+            setColorFilter(Color.parseColor("#F8FAFC"))
             contentDescription = "Expand"
             setOnClickListener {
                 val intent = Intent(context, MainActivity::class.java).apply {
@@ -215,19 +212,25 @@ class FloatingVideoOverlayManager(
         }
         mediaFrame.addView(expandBtn)
 
+        val closeBtnBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#66000000"))
+            setStroke(dp(1), Color.parseColor("#33FFFFFF"))
+        }
         val closeBtn = ImageView(context).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply {
-                setMargins(0, dp(6), dp(6), 0)
+            layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(7), dp(7), 0)
             }
             setPadding(dp(5), dp(5), dp(5), dp(5))
+            background = closeBtnBg
             setImageResource(R.drawable.ic_notif_close)
-            setColorFilter(Color.parseColor("#F7F2EC"))
+            setColorFilter(Color.parseColor("#F8FAFC"))
             contentDescription = "Close"
             setOnClickListener { onCloseOverlay() }
         }
         mediaFrame.addView(closeBtn)
 
-        // Center highlighted circular amber Music Note icon + "Audio-Only" label
+        // Glowing circular cyan Music Note button + "Audio-Only" label matching Option B Screen 3
         val audioOnlyContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -241,19 +244,20 @@ class FloatingVideoOverlayManager(
             setOnClickListener { onSwitchToAudioOnly() }
         }
 
-        val amberCircle = GradientDrawable(
+        val cyanRingCircle = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#FFAD42"), Color.parseColor("#FF7A56"))
+            intArrayOf(Color.parseColor("#5522D3EE"), Color.parseColor("#4410B981"))
         ).apply {
             shape = GradientDrawable.OVAL
+            setStroke(dp(2), Color.parseColor("#FF22D3EE"))
         }
 
         val musicNoteBtn = ImageView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setPadding(dp(11), dp(11), dp(11), dp(11))
-            background = amberCircle
+            background = cyanRingCircle
             setImageResource(R.drawable.ic_music_note)
-            setColorFilter(Color.parseColor("#120F0E"))
+            setColorFilter(Color.parseColor("#F8FAFC"))
             contentDescription = context.getString(R.string.action_audio_only)
             elevation = dp(6).toFloat()
         }
@@ -261,28 +265,28 @@ class FloatingVideoOverlayManager(
 
         val audioOnlyText = TextView(context).apply {
             text = context.getString(R.string.action_audio_only)
-            setTextColor(Color.parseColor("#F7F2EC"))
+            setTextColor(Color.parseColor("#F8FAFC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(5), 0, 0)
         }
         audioOnlyContainer.addView(audioOnlyText)
         mediaFrame.addView(audioOnlyContainer)
         root.addView(mediaFrame)
 
-        // Compact bottom playback bar: track title + Play/Pause + Next
+        // Compact frosted bottom controls: Title + Play/Pause + Next
         val controlsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(6), dp(8), dp(8))
-            setBackgroundColor(Color.parseColor("#1C1715"))
+            setBackgroundColor(Color.parseColor("#FF0E1015"))
         }
 
         val title = TextView(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setTextColor(Color.parseColor("#F7F2EC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             text = "SameBeat"
@@ -294,7 +298,7 @@ class FloatingVideoOverlayManager(
             layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
             setPadding(dp(4), dp(4), dp(4), dp(4))
             setImageResource(android.R.drawable.ic_media_pause)
-            setColorFilter(Color.parseColor("#FFAD42"))
+            setColorFilter(Color.parseColor("#22D3EE"))
             contentDescription = "Play or Pause"
             setOnClickListener { onPlayPause() }
         }
@@ -305,7 +309,7 @@ class FloatingVideoOverlayManager(
             layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
             setPadding(dp(4), dp(4), dp(4), dp(4))
             setImageResource(android.R.drawable.ic_media_next)
-            setColorFilter(Color.parseColor("#F7F2EC"))
+            setColorFilter(Color.parseColor("#F8FAFC"))
             contentDescription = "Next"
             setOnClickListener { onNext() }
         }
@@ -313,7 +317,6 @@ class FloatingVideoOverlayManager(
 
         root.addView(controlsRow)
 
-        // Smooth drag-anywhere touch listener on the floating window
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -331,7 +334,6 @@ class FloatingVideoOverlayManager(
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
                     if (abs(dx) > 6 || abs(dy) > 6) {
-                        // Gravity is TOP|END so moving right reduces x
                         params.x = (initialX - dx).coerceAtLeast(0)
                         params.y = (initialY + dy).coerceAtLeast(0)
                         runCatching { windowManager.updateViewLayout(root, params) }

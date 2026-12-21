@@ -2,10 +2,19 @@
   "rules": {
     ".read": false,
     ".write": false,
+    "users": {
+      "$uid": {
+        "activeRoomCode": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^SB-[A-Z0-9]{3}$/))"
+        }
+      }
+    },
     "rooms": {
       "$roomCode": {
         ".read": "auth != null",
-        ".write": "auth != null && (!data.exists() || data.child('hostUid').val() === auth.uid || data.child('members').child(auth.uid).exists())",
+        ".write": "auth != null && (!data.exists() || !data.child('members').exists() || data.child('hostUid').val() === auth.uid || data.child('members').child(auth.uid).exists())",
         ".validate": "$roomCode.matches(/^SB-[A-Z0-9]{3}$/) && newData.hasChildren(['code', 'title', 'hostUid'])",
         "members": {
           "$uid": {

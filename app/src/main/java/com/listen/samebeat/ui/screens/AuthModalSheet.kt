@@ -58,7 +58,7 @@ fun AuthModalSheet(
     onContinueWithGoogle: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Sign in, 1 = Create account
+    var selectedTab by remember { mutableIntStateOf(0) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var displayName by remember(defaultDisplayName) { mutableStateOf(defaultDisplayName) }
@@ -90,13 +90,12 @@ fun AuthModalSheet(
                 )
             }
 
-            // Segmented tabs: "Sign in" | "Create account"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(999.dp))
                     .background(SameBeatColors.ElevatedSurface)
-                    .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(999.dp))
+                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
                     .padding(4.dp)
             ) {
                 AuthTabButton(
@@ -156,7 +155,7 @@ fun AuthModalSheet(
                     ) {
                         Text(
                             text = "Forgot password?",
-                            color = SameBeatColors.AmberGold,
+                            color = SameBeatColors.AuroraCyan,
                             fontSize = 13.sp,
                             maxLines = 1
                         )
@@ -164,14 +163,13 @@ fun AuthModalSheet(
                 }
             }
 
-            // Inline error or info banner
             if (!errorMessage.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(SameBeatColors.SunsetCoral.copy(alpha = 0.16f))
-                        .border(1.dp, SameBeatColors.SunsetCoral.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .background(SameBeatColors.DangerCoral.copy(alpha = 0.16f))
+                        .border(1.dp, SameBeatColors.DangerCoral.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -186,8 +184,8 @@ fun AuthModalSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(SameBeatColors.OnlineGreen.copy(alpha = 0.16f))
-                        .border(1.dp, SameBeatColors.OnlineGreen.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .background(SameBeatColors.AuroraEmerald.copy(alpha = 0.16f))
+                        .border(1.dp, SameBeatColors.AuroraEmerald.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -198,7 +196,6 @@ fun AuthModalSheet(
                 }
             }
 
-            // Primary Submit CTA
             Button(
                 onClick = {
                     if (selectedTab == 0) onSignInEmail(email, password)
@@ -206,7 +203,7 @@ fun AuthModalSheet(
                 },
                 enabled = !isLoading,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = SameBeatColors.AmberGold,
+                    containerColor = SameBeatColors.AuroraCyan,
                     contentColor = SameBeatColors.Background
                 ),
                 shape = RoundedCornerShape(999.dp),
@@ -235,17 +232,16 @@ fun AuthModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = SameBeatColors.SubtleBorder)
+                HorizontalDivider(modifier = Modifier.weight(1f), color = SameBeatColors.BorderSubtle)
                 Text("or", color = SameBeatColors.SecondaryText, fontSize = 12.sp)
-                HorizontalDivider(modifier = Modifier.weight(1f), color = SameBeatColors.SubtleBorder)
+                HorizontalDivider(modifier = Modifier.weight(1f), color = SameBeatColors.BorderSubtle)
             }
 
-            // Basic Google Sign-In (openid, email, profile only)
             OutlinedButton(
                 onClick = onContinueWithGoogle,
                 enabled = !isLoading,
                 shape = RoundedCornerShape(999.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, SameBeatColors.SubtleBorder),
+                border = androidx.compose.foundation.BorderStroke(1.dp, SameBeatColors.BorderSubtle),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -274,14 +270,14 @@ private fun AuthTabButton(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) Color(0xFF332A26) else Color.Transparent)
+            .background(if (selected) SameBeatColors.SurfaceCard else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
+            color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             fontSize = 13.5.sp,
             maxLines = 1,
@@ -292,11 +288,11 @@ private fun AuthTabButton(
 
 @Composable
 private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = SameBeatColors.AmberGold,
-    unfocusedBorderColor = SameBeatColors.SubtleBorder,
-    focusedLabelColor = SameBeatColors.AmberGold,
+    focusedBorderColor = SameBeatColors.AuroraCyan,
+    unfocusedBorderColor = SameBeatColors.BorderSubtle,
+    focusedLabelColor = SameBeatColors.AuroraCyan,
     unfocusedLabelColor = SameBeatColors.SecondaryText,
     focusedTextColor = SameBeatColors.PrimaryText,
     unfocusedTextColor = SameBeatColors.PrimaryText,
-    cursorColor = SameBeatColors.AmberGold
+    cursorColor = SameBeatColors.AuroraCyan
 )

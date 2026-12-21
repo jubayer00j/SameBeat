@@ -22,14 +22,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
 import kotlin.math.abs
 import kotlin.random.Random
 
+class AlreadyInRoomException(val existingRoomCode: String) :
+    IllegalStateException("You are already in room $existingRoomCode. Leave it first before starting another.")
+
 /**
  * Synchronizes room playback state, queue, members, host settings, and live chat
- * via Firebase Realtime Database (/rooms/{code}) with .info/serverTimeOffset drift correction.
- * Automatically falls back to a local in-memory room engine when Firebase is not configured.
+ * via Firebase Realtime Database (/rooms/{code}) with:
+ *  - Single active room per user tracked at /users/{uid}/activeRoomCode
+ *  - Auto-cleanup deleting /rooms/{code} when the last member leaves or disconnects
+ *  - Live server-synced createdAt timer + .info/serverTimeOffset drift correction
+ *  - Defensive snapshot parsing (never crashes on missing/null/type-mismatched fields)
+ *  - Zero hardcoded demo rooms, tracks, or fake listeners
  */
 class RoomSyncRepository(
     private val firebaseManager: FirebaseManager,
@@ -40,11 +46,16 @@ class RoomSyncRepository(
     private val _activeRoom = MutableStateFlow<RoomState?>(null)
     val activeRoom: StateFlow<RoomState?> = _activeRoom.asStateFlow()
 
+    private val _userActiveRoomCode = MutableStateFlow<String?>(null)
+    val userActiveRoomCode: StateFlow<String?> = _userActiveRoomCode.asStateFlow()
+
     private val _serverTimeOffsetMs = MutableStateFlow(0L)
     val serverTimeOffsetMs: StateFlow<Long> = _serverTimeOffsetMs.asStateFlow()
 
     private var activeRoomRef: DatabaseReference? = null
     private var activeRoomListener: ValueEventListener? = null
+    private var userActiveRoomRef: DatabaseReference? = null
+    private var userActiveRoomListener: ValueEventListener? = null
     private var currentMemberUid: String? = null
 
     init {
@@ -53,15 +64,58 @@ class RoomSyncRepository(
 
     private fun attachServerTimeOffsetListener() {
         val db = firebaseManager.database ?: return
-        val offsetRef = db.getReference(".info/serverTimeOffset")
-        offsetRef.addValueEventListener(object : ValueEventListener {
+        runCatching {
+            db.getReference(".info/serverTimeOffset").addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    _serverTimeOffsetMs.value = snapshot.safeLong(0L)
+                }
+
+                override fun onCancelled(error: DatabaseError) = Unit
+            })
+        }
+    }
+
+    /**
+     * Watches /users/{uid}/activeRoomCode so returning users see their live room
+     * and cannot create a second concurrent room. Auto-clears stale references.
+     */
+    fun observeUserActiveRoom(uid: String) {
+        val safeUid = sanitizeKey(uid)
+        val db = firebaseManager.database ?: return
+        detachUserActiveRoomListener()
+        val ref = db.getReference("users").child(safeUid).child("activeRoomCode")
+        val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                val offset = snapshot.getValue(Long::class.java) ?: 0L
-                _serverTimeOffsetMs.value = offset
+                val code = snapshot.safeString().takeIf { it.isNotBlank() }
+                if (code == null) {
+                    if (_activeRoom.value == null) {
+                        _userActiveRoomCode.value = null
+                    }
+                    return
+                }
+                // Verify the referenced room still exists; clean up stale pointer if removed
+                scope.launch {
+                    val exists = runCatching {
+                        val roomSnap = db.getReference("rooms").child(code).get().await()
+                        roomSnap.exists() && roomSnap.child("members").childrenCount > 0L
+                    }.getOrDefault(false)
+                    if (exists) {
+                        _userActiveRoomCode.value = code
+                    } else {
+                        runCatching { ref.removeValue() }
+                        if (_activeRoom.value?.code == code) {
+                            _activeRoom.value = null
+                        }
+                        _userActiveRoomCode.value = null
+                    }
+                }
             }
 
             override fun onCancelled(error: DatabaseError) = Unit
-        })
+        }
+        userActiveRoomRef = ref
+        userActiveRoomListener = listener
+        ref.addValueEventListener(listener)
     }
 
     fun generateRoomCode(): String {
@@ -83,10 +137,6 @@ class RoomSyncRepository(
         }
     }
 
-    /**
-     * Calculates the authoritative target playback position accounting for Firebase
-     * .info/serverTimeOffset so all room members stay tightly synchronized.
-     */
     fun calculateTargetPositionMs(room: RoomState, localNowMs: Long = System.currentTimeMillis()): Long {
         if (!room.isPlaying) return room.positionMs.coerceAtLeast(0L)
         val estimatedServerNow = localNowMs + _serverTimeOffsetMs.value
@@ -94,6 +144,12 @@ class RoomSyncRepository(
         val rawPos = room.positionMs + elapsedSinceUpdate
         val maxDur = room.currentTrack?.durationMs ?: 0L
         return if (maxDur > 0L) rawPos.coerceIn(0L, maxDur) else rawPos.coerceAtLeast(0L)
+    }
+
+    fun calculateRoomElapsedSec(room: RoomState, localNowMs: Long = System.currentTimeMillis()): Long {
+        val estimatedServerNow = localNowMs + _serverTimeOffsetMs.value
+        val anchor = room.createdAtMs.takeIf { it > 0L } ?: estimatedServerNow
+        return ((estimatedServerNow - anchor) / 1000L).coerceAtLeast(0L)
     }
 
     fun exceedsDriftTolerance(actualPositionMs: Long, targetPositionMs: Long, toleratedGapSec: Float): Boolean {
@@ -104,58 +160,84 @@ class RoomSyncRepository(
     suspend fun createRoom(
         title: String,
         user: UserProfile,
-        hostSettings: HostSettings,
-        initialTrack: Track? = null,
-        initialQueue: List<Track> = emptyList()
-    ): RoomState {
+        hostSettings: HostSettings
+    ): Result<RoomState> {
+        val safeUid = sanitizeKey(user.uid)
+
+        // Enforce single active room per user
+        val existingCode = _activeRoom.value?.code ?: _userActiveRoomCode.value
+        if (!existingCode.isNullOrBlank()) {
+            return Result.failure(AlreadyInRoomException(existingCode))
+        }
+
+        val db = firebaseManager.database
+        if (db != null) {
+            val remoteExisting = runCatching {
+                db.getReference("users").child(safeUid).child("activeRoomCode").get().await().safeString()
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (!remoteExisting.isNullOrBlank()) {
+                val stillAlive = runCatching {
+                    val snap = db.getReference("rooms").child(remoteExisting).get().await()
+                    snap.exists() && snap.child("members").childrenCount > 0L
+                }.getOrDefault(false)
+                if (stillAlive) {
+                    _userActiveRoomCode.value = remoteExisting
+                    return Result.failure(AlreadyInRoomException(remoteExisting))
+                } else {
+                    runCatching { db.getReference("users").child(safeUid).child("activeRoomCode").removeValue().await() }
+                }
+            }
+        }
+
         detachRoomListener()
         val code = generateRoomCode()
         val now = System.currentTimeMillis()
         val hostMember = RoomMember(
-            uid = user.uid,
-            displayName = user.displayName,
+            uid = safeUid,
+            displayName = user.displayName.ifBlank { "Listener" },
             avatarUrl = user.avatarUrl,
             isHost = true,
             isRemote = false,
             joinedAt = now
         )
-        val welcomeMsg = ChatMessage(
-            id = "sys_${UUID.randomUUID().toString().take(8)}",
-            senderUid = user.uid,
-            senderName = user.displayName,
-            senderAvatar = user.avatarUrl,
-            text = "Started the listening room 🎧✨",
-            timestampMs = now
-        )
+        // Start with clean real state (no demo tracks or fake messages)
         val room = RoomState(
             code = code,
-            title = title.ifBlank { "Late Night Grooves" },
-            hostUid = user.uid,
+            title = title.trim().ifBlank { "${hostMember.displayName}'s Room" },
+            hostUid = safeUid,
             createdAtMs = now,
-            currentTrack = initialTrack,
-            isPlaying = initialTrack != null,
+            currentTrack = null,
+            isPlaying = false,
             positionMs = 0L,
             serverUpdatedAt = now,
             repeatMode = RepeatMode.OFF,
             autoplay = true,
-            queue = initialQueue,
+            queue = emptyList(),
             members = listOf(hostMember),
             hostSettings = hostSettings,
-            chatMessages = listOf(welcomeMsg)
+            chatMessages = emptyList()
         )
 
-        currentMemberUid = user.uid
-        val db = firebaseManager.database
-        if (db != null) {
-            val roomRef = db.getReference("rooms").child(code)
-            roomRef.setValue(room.toFirebaseMap(useServerTimestamp = true)).await()
-            roomRef.child("members").child(user.uid).onDisconnect().removeValue()
-            attachRoomListener(code, roomRef)
-        } else {
+        currentMemberUid = safeUid
+        return try {
+            if (db != null) {
+                val roomRef = db.getReference("rooms").child(code)
+                val userRoomRef = db.getReference("users").child(safeUid).child("activeRoomCode")
+                roomRef.setValue(room.toFirebaseMap(useServerTimestamp = true)).await()
+                userRoomRef.setValue(code).await()
+                // Auto-cleanup pointers on unexpected disconnect / kill
+                roomRef.child("members").child(safeUid).onDisconnect().removeValue()
+                userRoomRef.onDisconnect().removeValue()
+                attachRoomListener(code, roomRef)
+            }
             _activeRoom.value = room
+            _userActiveRoomCode.value = code
+            persistRecentRoom(room)
+            Result.success(room)
+        } catch (e: Exception) {
+            currentMemberUid = null
+            Result.failure(e)
         }
-        persistRecentRoom(room)
-        return room
     }
 
     suspend fun joinRoom(
@@ -164,60 +246,120 @@ class RoomSyncRepository(
         preferRemoteMode: Boolean
     ): Result<RoomState> {
         val code = normalizeRoomCode(rawCode)
-        if (code.length < 4) {
-            return Result.failure(IllegalArgumentException("Enter a valid 6-character room code (e.g., SB-7K2)."))
+        if (!code.matches(Regex("^SB-[A-Z0-9]{3}$"))) {
+            return Result.failure(IllegalArgumentException("Enter a valid room code (e.g. SB-7K2)."))
         }
+
+        val safeUid = sanitizeKey(user.uid)
+        val existingCode = _activeRoom.value?.code ?: _userActiveRoomCode.value
+        if (!existingCode.isNullOrBlank() && existingCode != code) {
+            return Result.failure(AlreadyInRoomException(existingCode))
+        }
+
         detachRoomListener()
-        currentMemberUid = user.uid
+        currentMemberUid = safeUid
 
         val db = firebaseManager.database
-        if (db != null) {
-            val roomRef = db.getReference("rooms").child(code)
-            return try {
-                val snapshot = roomRef.get().await()
-                if (!snapshot.exists()) {
-                    return Result.failure(IllegalStateException("Room $code not found. Check the code or start a new room."))
-                }
-                val parsed = parseRoomSnapshot(code, snapshot)
-                if (parsed.hostSettings.signInRequired && user.isAnonymous) {
-                    return Result.failure(IllegalAccessException("This room requires signing in with Google or Email."))
-                }
-                val member = RoomMember(
-                    uid = user.uid,
-                    displayName = user.displayName,
-                    avatarUrl = user.avatarUrl,
-                    isHost = parsed.hostUid == user.uid,
-                    isRemote = preferRemoteMode || parsed.hostSettings.guestsJoinRemote,
-                    joinedAt = System.currentTimeMillis()
-                )
-                roomRef.child("members").child(user.uid).setValue(member.toFirebaseMap()).await()
-                roomRef.child("members").child(user.uid).onDisconnect().removeValue()
-                attachRoomListener(code, roomRef)
-                val updated = parsed.copy(members = (parsed.members.filterNot { it.uid == user.uid } + member))
-                _activeRoom.value = updated
-                persistRecentRoom(updated)
-                Result.success(updated)
-            } catch (e: Exception) {
-                Result.failure(e)
+        if (db == null) {
+            // Local offline mode: if already in this room return it, else show clean error
+            val current = _activeRoom.value
+            return if (current != null && current.code == code) {
+                Result.success(current)
+            } else {
+                currentMemberUid = null
+                Result.failure(IllegalStateException("Connect Firebase (google-services.json) to join remote room $code."))
             }
-        } else {
-            // Local offline preview fallback when google-services.json isn't present
-            val demo = createLocalFallbackRoom(code, user, preferRemoteMode)
-            _activeRoom.value = demo
-            persistRecentRoom(demo)
-            return Result.success(demo)
+        }
+
+        val roomRef = db.getReference("rooms").child(code)
+        val userRoomRef = db.getReference("users").child(safeUid).child("activeRoomCode")
+        return try {
+            val snapshot = roomRef.get().await()
+            if (!snapshot.exists()) {
+                currentMemberUid = null
+                if (_userActiveRoomCode.value == code) {
+                    runCatching { userRoomRef.removeValue() }
+                    _userActiveRoomCode.value = null
+                }
+                return Result.failure(IllegalStateException("Room $code not found or has already ended."))
+            }
+
+            val parsed = parseRoomSnapshot(code, snapshot)
+            // If all prior members dropped offline and the room is orphaned, delete it cleanly
+            if (parsed.members.isEmpty() && parsed.hostUid != safeUid) {
+                runCatching { roomRef.removeValue().await() }
+                currentMemberUid = null
+                return Result.failure(IllegalStateException("Room $code is no longer active."))
+            }
+
+            if (parsed.hostSettings.signInRequired && user.isAnonymous) {
+                currentMemberUid = null
+                return Result.failure(IllegalAccessException("This room requires signing in with Google or Email."))
+            }
+
+            val member = RoomMember(
+                uid = safeUid,
+                displayName = user.displayName.ifBlank { "Listener" },
+                avatarUrl = user.avatarUrl,
+                isHost = parsed.hostUid == safeUid,
+                isRemote = preferRemoteMode || (parsed.hostSettings.guestsJoinRemote && parsed.hostUid != safeUid),
+                joinedAt = System.currentTimeMillis()
+            )
+            roomRef.child("members").child(safeUid).setValue(member.toFirebaseMap()).await()
+            userRoomRef.setValue(code).await()
+            roomRef.child("members").child(safeUid).onDisconnect().removeValue()
+            userRoomRef.onDisconnect().removeValue()
+
+            attachRoomListener(code, roomRef)
+            val updated = parsed.copy(members = parsed.members.filterNot { it.uid == safeUid } + member)
+            _activeRoom.value = updated
+            _userActiveRoomCode.value = code
+            persistRecentRoom(updated)
+            Result.success(updated)
+        } catch (e: Exception) {
+            currentMemberUid = null
+            Result.failure(e)
         }
     }
 
-    fun leaveRoom() {
-        val room = _activeRoom.value
-        val uid = currentMemberUid
-        if (room != null && uid != null) {
-            activeRoomRef?.child("members")?.child(uid)?.removeValue()
-        }
+    /**
+     * Leaves the active room, clears /users/{uid}/activeRoomCode, removes /rooms/{code}/members/{uid},
+     * and deletes the entire /rooms/{code} node if no members remain.
+     */
+    suspend fun leaveRoom(explicitUid: String? = null) {
+        val code = _activeRoom.value?.code ?: _userActiveRoomCode.value
+        val uid = sanitizeKey(explicitUid ?: currentMemberUid.orEmpty())
+        val refToClean = activeRoomRef
         detachRoomListener()
+
         _activeRoom.value = null
+        _userActiveRoomCode.value = null
         currentMemberUid = null
+
+        val db = firebaseManager.database ?: return
+        if (uid.isNotBlank()) {
+            val userRoomRef = db.getReference("users").child(uid).child("activeRoomCode")
+            runCatching {
+                userRoomRef.onDisconnect().cancel().await()
+                userRoomRef.removeValue().await()
+            }
+        }
+
+        if (!code.isNullOrBlank()) {
+            val roomRef = refToClean ?: db.getReference("rooms").child(code)
+            runCatching {
+                if (uid.isNotBlank()) {
+                    val memberRef = roomRef.child("members").child(uid)
+                    memberRef.onDisconnect().cancel().await()
+                    memberRef.removeValue().await()
+                }
+                val remainingSnap = roomRef.child("members").get().await()
+                if (!remainingSnap.exists() || remainingSnap.childrenCount == 0L) {
+                    // Auto-delete empty room completely so no orphans remain in Firebase
+                    roomRef.removeValue().await()
+                }
+            }
+        }
     }
 
     fun updatePlaybackState(
@@ -234,19 +376,18 @@ class RoomSyncRepository(
             serverUpdatedAt = now
         )
         _activeRoom.value = updated
-        val ref = activeRoomRef
-        if (ref != null) {
-            val patch = mutableMapOf<String, Any?>(
+        activeRoomRef?.updateChildren(
+            mapOf(
                 "isPlaying" to isPlaying,
                 "positionMs" to positionMs.coerceAtLeast(0L),
                 "serverUpdatedAt" to ServerValue.TIMESTAMP,
                 "currentTrack" to currentTrack?.toFirebaseMap()
             )
-            ref.updateChildren(patch)
-        }
+        )
     }
 
     fun playTrackNow(track: Track) {
+        if (track.id.isBlank() || track.title.isBlank()) return
         val room = _activeRoom.value ?: return
         val filteredQueue = room.queue.filterNot { it.id == track.id }
         val updated = room.copy(
@@ -257,22 +398,20 @@ class RoomSyncRepository(
             queue = filteredQueue
         )
         _activeRoom.value = updated
-        val ref = activeRoomRef
-        if (ref != null) {
-            ref.updateChildren(
-                mapOf(
-                    "currentTrack" to track.toFirebaseMap(),
-                    "isPlaying" to true,
-                    "positionMs" to 0L,
-                    "serverUpdatedAt" to ServerValue.TIMESTAMP,
-                    "queue" to filteredQueue.map { it.toFirebaseMap() }
-                )
+        activeRoomRef?.updateChildren(
+            mapOf(
+                "currentTrack" to track.toFirebaseMap(),
+                "isPlaying" to true,
+                "positionMs" to 0L,
+                "serverUpdatedAt" to ServerValue.TIMESTAMP,
+                "queue" to filteredQueue.map { it.toFirebaseMap() }
             )
-        }
+        )
         persistRecentRoom(updated)
     }
 
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
+        if (track.id.isBlank() || track.title.isBlank()) return
         val room = _activeRoom.value ?: return
         if (room.currentTrack == null) {
             playTrackNow(track)
@@ -286,6 +425,15 @@ class RoomSyncRepository(
     fun removeTrackFromQueue(trackId: String) {
         val room = _activeRoom.value ?: return
         updateQueue(room.queue.filterNot { it.id == trackId })
+    }
+
+    fun moveTrackInQueue(fromIndex: Int, toIndex: Int) {
+        val room = _activeRoom.value ?: return
+        if (fromIndex !in room.queue.indices || toIndex !in room.queue.indices || fromIndex == toIndex) return
+        val mutable = room.queue.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        updateQueue(mutable)
     }
 
     fun clearQueue() {
@@ -345,6 +493,7 @@ class RoomSyncRepository(
                         "queue" to remaining.map { it.toFirebaseMap() }
                     )
                 )
+                persistRecentRoom(updated)
                 next
             }
             else -> {
@@ -385,11 +534,12 @@ class RoomSyncRepository(
         val clean = text.trim()
         if (clean.isEmpty()) return
         val room = _activeRoom.value ?: return
+        val safeUid = sanitizeKey(user.uid)
         val msgId = "msg_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
         val message = ChatMessage(
             id = msgId,
-            senderUid = user.uid,
-            senderName = user.displayName,
+            senderUid = safeUid,
+            senderName = user.displayName.ifBlank { "Listener" },
             senderAvatar = user.avatarUrl,
             text = clean,
             timestampMs = System.currentTimeMillis()
@@ -401,12 +551,13 @@ class RoomSyncRepository(
 
     fun toggleMessageReaction(messageId: String, emoji: String, userUid: String) {
         val room = _activeRoom.value ?: return
+        val safeUid = sanitizeKey(userUid)
         val updatedMessages = room.chatMessages.map { msg ->
             if (msg.id != messageId) msg
             else {
                 val mutable = msg.reactions.toMutableMap()
                 val currentUids = mutable[emoji].orEmpty().toMutableList()
-                if (currentUids.contains(userUid)) currentUids.remove(userUid) else currentUids.add(userUid)
+                if (currentUids.contains(safeUid)) currentUids.remove(safeUid) else currentUids.add(safeUid)
                 if (currentUids.isEmpty()) mutable.remove(emoji) else mutable[emoji] = currentUids
                 msg.copy(reactions = mutable)
             }
@@ -427,10 +578,16 @@ class RoomSyncRepository(
         activeRoomRef = roomRef
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                if (!snapshot.exists()) return
-                val parsed = parseRoomSnapshot(code, snapshot)
-                _activeRoom.value = parsed
-                persistRecentRoom(parsed)
+                if (!snapshot.exists()) {
+                    _activeRoom.value = null
+                    _userActiveRoomCode.value = null
+                    return
+                }
+                runCatching { parseRoomSnapshot(code, snapshot) }
+                    .onSuccess { parsed ->
+                        _activeRoom.value = parsed
+                        persistRecentRoom(parsed)
+                    }
             }
 
             override fun onCancelled(error: DatabaseError) = Unit
@@ -443,10 +600,20 @@ class RoomSyncRepository(
         val ref = activeRoomRef
         val listener = activeRoomListener
         if (ref != null && listener != null) {
-            ref.removeEventListener(listener)
+            runCatching { ref.removeEventListener(listener) }
         }
         activeRoomRef = null
         activeRoomListener = null
+    }
+
+    private fun detachUserActiveRoomListener() {
+        val ref = userActiveRoomRef
+        val listener = userActiveRoomListener
+        if (ref != null && listener != null) {
+            runCatching { ref.removeEventListener(listener) }
+        }
+        userActiveRoomRef = null
+        userActiveRoomListener = null
     }
 
     private fun persistRecentRoom(room: RoomState) {
@@ -467,51 +634,57 @@ class RoomSyncRepository(
     }
 
     private fun parseRoomSnapshot(code: String, snapshot: DataSnapshot): RoomState {
-        val title = snapshot.child("title").getValue(String::class.java) ?: "Late Night Grooves"
-        val hostUid = snapshot.child("hostUid").getValue(String::class.java).orEmpty()
-        val createdAtMs = snapshot.child("createdAtMs").getValue(Long::class.java) ?: System.currentTimeMillis()
-        val isPlaying = snapshot.child("isPlaying").getValue(Boolean::class.java) ?: false
-        val positionMs = snapshot.child("positionMs").getValue(Long::class.java) ?: 0L
-        val serverUpdatedAt = snapshot.child("serverUpdatedAt").getValue(Long::class.java) ?: System.currentTimeMillis()
-        val autoplay = snapshot.child("autoplay").getValue(Boolean::class.java) ?: true
-        val repeatStr = snapshot.child("repeatMode").getValue(String::class.java) ?: RepeatMode.OFF.name
+        val now = System.currentTimeMillis()
+        val title = snapshot.child("title").safeString("Listening Room")
+        val hostUid = snapshot.child("hostUid").safeString()
+        val createdAt = snapshot.child("createdAt").safeLong(0L)
+            .takeIf { it > 0L }
+            ?: snapshot.child("createdAtMs").safeLong(now)
+        val isPlaying = snapshot.child("isPlaying").safeBoolean(false)
+        val positionMs = snapshot.child("positionMs").safeLong(0L).coerceAtLeast(0L)
+        val serverUpdatedAt = snapshot.child("serverUpdatedAt").safeLong(now)
+        val autoplay = snapshot.child("autoplay").safeBoolean(true)
+        val repeatStr = snapshot.child("repeatMode").safeString(RepeatMode.OFF.name)
         val repeatMode = runCatching { RepeatMode.valueOf(repeatStr) }.getOrDefault(RepeatMode.OFF)
 
         val currentTrackSnap = snapshot.child("currentTrack")
         val currentTrack = if (currentTrackSnap.exists()) parseTrack(currentTrackSnap) else null
 
         val queue = snapshot.child("queue").children.mapNotNull { parseTrack(it) }
-        val members = snapshot.child("members").children.map { m ->
+        val members = snapshot.child("members").children.mapNotNull { m ->
+            val uid = m.key ?: m.child("uid").safeString()
+            if (uid.isBlank()) return@mapNotNull null
             RoomMember(
-                uid = m.key ?: m.child("uid").getValue(String::class.java).orEmpty(),
-                displayName = m.child("displayName").getValue(String::class.java) ?: "Listener",
-                avatarUrl = m.child("avatarUrl").getValue(String::class.java).orEmpty(),
-                isHost = m.child("isHost").getValue(Boolean::class.java) ?: false,
-                isRemote = m.child("isRemote").getValue(Boolean::class.java) ?: false,
-                joinedAt = m.child("joinedAt").getValue(Long::class.java) ?: 0L
+                uid = uid,
+                displayName = m.child("displayName").safeString("Listener"),
+                avatarUrl = m.child("avatarUrl").safeString(),
+                isHost = m.child("isHost").safeBoolean(false),
+                isRemote = m.child("isRemote").safeBoolean(false),
+                joinedAt = m.child("joinedAt").safeLong(0L)
             )
         }
         val hs = snapshot.child("hostSettings")
         val hostSettings = HostSettings(
-            guestsJoinRemote = hs.child("guestsJoinRemote").getValue(Boolean::class.java) ?: false,
-            signInRequired = hs.child("signInRequired").getValue(Boolean::class.java) ?: false,
-            skipUnavailableTracks = hs.child("skipUnavailableTracks").getValue(Boolean::class.java) ?: true
+            guestsJoinRemote = hs.child("guestsJoinRemote").safeBoolean(false),
+            signInRequired = hs.child("signInRequired").safeBoolean(false),
+            skipUnavailableTracks = hs.child("skipUnavailableTracks").safeBoolean(true)
         )
         val chatMessages = snapshot.child("chatMessages").children.mapNotNull { c ->
-            val text = c.child("text").getValue(String::class.java) ?: return@mapNotNull null
+            val text = c.child("text").safeString()
+            if (text.isBlank()) return@mapNotNull null
             val reactions = mutableMapOf<String, List<String>>()
             c.child("reactions").children.forEach { r ->
                 val emoji = r.key ?: return@forEach
-                val uids = r.children.mapNotNull { it.getValue(String::class.java) }
+                val uids = r.children.mapNotNull { it.safeString().takeIf { s -> s.isNotBlank() } }
                 if (uids.isNotEmpty()) reactions[emoji] = uids
             }
             ChatMessage(
-                id = c.key ?: c.child("id").getValue(String::class.java).orEmpty(),
-                senderUid = c.child("senderUid").getValue(String::class.java).orEmpty(),
-                senderName = c.child("senderName").getValue(String::class.java) ?: "Listener",
-                senderAvatar = c.child("senderAvatar").getValue(String::class.java).orEmpty(),
+                id = c.key ?: c.child("id").safeString(),
+                senderUid = c.child("senderUid").safeString(),
+                senderName = c.child("senderName").safeString("Listener"),
+                senderAvatar = c.child("senderAvatar").safeString(),
                 text = text,
-                timestampMs = c.child("timestampMs").getValue(Long::class.java) ?: 0L,
+                timestampMs = c.child("timestampMs").safeLong(0L),
                 reactions = reactions
             )
         }.sortedBy { it.timestampMs }
@@ -520,7 +693,7 @@ class RoomSyncRepository(
             code = code,
             title = title,
             hostUid = hostUid,
-            createdAtMs = createdAtMs,
+            createdAtMs = createdAt,
             currentTrack = currentTrack,
             isPlaying = isPlaying,
             positionMs = positionMs,
@@ -535,16 +708,17 @@ class RoomSyncRepository(
     }
 
     private fun parseTrack(snap: DataSnapshot): Track? {
-        val id = snap.child("id").getValue(String::class.java) ?: return null
-        val title = snap.child("title").getValue(String::class.java) ?: return null
+        val id = snap.child("id").safeString()
+        val title = snap.child("title").safeString()
+        if (id.isBlank() || title.isBlank()) return null
         return Track(
             id = id,
             title = title,
-            artist = snap.child("artist").getValue(String::class.java).orEmpty(),
-            thumbUrl = snap.child("thumbUrl").getValue(String::class.java).orEmpty(),
-            durationMs = snap.child("durationMs").getValue(Long::class.java) ?: 0L,
-            addedBy = snap.child("addedBy").getValue(String::class.java).orEmpty(),
-            likesCount = snap.child("likesCount").getValue(Int::class.java) ?: 0
+            artist = snap.child("artist").safeString(),
+            thumbUrl = snap.child("thumbUrl").safeString(),
+            durationMs = snap.child("durationMs").safeLong(0L).coerceAtLeast(0L),
+            addedBy = snap.child("addedBy").safeString(),
+            likesCount = snap.child("likesCount").safeInt(0).coerceAtLeast(0)
         )
     }
 
@@ -552,7 +726,8 @@ class RoomSyncRepository(
         "code" to code,
         "title" to title,
         "hostUid" to hostUid,
-        "createdAtMs" to createdAtMs,
+        "createdAt" to if (useServerTimestamp) ServerValue.TIMESTAMP else createdAtMs,
+        "createdAtMs" to if (useServerTimestamp) ServerValue.TIMESTAMP else createdAtMs,
         "currentTrack" to currentTrack?.toFirebaseMap(),
         "isPlaying" to isPlaying,
         "positionMs" to positionMs,
@@ -600,73 +775,38 @@ class RoomSyncRepository(
         "reactions" to reactions
     )
 
-    private fun createLocalFallbackRoom(
-        code: String,
-        user: UserProfile,
-        preferRemoteMode: Boolean
-    ): RoomState {
-        val now = System.currentTimeMillis()
-        val mainTrack = Track(
-            id = "demo_midnight_reflection",
-            title = "Midnight Reflection",
-            artist = "Luna Echo",
-            thumbUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=600&q=80",
-            durationMs = 225_000L,
-            addedBy = "Host",
-            likesCount = 4
-        )
-        val queue = listOf(
-            Track(
-                id = "demo_neon_pulse",
-                title = "Neon Pulse",
-                artist = "Synth Horizon",
-                thumbUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80",
-                durationMs = 136_000L,
-                addedBy = "Maya",
-                likesCount = 3
-            ),
-            Track(
-                id = "demo_velvet_dusk",
-                title = "Velvet Dusk",
-                artist = "Amber Lo-Fi",
-                thumbUrl = "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=400&q=80",
-                durationMs = 166_000L,
-                addedBy = "Arif",
-                likesCount = 2
-            ),
-            Track(
-                id = "demo_acoustic_drift",
-                title = "Acoustic Drift",
-                artist = "Warm Vinyl Club",
-                thumbUrl = "https://images.unsplash.com/photo-1459749411175-04bf5292ceea?w=400&q=80",
-                durationMs = 165_000L,
-                addedBy = "Nadia",
-                likesCount = 5
-            )
-        )
-        return RoomState(
-            code = code,
-            title = "Late Night Grooves",
-            hostUid = user.uid,
-            createdAtMs = now - 14 * 60_000L,
-            currentTrack = mainTrack,
-            isPlaying = true,
-            positionMs = 42_000L,
-            serverUpdatedAt = now,
-            repeatMode = RepeatMode.QUEUE,
-            autoplay = true,
-            queue = queue,
-            members = listOf(
-                RoomMember(user.uid, user.displayName, user.avatarUrl, isHost = true, isRemote = preferRemoteMode),
-                RoomMember("m2", "Maya Sues", "", isHost = false),
-                RoomMember("m3", "Indie Wave", "", isHost = false)
-            ),
-            chatMessages = listOf(
-                ChatMessage("c1", "m2", "Maya Sues", "", "🎶💃🔥❤️", now - 180_000L),
-                ChatMessage("c2", "m3", "Naim Rouge", "", "This transition is seamless!", now - 120_000L),
-                ChatMessage("c3", "m2", "Midnight Beats", "", "Who added this track? 🔥", now - 60_000L, mapOf("🔥" to listOf("m3"))),
-                ChatMessage("c4", "m3", "Indie Wave", "", "Vibe check passed! ✨", now - 20_000L)
-            )
-        )
-    }
+    private fun sanitizeKey(raw: String): String =
+        raw.trim().replace(Regex("[.#$\\[\\]/]"), "_").ifBlank { "guest" }
+
+    private fun DataSnapshot.safeString(default: String = ""): String =
+        runCatching { value?.toString() }.getOrNull()?.takeIf { it.isNotBlank() } ?: default
+
+    private fun DataSnapshot.safeLong(default: Long = 0L): Long =
+        runCatching {
+            when (val v = value) {
+                is Long -> v
+                is Number -> v.toLong()
+                is String -> v.toLongOrNull() ?: default
+                else -> default
+            }
+        }.getOrDefault(default)
+
+    private fun DataSnapshot.safeInt(default: Int = 0): Int =
+        runCatching {
+            when (val v = value) {
+                is Int -> v
+                is Number -> v.toInt()
+                is String -> v.toIntOrNull() ?: default
+                else -> default
+            }
+        }.getOrDefault(default)
+
+    private fun DataSnapshot.safeBoolean(default: Boolean = false): Boolean =
+        runCatching {
+            when (val v = value) {
+                is Boolean -> v
+                is String -> v.toBooleanStrictOrNull() ?: default
+                else -> default
+            }
+        }.getOrDefault(default)
 }

@@ -16,9 +16,9 @@ data class YtMusicCredentials(
 )
 
 /**
- * Encrypts and stores YouTube Music WebView cookies strictly locally on-device
- * via Android Keystore + EncryptedSharedPreferences.
- * Cookies are NEVER uploaded to Firebase or shared with other room members.
+ * Encrypts and stores the signed-in user's full YouTube Music Cookie string strictly locally
+ * on-device via Android Keystore + EncryptedSharedPreferences.
+ * Cookies are NEVER uploaded to Firebase or shared with any other room member.
  */
 class SecureCookieStore(private val context: Context) {
 
@@ -31,7 +31,6 @@ class SecureCookieStore(private val context: Context) {
         return try {
             buildEncryptedPrefs()
         } catch (_: Exception) {
-            // Recover cleanly on Android 8.1+ devices if Keystore keyset became invalidated after backup/restore
             context.applicationContext.deleteSharedPreferences(SECURE_PREFS_NAME)
             try {
                 buildEncryptedPrefs()
@@ -65,19 +64,24 @@ class SecureCookieStore(private val context: Context) {
     }
 
     /**
-     * Parses a cookie header returned by CookieManager for https://music.youtube.com.
-     * Saves only when valid auth cookies (SAPISID / __Secure-3PAPISID and SID / HSID) are present.
+     * Merges and saves CookieManager strings from music.youtube.com and youtube.com.
+     * Succeeds only when SAPISID (or __Secure-3PAPISID) and a session cookie (SID/HSID/__Secure-3PSID) exist.
      */
     fun saveFromCookieHeader(cookieHeader: String): Boolean {
         val parsed = parseCookies(cookieHeader)
-        val sapisid = parsed["SAPISID"] ?: parsed["__Secure-3PAPISID"] ?: return false
+        val sapisid = parsed["SAPISID"]?.takeIf { it.isNotBlank() }
+            ?: parsed["__Secure-3PAPISID"]?.takeIf { it.isNotBlank() }
+            ?: return false
         val hasSessionCookie = parsed.containsKey("SID") ||
             parsed.containsKey("HSID") ||
-            parsed.containsKey("__Secure-3PSID")
-        if (!hasSessionCookie || sapisid.isBlank()) return false
+            parsed.containsKey("__Secure-3PSID") ||
+            parsed.containsKey("__Secure-1PSID")
+        if (!hasSessionCookie) return false
+
+        val normalizedCookieHeader = parsed.entries.joinToString("; ") { (k, v) -> "$k=$v" }
 
         encryptedPrefs.edit()
-            .putString(KEY_COOKIE_HEADER, cookieHeader)
+            .putString(KEY_COOKIE_HEADER, normalizedCookieHeader)
             .putString(KEY_SAPISID, sapisid)
             .putLong(KEY_SAVED_AT, System.currentTimeMillis())
             .putBoolean(KEY_EXPIRED, false)
@@ -118,14 +122,29 @@ class SecureCookieStore(private val context: Context) {
         private const val KEY_SAVED_AT = "saved_at_ms"
         private const val KEY_EXPIRED = "expired"
 
-        fun parseCookies(cookieHeader: String): Map<String, String> {
-            return cookieHeader.split(";")
-                .mapNotNull { segment ->
-                    val idx = segment.indexOf('=')
-                    if (idx <= 0) null
-                    else segment.substring(0, idx).trim() to segment.substring(idx + 1).trim()
+        fun mergeCookieHeaders(vararg headers: String?): String {
+            val merged = LinkedHashMap<String, String>()
+            headers.forEach { header ->
+                if (!header.isNullOrBlank()) {
+                    parseCookies(header).forEach { (k, v) -> merged[k] = v }
                 }
-                .toMap()
+            }
+            return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        }
+
+        fun parseCookies(cookieHeader: String): Map<String, String> {
+            val map = LinkedHashMap<String, String>()
+            cookieHeader.split(";").forEach { segment ->
+                val idx = segment.indexOf('=')
+                if (idx > 0) {
+                    val key = segment.substring(0, idx).trim()
+                    val value = segment.substring(idx + 1).trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) {
+                        map[key] = value
+                    }
+                }
+            }
+            return map
         }
     }
 }

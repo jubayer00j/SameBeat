@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="espresso_bg">#120F0E</color>
-    <color name="espresso_surface">#1C1715</color>
-    <color name="espresso_elevated">#151210</color>
-    <color name="amber_gold">#FFAD42</color>
-    <color name="sunset_coral">#FF5F6D</color>
-    <color name="cream_white">#F7F2EC</color>
-    <color name="muted_warm">#B3A79E</color>
-    <color name="online_green">#34D399</color>
+    <color name="oled_black">#000000</color>
+    <color name="aurora_surface">#0E1015</color>
+    <color name="aurora_border">#1F242E</color>
+    <color name="aurora_cyan">#22D3EE</color>
+    <color name="aurora_emerald">#10B981</color>
+    <color name="aurora_lavender">#A78BFA</color>
+    <color name="aurora_text_primary">#F8FAFC</color>
+    <color name="aurora_text_secondary">#94A3B8</color>
 </resources>

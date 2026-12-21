@@ -1,4 +1,4 @@
-name: Build SameBeat APK
+name: Build SameBeat Release APK
 
 on:
   push:
@@ -8,12 +8,23 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read version metadata
+        id: version
+        run: |
+          VERSION_NAME=$(grep -E '^VERSION_NAME=' version.properties | cut -d'=' -f2 | tr -d '[:space:]')
+          VERSION_CODE=$(grep -E '^VERSION_CODE=' version.properties | cut -d'=' -f2 | tr -d '[:space:]')
+          APK_NAME="SameBeat-v${VERSION_NAME}-b${VERSION_CODE}.apk"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building ${APK_NAME}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -67,7 +78,7 @@ jobs:
             echo "KEYSTORE_BASE64 secret not set; using default debug keystore."
           fi
 
-      - name: Build signed debug APK
+      - name: Run unit tests & build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/app/samebeat.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -75,11 +86,18 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace
 
-      - name: Upload SameBeat APK artifact
+      - name: Package version-coded APK
+        run: |
+          mkdir -p dist
+          SOURCE_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
+          cp "$SOURCE_APK" "dist/${{ steps.version.outputs.apk_name }}"
+          ls -lh "dist/${{ steps.version.outputs.apk_name }}"
+
+      - name: Upload SameBeat Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SameBeat-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: ${{ steps.version.outputs.apk_name }}
+          path: dist/${{ steps.version.outputs.apk_name }}
           if-no-files-found: error

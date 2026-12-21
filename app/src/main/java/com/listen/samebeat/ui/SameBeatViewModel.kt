@@ -16,8 +16,8 @@ import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.UserPreferences
 import com.listen.samebeat.data.model.UserProfile
 import com.listen.samebeat.data.model.YtMusicStatus
+import com.listen.samebeat.data.remote.AlreadyInRoomException
 import com.listen.samebeat.data.remote.AuthResult
-import com.listen.samebeat.data.remote.SampleCatalog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +34,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val preferences: StateFlow<UserPreferences> = container.preferencesRepository.preferences
     val ytMusicStatus: StateFlow<YtMusicStatus> = container.secureCookieStore.status
     val activeRoom: StateFlow<RoomState?> = container.roomSyncRepository.activeRoom
+    val userActiveRoomCode: StateFlow<String?> = container.roomSyncRepository.userActiveRoomCode
+    val serverTimeOffsetMs: StateFlow<Long> = container.roomSyncRepository.serverTimeOffsetMs
     val playbackMode: StateFlow<PlaybackMode> = container.playbackController.playbackMode
     val positionMs: StateFlow<Long> = container.playbackController.positionMs
     val durationMs: StateFlow<Long> = container.playbackController.durationMs
@@ -48,20 +50,29 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         .map { list -> list.map { it.emoji } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), listOf("🔥", "❤️", "🎶", "😂", "✨", "🎧"))
 
-    private val _likedSongs = MutableStateFlow(SampleCatalog.likedSongs)
+    private val _likedSongs = MutableStateFlow<List<Track>>(emptyList())
     val likedSongs: StateFlow<List<Track>> = _likedSongs.asStateFlow()
 
-    private val _playlists = MutableStateFlow(SampleCatalog.playlists)
+    private val _playlists = MutableStateFlow<List<PlaylistSummary>>(emptyList())
     val playlists: StateFlow<List<PlaylistSummary>> = _playlists.asStateFlow()
 
-    private val _listenAgain = MutableStateFlow(SampleCatalog.listenAgain)
+    private val _listenAgain = MutableStateFlow<List<Track>>(emptyList())
     val listenAgain: StateFlow<List<Track>> = _listenAgain.asStateFlow()
+
+    private val _ytMusicError = MutableStateFlow<String?>(null)
+    val ytMusicError: StateFlow<String?> = _ytMusicError.asStateFlow()
+
+    private val _isSyncingYtm = MutableStateFlow(false)
+    val isSyncingYtm: StateFlow<Boolean> = _isSyncingYtm.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     private val _searchResults = MutableStateFlow<List<Track>>(emptyList())
     val searchResults: StateFlow<List<Track>> = _searchResults.asStateFlow()
+
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError.asStateFlow()
 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
@@ -85,6 +96,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     init {
         observeCachedLibrary()
+        observeUserActiveRoomPointer()
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibrary()
         }
@@ -98,42 +110,59 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
+    private fun observeUserActiveRoomPointer() {
+        viewModelScope.launch {
+            userProfile.collect { profile ->
+                if (profile.uid.isNotBlank()) {
+                    container.roomSyncRepository.observeUserActiveRoom(profile.uid)
+                }
+            }
+        }
+    }
+
     private fun observeCachedLibrary() {
         viewModelScope.launch {
             container.database.likedSongDao().observeAll().collect { cached ->
-                if (cached.isNotEmpty()) {
+                if (ytMusicStatus.value == YtMusicStatus.CONNECTED || cached.isNotEmpty()) {
                     _likedSongs.value = cached.map { it.toTrack() }
                 }
             }
         }
         viewModelScope.launch {
             container.database.listenAgainDao().observeAll().collect { cached ->
-                if (cached.isNotEmpty()) {
-                    _listenAgain.value = cached.map { it.toTrack() }
-                }
+                _listenAgain.value = cached.map { it.toTrack() }
             }
         }
     }
 
-    fun startNewRoom(roomTitle: String = "Late Night Grooves", onOpened: () -> Unit) {
+    fun calculateRoomElapsedSec(room: RoomState): Long =
+        container.roomSyncRepository.calculateRoomElapsedSec(room)
+
+    fun startNewRoom(roomTitle: String = "", onOpened: () -> Unit) {
+        val currentCode = activeRoom.value?.code ?: userActiveRoomCode.value
+        if (!currentCode.isNullOrBlank()) {
+            _snackbarMessage.value = "You're already in room $currentCode. Leave it first to start a new room."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             try {
                 val user = container.authRepository.ensureSignedInForRoom()
                 val defaults = container.preferencesRepository.getDefaultHostSettings()
-                val seedTrack = _likedSongs.value.firstOrNull() ?: SampleCatalog.likedSongs.first()
-                val seedQueue = _likedSongs.value.drop(1).take(3)
-                container.roomSyncRepository.createRoom(
-                    title = roomTitle,
+                val title = roomTitle.ifBlank { "${user.displayName}'s Room" }
+                val result = container.roomSyncRepository.createRoom(
+                    title = title,
                     user = user,
-                    hostSettings = defaults,
-                    initialTrack = seedTrack,
-                    initialQueue = seedQueue
+                    hostSettings = defaults
                 )
-                container.playbackController.ensurePlaybackServiceStarted()
-                onOpened()
-            } catch (e: Exception) {
-                _snackbarMessage.value = e.localizedMessage ?: "Unable to start room."
+                result.onSuccess {
+                    onOpened()
+                }.onFailure { err ->
+                    _snackbarMessage.value = when (err) {
+                        is AlreadyInRoomException -> err.message
+                        else -> err.localizedMessage ?: "Unable to start room."
+                    }
+                }
             } finally {
                 _isBusy.value = false
             }
@@ -148,7 +177,6 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 val preferRemote = preferences.value.remoteMode
                 val result = container.roomSyncRepository.joinRoom(code, user, preferRemote)
                 result.onSuccess {
-                    container.playbackController.ensurePlaybackServiceStarted()
                     onJoined()
                 }.onFailure { err ->
                     _snackbarMessage.value = err.localizedMessage ?: "Couldn't join room."
@@ -160,7 +188,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun leaveRoom() {
-        container.playbackController.stopAndLeaveRoom()
+        container.playbackController.stopAndLeaveRoom(userProfile.value.uid)
+        _snackbarMessage.value = "Left room"
     }
 
     fun deleteRecentRoom(code: String) {
@@ -200,10 +229,13 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun shuffleQueue() = container.roomSyncRepository.shuffleQueue()
     fun clearQueue() = container.roomSyncRepository.clearQueue()
     fun toggleTrackLike(trackId: String) = container.roomSyncRepository.toggleTrackLike(trackId)
+    fun moveTrackInQueue(fromIndex: Int, toIndex: Int) = container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
+
     fun playTrackNow(track: Track) {
         container.roomSyncRepository.playTrackNow(track.copy(addedBy = userProfile.value.displayName))
         _snackbarMessage.value = "Now playing ${track.title}"
     }
+
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
         container.roomSyncRepository.addTrackToQueue(
             track = track.copy(addedBy = userProfile.value.displayName),
@@ -211,7 +243,28 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         )
         _snackbarMessage.value = if (playNext) "Playing ${track.title} next" else "Added ${track.title} to queue"
     }
+
     fun removeTrackFromQueue(trackId: String) = container.roomSyncRepository.removeTrackFromQueue(trackId)
+
+    fun playPlaylist(playlist: PlaylistSummary) {
+        viewModelScope.launch {
+            _isSyncingYtm.value = true
+            val result = container.innerTubeClient.fetchPlaylistTracks(playlist.id)
+            _isSyncingYtm.value = false
+            result.onSuccess { tracks ->
+                if (tracks.isEmpty()) {
+                    _snackbarMessage.value = "No playable songs found in ${playlist.title}"
+                } else {
+                    playTrackNow(tracks.first())
+                    tracks.drop(1).take(15).forEach { addTrackToQueue(it, false) }
+                    _snackbarMessage.value = "Queued ${tracks.size.coerceAtMost(16)} tracks from ${playlist.title}"
+                }
+            }.onFailure { err ->
+                _ytMusicError.value = err.localizedMessage
+                _snackbarMessage.value = err.localizedMessage ?: "Couldn't load playlist"
+            }
+        }
+    }
 
     // Chat & Emoji actions
     fun sendChatMessage(text: String) {
@@ -234,6 +287,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     // Discover & Search
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
+        _searchError.value = null
         searchJob?.cancel()
         if (query.isBlank()) {
             _searchResults.value = emptyList()
@@ -243,27 +297,38 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         searchJob = viewModelScope.launch {
             _isSearching.value = true
             delay(320L)
-            _searchResults.value = container.innerTubeClient.searchSongs(query)
+            val result = container.innerTubeClient.searchSongs(query)
+            result.onSuccess { list ->
+                _searchResults.value = list
+                _searchError.value = if (list.isEmpty()) "No songs matched \"$query\"." else null
+            }.onFailure { err ->
+                _searchResults.value = emptyList()
+                _searchError.value = err.localizedMessage ?: "Search failed. Check your connection."
+            }
             _isSearching.value = false
         }
     }
 
     fun refreshYouTubeMusicLibrary() {
         viewModelScope.launch {
+            _isSyncingYtm.value = true
+            _ytMusicError.value = null
             val result = container.innerTubeClient.syncYouTubeMusicLibrary()
+            _isSyncingYtm.value = false
             result.onSuccess { catalog ->
-                _likedSongs.value = catalog.likedSongs
-                _playlists.value = catalog.playlists
-                _listenAgain.value = catalog.listenAgain
                 if (catalog.isFromYouTubeMusic) {
-                    _snackbarMessage.value = "Synced your YouTube Music library"
+                    _likedSongs.value = catalog.likedSongs
+                    _playlists.value = catalog.playlists
+                    if (catalog.listenAgain.isNotEmpty()) {
+                        _listenAgain.value = catalog.listenAgain
+                    }
+                    if (catalog.likedSongs.isEmpty() && catalog.playlists.isEmpty() && catalog.listenAgain.isEmpty()) {
+                        _ytMusicError.value = "Connected, but no library items were returned. Try Reconnect if your session changed."
+                    }
                 }
             }.onFailure { err ->
-                if (ytMusicStatus.value == YtMusicStatus.EXPIRED) {
-                    _snackbarMessage.value = "YouTube Music session expired — tap Reconnect in Settings"
-                } else {
-                    _snackbarMessage.value = err.localizedMessage ?: "Couldn't refresh YouTube Music"
-                }
+                _ytMusicError.value = err.localizedMessage ?: "Couldn't load YouTube Music library."
+                _snackbarMessage.value = _ytMusicError.value
             }
         }
     }
@@ -271,6 +336,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun onYouTubeMusicCookiesCaptured(cookieHeader: String): Boolean {
         val saved = container.secureCookieStore.saveFromCookieHeader(cookieHeader)
         if (saved) {
+            _ytMusicError.value = null
             _snackbarMessage.value = "YouTube Music: Connected"
             refreshYouTubeMusicLibrary()
         }
@@ -279,9 +345,12 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun disconnectYouTubeMusic() {
         container.secureCookieStore.clear()
-        _likedSongs.value = SampleCatalog.likedSongs
-        _playlists.value = SampleCatalog.playlists
-        _listenAgain.value = SampleCatalog.listenAgain
+        _likedSongs.value = emptyList()
+        _playlists.value = emptyList()
+        _ytMusicError.value = null
+        viewModelScope.launch {
+            runCatching { container.database.likedSongDao().clearAll() }
+        }
         _snackbarMessage.value = "YouTube Music disconnected"
     }
 

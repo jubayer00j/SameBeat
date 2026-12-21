@@ -12,45 +12,61 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object SameBeatColors {
-    val Background = Color(0xFF120F0E)       // Deep espresso-dark
-    val SurfaceCard = Color(0xFF1C1715)      // Warm frosted card
-    val ElevatedSurface = Color(0xFF151210)  // Icon / elevated surface
-    val InputGlass = Color(0xFF221C19)       // Pill input glass
-    val PrimaryText = Color(0xFFF7F2EC)      // Warm cream-white
-    val SecondaryText = Color(0xFFB3A79E)    // Muted warm taupe
-    val AmberGold = Color(0xFFFFAD42)        // Accent start
-    val SunsetCoral = Color(0xFFFF5F6D)      // Accent end / live dot
-    val OnlineGreen = Color(0xFF34D399)      // Connected / online dot
-    val SubtleBorder = Color(0x2EFFFFFF)
-    val AmberBorder = Color(0x55FFAD42)
-    val DangerRed = Color(0xFFFF5F6D)
+    val Background = Color(0xFF000000)       // True OLED pitch black
+    val SurfaceCard = Color(0xFF0E1015)      // Frosted dark glass card
+    val ElevatedSurface = Color(0xFF141821)  // Input / chip surface
+    val BorderSubtle = Color(0xFF1F242E)     // Crisp 1px card border
+    val PrimaryText = Color(0xFFF8FAFC)      // Crisp cool white
+    val SecondaryText = Color(0xFF94A3B8)    // Muted slate
+    val AuroraCyan = Color(0xFF22D3EE)       // Primary cyan accent
+    val AuroraEmerald = Color(0xFF10B981)    // Live / emerald accent
+    val AuroraLavender = Color(0xFFA78BFA)   // Lavender accent
+    val DangerCoral = Color(0xFFF43F5E)      // Destructive / error
 
-    val AccentGradient = Brush.horizontalGradient(
-        colors = listOf(AmberGold, SunsetCoral)
+    val CyanBorder = Color(0x6622D3EE)
+
+    val AuroraGradient = Brush.horizontalGradient(
+        colors = listOf(AuroraCyan, AuroraEmerald, AuroraLavender)
     )
 
-    val SubtleGlowGradient = Brush.verticalGradient(
-        colors = listOf(Color(0x28FFAD42), Color(0x00120F0E))
+    val AuroraBorderGradient = Brush.horizontalGradient(
+        colors = listOf(AuroraLavender, AuroraCyan, AuroraEmerald)
+    )
+
+    val AuroraGlassFill = Brush.horizontalGradient(
+        colors = listOf(
+            Color(0x38A78BFA),
+            Color(0x3022D3EE),
+            Color(0x3410B981)
+        )
+    )
+
+    val AuroraMeshCard = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF2A2454),
+            Color(0xFF152538),
+            Color(0xFF0E3D3B)
+        )
     )
 }
 
-private val SameBeatDarkScheme = darkColorScheme(
-    primary = SameBeatColors.AmberGold,
+private val MidnightAuroraDarkScheme = darkColorScheme(
+    primary = SameBeatColors.AuroraCyan,
     onPrimary = SameBeatColors.Background,
-    secondary = SameBeatColors.SunsetCoral,
-    onSecondary = SameBeatColors.PrimaryText,
-    tertiary = SameBeatColors.OnlineGreen,
+    secondary = SameBeatColors.AuroraEmerald,
+    onSecondary = SameBeatColors.Background,
+    tertiary = SameBeatColors.AuroraLavender,
     background = SameBeatColors.Background,
     onBackground = SameBeatColors.PrimaryText,
     surface = SameBeatColors.SurfaceCard,
     onSurface = SameBeatColors.PrimaryText,
     surfaceVariant = SameBeatColors.ElevatedSurface,
     onSurfaceVariant = SameBeatColors.SecondaryText,
-    outline = SameBeatColors.SubtleBorder,
-    error = SameBeatColors.SunsetCoral
+    outline = SameBeatColors.BorderSubtle,
+    error = SameBeatColors.DangerCoral
 )
 
-private val SameBeatTypography = Typography(
+private val MidnightAuroraTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
@@ -120,8 +136,8 @@ private val SameBeatTypography = Typography(
 @Composable
 fun SameBeatTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = SameBeatDarkScheme,
-        typography = SameBeatTypography,
+        colorScheme = MidnightAuroraDarkScheme,
+        typography = MidnightAuroraTypography,
         content = content
     )
 }

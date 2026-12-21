@@ -55,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -108,7 +107,6 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -137,7 +135,6 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Contextual Top Quick Actions when inside an active room
             if (activeRoom != null) {
                 item {
                     Row(
@@ -147,7 +144,7 @@ fun SettingsScreen(
                         Button(
                             onClick = { onInviteFriends(activeRoom.code) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = SameBeatColors.AmberGold,
+                                containerColor = SameBeatColors.AuroraCyan,
                                 contentColor = SameBeatColors.Background
                             ),
                             shape = RoundedCornerShape(16.dp),
@@ -174,7 +171,10 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = onLeaveRoom,
                             shape = RoundedCornerShape(16.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, SameBeatColors.SunsetCoral.copy(alpha = 0.65f)),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                SameBeatColors.DangerCoral.copy(alpha = 0.65f)
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -182,13 +182,13 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
                                 contentDescription = null,
-                                tint = SameBeatColors.SunsetCoral,
+                                tint = SameBeatColors.DangerCoral,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Leave room",
-                                color = SameBeatColors.SunsetCoral,
+                                color = SameBeatColors.DangerCoral,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.5.sp,
                                 maxLines = 1,
@@ -200,7 +200,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Account Card
             item {
                 SettingsSectionCard(title = "Account") {
                     Row(
@@ -211,8 +210,8 @@ fun SettingsScreen(
                             name = userProfile.displayName,
                             avatarUrl = userProfile.avatarUrl,
                             imageLoader = imageLoader,
-                            size = 46.dp,
-                            borderColor = SameBeatColors.AmberGold
+                            size = 44.dp,
+                            borderColor = SameBeatColors.AuroraCyan
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -225,7 +224,7 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (userProfile.isAnonymous) "Upgrade anytime without losing rooms" else "Synced across devices",
+                                text = if (userProfile.isAnonymous) "Upgrade anytime without losing history" else "Synced across devices",
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -238,7 +237,7 @@ fun SettingsScreen(
                                 if (userProfile.isAnonymous) onOpenAuthModal() else onSignOut()
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (userProfile.isAnonymous) SameBeatColors.AmberGold else SameBeatColors.InputGlass,
+                                containerColor = if (userProfile.isAnonymous) SameBeatColors.AuroraCyan else SameBeatColors.ElevatedSurface,
                                 contentColor = if (userProfile.isAnonymous) SameBeatColors.Background else SameBeatColors.PrimaryText
                             ),
                             shape = RoundedCornerShape(999.dp),
@@ -257,13 +256,12 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Editable Display Name row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(SameBeatColors.ElevatedSurface)
-                            .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -283,7 +281,7 @@ fun SettingsScreen(
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
-                                cursorBrush = SolidColor(SameBeatColors.AmberGold),
+                                cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -295,7 +293,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Save display name",
-                                    tint = SameBeatColors.AmberGold
+                                    tint = SameBeatColors.AuroraCyan
                                 )
                             }
                         }
@@ -303,10 +301,9 @@ fun SettingsScreen(
 
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 12.dp),
-                        color = SameBeatColors.SubtleBorder
+                        color = SameBeatColors.BorderSubtle
                     )
 
-                    // Separate YouTube Music Connector Row (WebView + InnerTube, local encrypted cookies)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -315,13 +312,14 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(SameBeatColors.ElevatedSurface),
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.BorderSubtle, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LibraryMusic,
                                 contentDescription = null,
-                                tint = SameBeatColors.SunsetCoral,
+                                tint = SameBeatColors.AuroraLavender,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -338,8 +336,8 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 val (statusText, statusColor) = when (ytMusicStatus) {
-                                    YtMusicStatus.CONNECTED -> "Connected" to SameBeatColors.OnlineGreen
-                                    YtMusicStatus.EXPIRED -> "Expired" to SameBeatColors.SunsetCoral
+                                    YtMusicStatus.CONNECTED -> "Connected" to SameBeatColors.AuroraEmerald
+                                    YtMusicStatus.EXPIRED -> "Expired" to SameBeatColors.DangerCoral
                                     YtMusicStatus.DISCONNECTED -> "Off" to SameBeatColors.SecondaryText
                                 }
                                 Text(
@@ -352,30 +350,29 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Local encrypted cookies • No YTM app needed",
+                                text = "Private on-device encrypted cookies • Never shared",
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         when (ytMusicStatus) {
                             YtMusicStatus.CONNECTED -> TextButton(onClick = onDisconnectYouTubeMusic) {
-                                Text("Disconnect", color = SameBeatColors.SunsetCoral, maxLines = 1, softWrap = false)
+                                Text("Disconnect", color = SameBeatColors.DangerCoral, maxLines = 1, softWrap = false)
                             }
                             YtMusicStatus.EXPIRED -> TextButton(onClick = onConnectYouTubeMusic) {
-                                Text("Reconnect", color = SameBeatColors.AmberGold, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text("Reconnect", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                             YtMusicStatus.DISCONNECTED -> TextButton(onClick = onConnectYouTubeMusic) {
-                                Text("Connect", color = SameBeatColors.AmberGold, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text("Connect", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
                 }
             }
 
-            // Preferences Card
             item {
                 SettingsSectionCard(title = "Preferences") {
                     SettingsToggleRow(
@@ -409,7 +406,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = String.format("%.1fs", preferences.toleratedGapSec),
-                                    color = SameBeatColors.AmberGold,
+                                    color = SameBeatColors.AuroraCyan,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -424,9 +421,9 @@ fun SettingsScreen(
                                 valueRange = 0.5f..5.0f,
                                 steps = 8,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = SameBeatColors.AmberGold,
-                                    activeTrackColor = SameBeatColors.AmberGold,
-                                    inactiveTrackColor = SameBeatColors.InputGlass
+                                    thumbColor = SameBeatColors.AuroraCyan,
+                                    activeTrackColor = SameBeatColors.AuroraCyan,
+                                    inactiveTrackColor = SameBeatColors.ElevatedSurface
                                 )
                             )
                         }
@@ -450,7 +447,7 @@ fun SettingsScreen(
                         Icon(
                             imageVector = Icons.Rounded.Language,
                             contentDescription = null,
-                            tint = SameBeatColors.AmberGold,
+                            tint = SameBeatColors.AuroraCyan,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -471,7 +468,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Notifications & Hosting Card
             item {
                 SettingsSectionCard(title = "Notifications & Hosting") {
                     SettingsToggleRow(
@@ -525,7 +521,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Battery Optimization Helper Row (Android 8.1+ Screen-Off Audio Protection)
             item {
                 SettingsSectionCard(title = "Background Audio Reliability") {
                     Row(
@@ -533,6 +528,7 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(SameBeatColors.ElevatedSurface)
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
                             .clickable { launchBatteryOptimizationIntent(context) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -542,15 +538,15 @@ fun SettingsScreen(
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isBatteryExempt) SameBeatColors.OnlineGreen.copy(alpha = 0.18f)
-                                    else SameBeatColors.AmberGold.copy(alpha = 0.18f)
+                                    if (isBatteryExempt) SameBeatColors.AuroraEmerald.copy(alpha = 0.18f)
+                                    else SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.BatteryChargingFull,
                                 contentDescription = null,
-                                tint = if (isBatteryExempt) SameBeatColors.OnlineGreen else SameBeatColors.AmberGold,
+                                tint = if (isBatteryExempt) SameBeatColors.AuroraEmerald else SameBeatColors.AuroraCyan,
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -570,7 +566,7 @@ fun SettingsScreen(
                                 } else {
                                     "Tap to keep screen-off audio alive on Android 8.1+"
                                 },
-                                color = if (isBatteryExempt) SameBeatColors.OnlineGreen else SameBeatColors.SecondaryText,
+                                color = if (isBatteryExempt) SameBeatColors.AuroraEmerald else SameBeatColors.SecondaryText,
                                 fontSize = 12.sp
                             )
                         }
@@ -582,7 +578,7 @@ fun SettingsScreen(
                         text = if (isCustomEmojiFontLoaded) {
                             "Chat Emoji Pack: Bundled WhatsApp Emoji Font active"
                         } else {
-                            "Chat Emoji Pack: System fallback (drop whatsapp_emoji.ttf in res/font/ to enable)"
+                            "Chat Emoji Pack: System fallback active"
                         },
                         color = SameBeatColors.SecondaryText,
                         fontSize = 11.5.sp
@@ -616,7 +612,7 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 text = lang,
-                                color = if (lang == preferences.language) SameBeatColors.AmberGold else SameBeatColors.PrimaryText,
+                                color = if (lang == preferences.language) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
                                 fontWeight = if (lang == preferences.language) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.weight(1f)
                             )
@@ -624,7 +620,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = SameBeatColors.AmberGold,
+                                    tint = SameBeatColors.AuroraCyan,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -634,7 +630,7 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showLanguagePicker = false }) {
-                    Text("Close", color = SameBeatColors.AmberGold)
+                    Text("Close", color = SameBeatColors.AuroraCyan)
                 }
             }
         )
@@ -651,12 +647,12 @@ private fun SettingsSectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(20.dp))
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(20.dp))
             .padding(16.dp)
     ) {
         Text(
             text = title,
-            color = SameBeatColors.AmberGold,
+            color = SameBeatColors.AuroraCyan,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -703,9 +699,9 @@ private fun SettingsToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = SameBeatColors.Background,
-                checkedTrackColor = SameBeatColors.AmberGold,
+                checkedTrackColor = SameBeatColors.AuroraCyan,
                 uncheckedThumbColor = SameBeatColors.SecondaryText,
-                uncheckedTrackColor = SameBeatColors.InputGlass
+                uncheckedTrackColor = SameBeatColors.ElevatedSurface
             )
         )
     }

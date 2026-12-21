@@ -1,11 +1,14 @@
 package com.listen.samebeat.playback
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
@@ -14,13 +17,14 @@ import android.os.Bundle
 import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaNotification
@@ -47,8 +51,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Foreground Media3 MediaSessionService keeping audio playback alive reliably
- * when minimized, screen locked/off, and on Android 8.1+ (3 GB RAM) devices.
+ * Crash-hardened Media3 MediaSessionService keeping audio alive with screen off
+ * across Android 8.1 (API 27) through Android 15+ (API 35).
  */
 @OptIn(UnstableApi::class)
 class SameBeatPlaybackService : MediaSessionService() {
@@ -58,6 +62,7 @@ class SameBeatPlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var isInForeground: Boolean = false
 
     private var cachedArtworkUrl: String? = null
     private var cachedArtworkBitmap: Bitmap? = null
@@ -80,7 +85,12 @@ class SameBeatPlaybackService : MediaSessionService() {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) acquirePartialWakeLock() else releasePartialWakeLock()
+                if (isPlaying) {
+                    acquirePartialWakeLock()
+                    promoteToForegroundSafely()
+                } else {
+                    releasePartialWakeLock()
+                }
                 updatePlaybackNotification()
             }
 
@@ -94,13 +104,20 @@ class SameBeatPlaybackService : MediaSessionService() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    val container = (application as? SameBeatApp)?.container
-                    val controller = container?.playbackController
+                    val controller = (application as? SameBeatApp)?.container?.playbackController
                     if (controller != null) {
                         serviceScope.launch { controller.onTrackEnded() }
                     }
                 }
                 updatePlaybackNotification()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                releasePartialWakeLock()
+                val controller = (application as? SameBeatApp)?.container?.playbackController
+                controller?.onPlayerError(
+                    error.errorCodeName + (error.cause?.localizedMessage?.let { ": $it" }.orEmpty())
+                )
             }
         })
 
@@ -120,7 +137,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
 
-        // Custom colorized MediaStyle notification provider inspired by YouTube Music's layout
         setMediaNotificationProvider(object : MediaNotification.Provider {
             override fun createNotification(
                 mediaSession: MediaSession,
@@ -142,11 +158,12 @@ class SameBeatPlaybackService : MediaSessionService() {
             }
         })
 
-        // Register live player instance with the shared PlaybackController
         (application as? SameBeatApp)?.container?.playbackController?.attachService(this, exoPlayer)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always satisfy startForegroundService() contract immediately on Android 8.1+ and Android 14+
+        promoteToForegroundSafely()
         intent?.action?.let { action ->
             handleServiceAction(action)
         }
@@ -158,16 +175,18 @@ class SameBeatPlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val currentPlayer = player
         if (currentPlayer == null || !currentPlayer.playWhenReady) {
+            stopForegroundSafely()
             stopSelf()
         }
     }
 
     override fun onDestroy() {
         releasePartialWakeLock()
+        stopForegroundSafely()
         (application as? SameBeatApp)?.container?.playbackController?.detachService(this)
-        mediaSession?.release()
+        runCatching { mediaSession?.release() }
         mediaSession = null
-        player?.release()
+        runCatching { player?.release() }
         player = null
         serviceScope.cancel()
         super.onDestroy()
@@ -175,24 +194,57 @@ class SameBeatPlaybackService : MediaSessionService() {
 
     fun setAudioOnlyTrackSelection(audioOnly: Boolean) {
         val exo = player ?: return
-        val params = exo.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
-            .build()
-        exo.trackSelectionParameters = params
-        if (audioOnly) {
-            exo.clearVideoSurface()
+        runCatching {
+            val params = exo.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+                .build()
+            exo.trackSelectionParameters = params
+            if (audioOnly) {
+                exo.clearVideoSurface()
+            }
         }
         updatePlaybackNotification()
     }
 
+    fun promoteToForegroundSafely() {
+        val session = mediaSession ?: return
+        runCatching {
+            val notification = buildSameBeatNotification(session)
+            val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+            isInForeground = true
+        }
+    }
+
+    fun stopForegroundSafely() {
+        if (isInForeground) {
+            runCatching {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            isInForeground = false
+        }
+    }
+
     fun updatePlaybackNotification() {
         val session = mediaSession ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted && !isInForeground) return
+        }
         val container = (application as? SameBeatApp)?.container
         val showNotif = container?.preferencesRepository?.preferences?.value?.playbackNotification ?: true
-        val notification = buildSameBeatNotification(session)
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (showNotif || (player?.isPlaying == true)) {
+        if (!showNotif && player?.isPlaying != true) return
+        runCatching {
+            val notification = buildSameBeatNotification(session)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIFICATION_ID, notification)
         }
     }
@@ -212,7 +264,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             }
             ACTION_CLOSE_ROOM -> {
                 controller.stopAndLeaveRoom()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopForegroundSafely()
                 stopSelf()
             }
         }
@@ -226,11 +278,12 @@ class SameBeatPlaybackService : MediaSessionService() {
         val isPlaying = exo.isPlaying || (room?.isPlaying == true)
 
         val title = track?.title?.ifBlank { "SameBeat" }
-            ?: exo.mediaMetadata.title?.toString()
+            ?: exo.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: room?.title?.takeIf { it.isNotBlank() }
             ?: "SameBeat"
-        val artist = track?.artist?.ifBlank { "Warm Vinyl Hangout" }
-            ?: exo.mediaMetadata.artist?.toString()
-            ?: "Listening together"
+        val artist = track?.artist?.ifBlank { "Midnight Aurora Room" }
+            ?: exo.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: "Ready to listen together"
         val roomLabel = room?.code?.takeIf { it.isNotBlank() }?.let { "SameBeat • $it" } ?: "SameBeat"
 
         val contentIntent = PendingIntent.getActivity(
@@ -271,12 +324,14 @@ class SameBeatPlaybackService : MediaSessionService() {
         val mediaStyle = MediaStyleNotificationHelper.MediaStyle(session)
             .setShowActionsInCompactView(0, 1, 2)
 
+        val safeArt = cachedArtworkBitmap?.takeUnless { it.isRecycled }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_samebeat)
             .setSubText(roomLabel)
             .setContentTitle(title)
             .setContentText(artist)
-            .setLargeIcon(cachedArtworkBitmap)
+            .setLargeIcon(safeArt)
             .setContentIntent(contentIntent)
             .setColor(cachedPaletteColor)
             .setColorized(true)
@@ -317,15 +372,14 @@ class SameBeatPlaybackService : MediaSessionService() {
                 .build()
             val result = runCatching { imageLoader.execute(req) }.getOrNull()
             val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-            if (bitmap != null) {
-                val safeCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            if (bitmap != null && !bitmap.isRecycled) {
+                val safeCopy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return@launch
                 val palette = runCatching { Palette.from(safeCopy).generate() }.getOrNull()
                 val rawColor = palette?.getDarkVibrantColor(
                     palette.getDarkMutedColor(
                         palette.getDominantColor(DEFAULT_NOTIFICATION_BG)
                     )
                 ) ?: DEFAULT_NOTIFICATION_BG
-                // Blend toward deep espresso so cream-white notification text always pops clearly
                 val tinted = ColorUtils.blendARGB(rawColor, DEFAULT_NOTIFICATION_BG, 0.35f)
                 cachedArtworkBitmap = safeCopy
                 cachedPaletteColor = tinted
@@ -337,7 +391,7 @@ class SameBeatPlaybackService : MediaSessionService() {
     }
 
     private fun acquirePartialWakeLock() {
-        try {
+        runCatching {
             if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(
@@ -346,21 +400,16 @@ class SameBeatPlaybackService : MediaSessionService() {
                 ).apply { setReferenceCounted(false) }
             }
             if (wakeLock?.isHeld == false) {
-                // Bounded 4-hour safety timeout, re-acquired on playback state transitions
                 wakeLock?.acquire(4 * 60 * 60 * 1000L)
             }
-        } catch (_: Exception) {
-            // Gracefully ignore if OEM restricts wake lock
         }
     }
 
     private fun releasePartialWakeLock() {
-        try {
+        runCatching {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
-        } catch (_: Exception) {
-            // Ignore
         }
     }
 
@@ -417,6 +466,6 @@ class SameBeatPlaybackService : MediaSessionService() {
         const val ACTION_SWITCH_AUDIO_ONLY = "com.listen.samebeat.action.SWITCH_AUDIO_ONLY"
         const val ACTION_CLOSE_ROOM = "com.listen.samebeat.action.CLOSE_ROOM"
 
-        private val DEFAULT_NOTIFICATION_BG = Color.parseColor("#1C1715")
+        private val DEFAULT_NOTIFICATION_BG = Color.parseColor("#0E1015")
     }
 }

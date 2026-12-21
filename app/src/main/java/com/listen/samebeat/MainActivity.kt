@@ -72,13 +72,18 @@ class MainActivity : ComponentActivity() {
                 val userProfile by viewModel.userProfile.collectAsState()
                 val preferences by viewModel.preferences.collectAsState()
                 val ytMusicStatus by viewModel.ytMusicStatus.collectAsState()
+                val ytMusicError by viewModel.ytMusicError.collectAsState()
+                val isSyncingYtm by viewModel.isSyncingYtm.collectAsState()
                 val activeRoom by viewModel.activeRoom.collectAsState()
+                val userActiveRoomCode by viewModel.userActiveRoomCode.collectAsState()
+                val serverTimeOffsetMs by viewModel.serverTimeOffsetMs.collectAsState()
                 val recentRooms by viewModel.recentRooms.collectAsState()
                 val likedSongs by viewModel.likedSongs.collectAsState()
                 val playlists by viewModel.playlists.collectAsState()
                 val listenAgain by viewModel.listenAgain.collectAsState()
                 val searchQuery by viewModel.searchQuery.collectAsState()
                 val searchResults by viewModel.searchResults.collectAsState()
+                val searchError by viewModel.searchError.collectAsState()
                 val isSearching by viewModel.isSearching.collectAsState()
                 val recentEmojis by viewModel.recentEmojis.collectAsState()
                 val playbackMode by viewModel.playbackMode.collectAsState()
@@ -95,9 +100,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(deepLinkRoomCode) {
                     if (!deepLinkRoomCode.isNullOrBlank()) {
                         viewModel.joinRoomByCode(deepLinkRoomCode) {
-                            navController.navigate(ROUTE_ROOM) {
-                                launchSingleTop = true
-                            }
+                            navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
                         }
                     }
                 }
@@ -116,7 +119,7 @@ class MainActivity : ComponentActivity() {
                                 snackbarData = data,
                                 containerColor = SameBeatColors.SurfaceCard,
                                 contentColor = SameBeatColors.PrimaryText,
-                                actionColor = SameBeatColors.AmberGold
+                                actionColor = SameBeatColors.AuroraCyan
                             )
                         }
                     }
@@ -135,6 +138,7 @@ class MainActivity : ComponentActivity() {
                                     userProfile = userProfile,
                                     preferences = preferences,
                                     activeRoom = activeRoom,
+                                    userActiveRoomCode = userActiveRoomCode,
                                     recentRooms = recentRooms,
                                     isBusy = isBusy,
                                     imageLoader = container.imageLoader,
@@ -148,9 +152,16 @@ class MainActivity : ComponentActivity() {
                                             navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
                                         }
                                     },
-                                    onReturnToActiveRoom = {
-                                        navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                    onReturnToActiveRoom = { code ->
+                                        if (activeRoom != null && activeRoom?.code == code) {
+                                            navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                        } else {
+                                            viewModel.joinRoomByCode(code) {
+                                                navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                            }
+                                        }
                                     },
+                                    onLeaveActiveRoom = viewModel::leaveRoom,
                                     onSaveRoomDefaults = viewModel::saveRoomDefaults,
                                     onDeleteRecentRoom = viewModel::deleteRecentRoom,
                                     onOpenSettings = {
@@ -169,15 +180,19 @@ class MainActivity : ComponentActivity() {
                                     ActiveRoomScreen(
                                         room = room,
                                         currentUserUid = userProfile.uid,
+                                        serverTimeOffsetMs = serverTimeOffsetMs,
                                         playbackMode = playbackMode,
                                         positionMs = positionMs,
                                         durationMs = durationMs,
                                         ytMusicStatus = ytMusicStatus,
+                                        ytMusicError = ytMusicError,
+                                        isSyncingYtm = isSyncingYtm,
                                         likedSongs = likedSongs,
                                         playlists = playlists,
                                         listenAgain = listenAgain,
                                         searchQuery = searchQuery,
                                         searchResults = searchResults,
+                                        searchError = searchError,
                                         isSearching = isSearching,
                                         recentEmojis = recentEmojis,
                                         emojiFontFamily = container.emojiFontProvider.composeFontFamily,
@@ -206,13 +221,16 @@ class MainActivity : ComponentActivity() {
                                         onShuffleQueue = viewModel::shuffleQueue,
                                         onClearQueue = viewModel::clearQueue,
                                         onToggleTrackLike = viewModel::toggleTrackLike,
+                                        onMoveTrackInQueue = viewModel::moveTrackInQueue,
                                         onPlayTrackNow = viewModel::playTrackNow,
                                         onAddTrackToQueue = viewModel::addTrackToQueue,
                                         onRemoveTrackFromQueue = viewModel::removeTrackFromQueue,
+                                        onPlayPlaylist = viewModel::playPlaylist,
                                         onSearchQueryChange = viewModel::onSearchQueryChange,
                                         onConnectYouTubeMusic = {
                                             navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
                                         },
+                                        onRefreshYouTubeMusic = viewModel::refreshYouTubeMusicLibrary,
                                         onSendChat = viewModel::sendChatMessage,
                                         onToggleReaction = viewModel::toggleReaction,
                                         onRecordEmoji = viewModel::recordRecentEmoji
@@ -295,13 +313,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * When backgrounding during Video Pop-up playback:
-     * 1. Attempts to show the draggable SYSTEM_ALERT_WINDOW floating pop-up video overlay.
-     * 2. If overlay permission was denied, falls back gracefully to Picture-in-Picture mode.
-     * When in Audio-Only mode, no floating widget or PiP is shown — screen-off audio continues
-     * via the MediaSessionService and colorized MediaStyle notification.
-     */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val room = container.roomSyncRepository.activeRoom.value ?: return

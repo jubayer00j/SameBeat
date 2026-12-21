@@ -1,8 +1,5 @@
 package com.listen.samebeat.ui.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,20 +23,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,7 +49,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -63,9 +64,7 @@ import coil.request.ImageRequest
 import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
-import kotlinx.coroutines.isActive
 import kotlin.math.abs
-import kotlin.math.sin
 
 @Composable
 fun SameBeatArtwork(
@@ -85,8 +84,8 @@ fun SameBeatArtwork(
         Icon(
             imageVector = Icons.Rounded.MusicNote,
             contentDescription = null,
-            tint = SameBeatColors.AmberGold.copy(alpha = 0.35f),
-            modifier = Modifier.size(22.dp)
+            tint = SameBeatColors.AuroraCyan.copy(alpha = 0.35f),
+            modifier = Modifier.size(20.dp)
         )
         if (!url.isNullOrBlank()) {
             AsyncImage(
@@ -108,16 +107,16 @@ fun MemberAvatar(
     name: String,
     avatarUrl: String?,
     imageLoader: ImageLoader,
-    size: Dp = 32.dp,
+    size: Dp = 30.dp,
     borderColor: Color = SameBeatColors.Background
 ) {
     val initial = name.trim().firstOrNull()?.uppercase() ?: "S"
     val paletteIndex = abs(name.hashCode()) % 4
     val bgBrush = when (paletteIndex) {
-        0 -> Brush.linearGradient(listOf(Color(0xFFFFAD42), Color(0xFFFF5F6D)))
-        1 -> Brush.linearGradient(listOf(Color(0xFFFB923C), Color(0xFFDB2777)))
-        2 -> Brush.linearGradient(listOf(Color(0xFF34D399), Color(0xFF059669)))
-        else -> Brush.linearGradient(listOf(Color(0xFF818CF8), Color(0xFFC084FC)))
+        0 -> Brush.linearGradient(listOf(SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald))
+        1 -> Brush.linearGradient(listOf(SameBeatColors.AuroraLavender, SameBeatColors.AuroraCyan))
+        2 -> Brush.linearGradient(listOf(SameBeatColors.AuroraEmerald, Color(0xFF0EA5E9)))
+        else -> Brush.linearGradient(listOf(Color(0xFF818CF8), SameBeatColors.AuroraLavender))
     }
     Box(
         modifier = Modifier
@@ -129,7 +128,7 @@ fun MemberAvatar(
     ) {
         Text(
             text = initial,
-            color = SameBeatColors.PrimaryText,
+            color = SameBeatColors.Background,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.42f).sp,
             maxLines = 1
@@ -147,271 +146,365 @@ fun MemberAvatar(
 }
 
 /**
- * Circular spinning vinyl player matching Screen 2 of the mockup:
- * - Warm glowing amber-to-coral outer ring
- * - Vinyl record disc with subtle grooves
- * - Smoothly rotating album art label in the center
- * - Minimalist vinyl tonearm accent on the right
+ * Large rounded album-art-blurred Now Playing card matching Option B Screen 2:
+ * - Aurora/album art blurred backdrop with dark frosted gradient scrim
+ * - Track title & artist, smooth glowing cyan line scrubber + timestamps
+ * - Crisp Prev / glowing cyan-ring Play-Pause / Next buttons
  */
 @Composable
-fun SpinningVinylPlayer(
+fun AuroraNowPlayingCard(
     track: Track?,
     isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
     imageLoader: ImageLoader,
     onTogglePlayPause: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: Dp = 216.dp
+    onSeek: (Long) -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onOpenDiscover: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val rotation = remember { Animatable(0f) }
-
-    LaunchedEffect(isPlaying) {
-        while (isPlaying && isActive) {
-            val start = rotation.value % 360f
-            rotation.snapTo(start)
-            rotation.animateTo(
-                targetValue = start + 360f,
-                animationSpec = tween(durationMillis = 12_000, easing = LinearEasing)
-            )
-        }
-    }
+    val context = LocalContext.current
 
     Box(
         modifier = modifier
-            .size(size)
-            .clickable(onClick = onTogglePlayPause),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(26.dp))
+            .background(SameBeatColors.SurfaceCard)
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(26.dp))
     ) {
-        // Outer warm ambient glow + glowing amber-coral rim arc
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val radius = this.size.minDimension / 2f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        SameBeatColors.AmberGold.copy(alpha = 0.28f),
-                        SameBeatColors.SunsetCoral.copy(alpha = 0.14f),
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = radius
-                ),
-                radius = radius
-            )
-            // Glowing outer ring
-            val ringRadius = radius * 0.85f
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    colors = listOf(
-                        SameBeatColors.AmberGold,
-                        SameBeatColors.SunsetCoral,
-                        SameBeatColors.AmberGold.copy(alpha = 0.25f),
-                        SameBeatColors.AmberGold
+        // Blurred album art / Midnight Aurora ambient backdrop
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(230.dp)
+                .background(SameBeatColors.AuroraMeshCard)
+        ) {
+            if (!track?.thumbUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(track?.thumbUrl)
+                        .crossfade(true)
+                        .build(),
+                    imageLoader = imageLoader,
+                    contentDescription = track?.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(18.dp)
+                )
+            }
+            // Subtle aurora sheen + dark bottom fade into frosted card surface
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x22A78BFA),
+                                Color(0x2822D3EE),
+                                Color(0xCC0E1015),
+                                SameBeatColors.SurfaceCard
+                            )
+                        )
                     )
-                ),
-                radius = ringRadius,
-                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
             )
         }
 
-        // Rotating vinyl record disc + grooves + center album art label
-        Box(
+        Column(
             modifier = Modifier
-                .size(size * 0.81f)
-                .rotate(rotation.value)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF28221F),
-                            Color(0xFF141110),
-                            Color(0xFF1E1917),
-                            Color(0xFF0E0C0B)
-                        )
-                    )
-                ),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = this.size.minDimension / 2f
-                for (ratio in listOf(0.92f, 0.83f, 0.74f, 0.65f)) {
-                    drawCircle(
-                        color = Color(0x22F7F2EC),
-                        radius = r * ratio,
-                        style = Stroke(width = 0.8.dp.toPx())
+            if (track != null) {
+                // Crisp artwork tile + ambient spacer matching Option B proportions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SameBeatArtwork(
+                        url = track.thumbUrl,
+                        contentDescription = track.title,
+                        imageLoader = imageLoader,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier
+                            .size(92.dp)
+                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
                     )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = track.artist.ifBlank { "Unknown Artist" },
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                // Clean empty Now Playing state (zero demo tracks)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(SameBeatColors.ElevatedSurface)
+                            .border(1.dp, SameBeatColors.CyanBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Nothing playing yet",
+                        color = SameBeatColors.PrimaryText,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Pick a song in Discover to start synced playback",
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(SameBeatColors.AuroraGlassFill)
+                            .border(1.dp, SameBeatColors.AuroraBorderGradient, RoundedCornerShape(999.dp))
+                            .clickable(onClick = onOpenDiscover)
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "Open Discover",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
-            // Center album art label with warm amber rim
-            Box(
-                modifier = Modifier
-                    .size(size * 0.36f)
-                    .clip(CircleShape)
-                    .border(2.dp, SameBeatColors.AccentGradient, CircleShape)
-                    .background(SameBeatColors.ElevatedSurface),
-                contentAlignment = Alignment.Center
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Smooth Cyan Line Scrubber matching Option B Screen 2
+            CyanLineScrubber(
+                positionMs = if (track != null) positionMs else 0L,
+                durationMs = if (track != null) durationMs.takeIf { it > 0L } ?: track.durationMs else 0L,
+                enabled = track != null,
+                onSeek = onSeek
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Frosted Transport Row: Prev / Glowing Cyan-Ring Play-Pause / Next
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                SameBeatArtwork(
-                    url = track?.thumbUrl,
-                    contentDescription = track?.title,
-                    imageLoader = imageLoader,
-                    cornerRadius = 999.dp,
-                    modifier = Modifier.fillMaxSize()
-                )
-                // Vinyl spindle hole
+                IconButton(
+                    onClick = onSkipPrevious,
+                    enabled = track != null,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = if (track != null) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.4f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(24.dp))
+
                 Box(
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(60.dp)
+                        .shadow(
+                            elevation = if (isPlaying) 14.dp else 6.dp,
+                            shape = CircleShape,
+                            ambientColor = SameBeatColors.AuroraCyan,
+                            spotColor = SameBeatColors.AuroraCyan
+                        )
                         .clip(CircleShape)
-                        .background(SameBeatColors.Background)
-                        .border(1.5.dp, SameBeatColors.AmberGold.copy(alpha = 0.75f), CircleShape)
-                )
-            }
-        }
+                        .background(
+                            Brush.radialGradient(
+                                listOf(
+                                    SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
+                                    SameBeatColors.ElevatedSurface
+                                )
+                            )
+                        )
+                        .border(2.dp, SameBeatColors.AuroraCyan, CircleShape)
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = SameBeatColors.PrimaryText,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
 
-        // Stylized tonearm silhouette on right edge matching Screen 2
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val pivot = Offset(this.size.width * 0.86f, this.size.height * 0.29f)
-            val tip = Offset(this.size.width * 0.68f, this.size.height * 0.67f)
-            drawLine(
-                brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFF5A4E47), SameBeatColors.AmberGold, SameBeatColors.SunsetCoral),
-                    start = pivot,
-                    end = tip
-                ),
-                start = pivot,
-                end = tip,
-                strokeWidth = 3.2.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            drawCircle(
-                color = Color(0xFF2B231F),
-                radius = 7.dp.toPx(),
-                center = pivot
-            )
-            drawCircle(
-                color = SameBeatColors.AmberGold,
-                radius = 3.dp.toPx(),
-                center = pivot
-            )
-            // Cartridge head
-            drawLine(
-                color = SameBeatColors.SunsetCoral,
-                start = tip,
-                end = Offset(tip.x - 7.dp.toPx(), tip.y + 8.dp.toPx()),
-                strokeWidth = 5.dp.toPx(),
-                cap = StrokeCap.Round
-            )
+                Spacer(modifier = Modifier.width(24.dp))
+
+                IconButton(
+                    onClick = onSkipNext,
+                    enabled = track != null,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next",
+                        tint = if (track != null) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.4f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
         }
     }
 }
 
-/**
- * Interactive warm amber waveform progress scrubber matching Screen 2 of the mockup.
- */
 @Composable
-fun WaveformProgressScrubber(
-    trackId: String,
+fun CyanLineScrubber(
     positionMs: Long,
     durationMs: Long,
+    enabled: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
-    val baseProgress = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val baseProgress = if (durationMs > 0L) (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
     var dragProgress by remember { mutableFloatStateOf(-1f) }
     val displayProgress = if (dragProgress >= 0f) dragProgress else baseProgress
 
-    val barHeights = remember(trackId) {
-        val seed = abs(trackId.hashCode())
-        List(38) { idx ->
-            val wave = abs(sin((idx + seed % 11) * 0.58f))
-            val accent = ((idx * 17 + seed) % 10) / 10f
-            (0.20f + wave * 0.55f + accent * 0.25f).coerceIn(0.18f, 1.0f)
-        }
-    }
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Canvas(
             modifier = Modifier
-                .weight(1f)
-                .height(34.dp)
-                .pointerInput(safeDuration) {
-                    detectTapGestures { offset ->
-                        val ratio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onSeek((ratio * safeDuration).toLong())
-                    }
-                }
-                .pointerInput(safeDuration) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (dragProgress >= 0f) {
-                                onSeek((dragProgress * safeDuration).toLong())
-                                dragProgress = -1f
+                .fillMaxWidth()
+                .height(22.dp)
+                .then(
+                    if (enabled && durationMs > 0L) {
+                        Modifier
+                            .pointerInput(safeDuration) {
+                                detectTapGestures { offset ->
+                                    val ratio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    onSeek((ratio * safeDuration).toLong())
+                                }
                             }
-                        },
-                        onDragCancel = { dragProgress = -1f },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            dragProgress = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        }
-                    )
-                }
-        ) {
-            val totalBars = barHeights.size
-            val gap = 3.dp.toPx()
-            val barWidth = ((size.width - gap * (totalBars - 1)) / totalBars).coerceAtLeast(2f)
-            val playheadX = size.width * displayProgress
-
-            barHeights.forEachIndexed { index, hRatio ->
-                val x = index * (barWidth + gap)
-                val barH = size.height * hRatio
-                val y = (size.height - barH) / 2f
-                val isPlayed = x <= playheadX
-
-                drawRoundRect(
-                    brush = if (isPlayed) {
-                        Brush.verticalGradient(
-                            colors = listOf(SameBeatColors.AmberGold, SameBeatColors.SunsetCoral)
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0xFF473D38), Color(0xFF342C28))
-                        )
-                    },
-                    topLeft = Offset(x, y),
-                    size = Size(barWidth, barH),
-                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                            .pointerInput(safeDuration) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (dragProgress >= 0f) {
+                                            onSeek((dragProgress * safeDuration).toLong())
+                                            dragProgress = -1f
+                                        }
+                                    },
+                                    onDragCancel = { dragProgress = -1f },
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        dragProgress = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    }
+                                )
+                            }
+                    } else Modifier
                 )
-            }
+        ) {
+            val cy = size.height / 2f
+            val trackH = 3.5.dp.toPx()
+            val activeW = size.width * displayProgress
 
-            // Crisp glowing playhead line
+            // Unplayed track
             drawLine(
-                color = SameBeatColors.AmberGold,
-                start = Offset(playheadX, 1.dp.toPx()),
-                end = Offset(playheadX, size.height - 1.dp.toPx()),
-                strokeWidth = 2.dp.toPx(),
+                color = Color(0xFF283040),
+                start = Offset(0f, cy),
+                end = Offset(size.width, cy),
+                strokeWidth = trackH,
                 cap = StrokeCap.Round
             )
+            // Played glowing cyan-to-emerald line
+            if (activeW > 0f) {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        listOf(SameBeatColors.AuroraLavender, SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald)
+                    ),
+                    start = Offset(0f, cy),
+                    end = Offset(activeW, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round
+                )
+            }
+            if (enabled) {
+                // Soft glow halo
+                drawCircle(
+                    color = SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
+                    radius = 10.dp.toPx(),
+                    center = Offset(activeW, cy)
+                )
+                // Crisp cyan thumb dot
+                drawCircle(
+                    color = SameBeatColors.AuroraCyan,
+                    radius = 5.5.dp.toPx(),
+                    center = Offset(activeW, cy)
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Text(
-            text = "${formatTimeMs(positionMs)} / ${formatTimeMs(durationMs)}",
-            color = SameBeatColors.SecondaryText,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatTimeMs(positionMs),
+                color = SameBeatColors.SecondaryText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = formatTimeMs(durationMs),
+                color = SameBeatColors.SecondaryText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
 /**
- * Prominent segmented pill switch ("Video Pop-up" | "Audio-Only") matching Screen 2.
+ * Segmented "Video | Audio-Only" frosted toggle pill matching Option B Screen 2.
  */
 @Composable
 fun PlaybackModeSegmentedSwitch(
@@ -423,18 +516,20 @@ fun PlaybackModeSegmentedSwitch(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(999.dp))
-            .background(SameBeatColors.ElevatedSurface)
-            .border(1.dp, SameBeatColors.SubtleBorder, RoundedCornerShape(999.dp))
+            .background(SameBeatColors.SurfaceCard)
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ModePillOption(
-            label = "Video Pop-up",
+            icon = Icons.Rounded.Videocam,
+            label = "Video",
             selected = mode == PlaybackMode.VIDEO_POPUP,
             onClick = { onSelect(PlaybackMode.VIDEO_POPUP) },
             modifier = Modifier.weight(1f)
         )
         ModePillOption(
+            icon = Icons.Rounded.MusicNote,
             label = "Audio-Only",
             selected = mode == PlaybackMode.AUDIO_ONLY,
             onClick = { onSelect(PlaybackMode.AUDIO_ONLY) },
@@ -445,25 +540,39 @@ fun PlaybackModeSegmentedSwitch(
 
 @Composable
 private fun ModePillOption(
+    icon: ImageVector,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .background(
-                if (selected) Color(0xFF332A26) else Color.Transparent
+                if (selected) Brush.horizontalGradient(
+                    listOf(
+                        SameBeatColors.AuroraCyan.copy(alpha = 0.22f),
+                        SameBeatColors.AuroraEmerald.copy(alpha = 0.22f)
+                    )
+                ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
             )
             .then(
-                if (selected) Modifier.border(1.dp, SameBeatColors.AmberBorder, RoundedCornerShape(999.dp))
+                if (selected) Modifier.border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(999.dp))
                 else Modifier
             )
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 10.dp),
-        contentAlignment = Alignment.Center
+            .padding(vertical = 9.dp, horizontal = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,
             color = if (selected) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
@@ -478,12 +587,12 @@ private fun ModePillOption(
 
 enum class RoomTab(val label: String, val icon: ImageVector) {
     QUEUE("Queue", Icons.AutoMirrored.Rounded.QueueMusic),
-    DISCOVER("Discover", Icons.Rounded.Explore),
+    DISCOVER("Discover", Icons.Rounded.Search),
     CHAT("Chat", Icons.Rounded.ChatBubbleOutline)
 }
 
 /**
- * Floating 3-tab bottom dock matching Screen 2 of the mockup.
+ * Floating 3-tab frosted bottom dock (Queue, Discover, Chat) matching Option B Screen 2.
  */
 @Composable
 fun FloatingRoomBottomDock(
@@ -493,10 +602,10 @@ fun FloatingRoomBottomDock(
 ) {
     Row(
         modifier = modifier
-            .shadow(16.dp, RoundedCornerShape(999.dp), ambientColor = Color.Black, spotColor = Color.Black)
+            .shadow(18.dp, RoundedCornerShape(999.dp), ambientColor = Color.Black, spotColor = Color.Black)
             .clip(RoundedCornerShape(999.dp))
             .background(SameBeatColors.SurfaceCard.copy(alpha = 0.96f))
-            .border(1.dp, SameBeatColors.AmberBorder.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -509,25 +618,25 @@ fun FloatingRoomBottomDock(
                     .background(
                         if (active) Brush.horizontalGradient(
                             listOf(
-                                SameBeatColors.AmberGold.copy(alpha = 0.22f),
-                                SameBeatColors.SunsetCoral.copy(alpha = 0.16f)
+                                SameBeatColors.AuroraCyan.copy(alpha = 0.18f),
+                                SameBeatColors.AuroraEmerald.copy(alpha = 0.14f)
                             )
                         ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                     )
                     .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 20.dp, vertical = 7.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
                     imageVector = tab.icon,
                     contentDescription = tab.label,
-                    tint = if (active) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
+                    tint = if (active) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tab.label,
-                    color = if (active) SameBeatColors.AmberGold else SameBeatColors.SecondaryText,
+                    color = if (active) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     fontSize = 11.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -540,8 +649,8 @@ fun FloatingRoomBottomDock(
 }
 
 /**
- * In-app compact pop-up video preview card matching Screen 3 (top-right overlay while in Chat/Discover
- * in Video Pop-up mode), featuring the glowing circular amber Music Note "Audio-Only" handoff button.
+ * In-app compact floating video pop-up card matching Option B Screen 3:
+ * Aurora glass card with glowing circular cyan Music Note button, waveform accents, and "Audio-Only".
  */
 @Composable
 fun InAppVideoPopupCard(
@@ -551,76 +660,112 @@ fun InAppVideoPopupCard(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    Box(
         modifier = modifier
-            .width(142.dp)
-            .shadow(14.dp, RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.AmberBorder, RoundedCornerShape(18.dp))
+            .fillMaxWidth()
+            .height(142.dp)
+            .shadow(16.dp, RoundedCornerShape(22.dp), ambientColor = SameBeatColors.AuroraCyan, spotColor = SameBeatColors.AuroraCyan)
+            .clip(RoundedCornerShape(22.dp))
+            .background(SameBeatColors.AuroraMeshCard)
+            .border(1.dp, SameBeatColors.AuroraBorderGradient, RoundedCornerShape(22.dp))
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(104.dp)
-        ) {
+        if (track.thumbUrl.isNotBlank()) {
             SameBeatArtwork(
                 url = track.thumbUrl,
                 contentDescription = track.title,
                 imageLoader = imageLoader,
                 cornerRadius = 0.dp,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x55120F0E), Color(0xCC120F0E))
-                        )
-                    )
+                    .blur(12.dp)
             )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0x550E1015), Color(0xBB0E1015))
+                    )
+                )
+        )
+
+        // Close X button top-right
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(Color(0x66000000))
+                .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                .clickable(onClick = onClose),
+            contentAlignment = Alignment.Center
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Close pop-up",
                 tint = SameBeatColors.PrimaryText,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(18.dp)
-                    .clickable(onClick = onClose)
+                modifier = Modifier.size(15.dp)
             )
-            Column(
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .clickable(onClick = onSwitchToAudioOnly)
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .clickable(onClick = onSwitchToAudioOnly)
-                    .padding(top = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(SameBeatColors.AuroraCyan.copy(alpha = 0.20f))
+                    .border(2.dp, SameBeatColors.AuroraCyan, CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(SameBeatColors.AccentGradient),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = "Audio-Only",
-                        tint = SameBeatColors.Background,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = "Audio-Only",
+                    tint = SameBeatColors.PrimaryText,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MiniWaveformAccent(color = SameBeatColors.AuroraLavender)
                 Text(
                     text = "Audio-Only",
                     color = SameBeatColors.PrimaryText,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false
                 )
+                MiniWaveformAccent(color = SameBeatColors.AuroraCyan)
             }
+        }
+    }
+}
+
+@Composable
+private fun MiniWaveformAccent(color: Color) {
+    val heights = remember { listOf(0.3f, 0.7f, 0.45f, 1.0f, 0.6f, 0.85f, 0.35f, 0.55f) }
+    Canvas(modifier = Modifier.width(46.dp).height(16.dp)) {
+        val gap = 2.5.dp.toPx()
+        val barW = ((size.width - gap * (heights.size - 1)) / heights.size).coerceAtLeast(2f)
+        heights.forEachIndexed { idx, ratio ->
+            val h = size.height * ratio
+            drawRoundRect(
+                color = color.copy(alpha = 0.85f),
+                topLeft = Offset(idx * (barW + gap), (size.height - h) / 2f),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
         }
     }
 }
@@ -629,7 +774,15 @@ fun formatTimeMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val mins = totalSec / 60L
     val secs = totalSec % 60L
-    return "%02d:%02d".format(mins, secs)
+    return "%d:%02d".format(mins, secs)
+}
+
+fun formatElapsedTimer(sec: Long): String {
+    val safe = sec.coerceAtLeast(0L)
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 
 fun formatRelativeTime(timestampMs: Long): String {
@@ -639,7 +792,7 @@ fun formatRelativeTime(timestampMs: Long): String {
     val days = hours / 24L
     return when {
         mins < 1L -> "Just now"
-        mins < 60L -> "$mins mins ago"
+        mins < 60L -> "${mins}m ago"
         hours < 24L -> "${hours}h ago"
         else -> "${days}d ago"
     }

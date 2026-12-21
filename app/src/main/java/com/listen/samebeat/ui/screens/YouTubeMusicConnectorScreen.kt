@@ -33,13 +33,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.listen.samebeat.data.local.SecureCookieStore
 import com.listen.samebeat.ui.theme.SameBeatColors
 
 /**
  * In-app YouTube Music Connector using Android WebView + CookieManager.
- * Works even if the YouTube Music app is NOT installed.
- * Detects SAPISID + SID/HSID cookies on music.youtube.com, encrypts them locally on-device,
- * and immediately closes without uploading cookies anywhere.
+ * Merges full cookies from music.youtube.com and youtube.com, encrypts them locally
+ * on-device only, and immediately closes once SAPISID + session cookies are detected.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -82,7 +82,7 @@ fun YouTubeMusicConnectorScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Cookies stay encrypted locally on this device only",
+                    text = "Private on-device encrypted cookies • Never synced to Firebase",
                     color = SameBeatColors.SecondaryText,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -93,8 +93,8 @@ fun YouTubeMusicConnectorScreen(
 
         if (isLoading) {
             LinearProgressIndicator(
-                color = SameBeatColors.AmberGold,
-                trackColor = SameBeatColors.ElevatedSurface,
+                color = SameBeatColors.AuroraCyan,
+                trackColor = SameBeatColors.SurfaceCard,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -104,9 +104,8 @@ fun YouTubeMusicConnectorScreen(
                 WebView(context).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    // Standard mobile browser UA so Google sign-in works reliably inside WebView
                     settings.userAgentString =
-                        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
                     val cookieManager = CookieManager.getInstance()
                     cookieManager.setAcceptCookie(true)
@@ -116,9 +115,12 @@ fun YouTubeMusicConnectorScreen(
                         if (completed) return
                         if (url.isNullOrBlank() || !url.contains("music.youtube.com")) return
                         cookieManager.flush()
-                        val rawCookies = cookieManager.getCookie("https://music.youtube.com").orEmpty()
-                        if (rawCookies.contains("SAPISID=") || rawCookies.contains("__Secure-3PAPISID=")) {
-                            if (onCookiesCaptured(rawCookies)) {
+                        val mergedCookies = SecureCookieStore.mergeCookieHeaders(
+                            cookieManager.getCookie("https://youtube.com"),
+                            cookieManager.getCookie("https://music.youtube.com")
+                        )
+                        if (mergedCookies.contains("SAPISID=") || mergedCookies.contains("__Secure-3PAPISID=")) {
+                            if (onCookiesCaptured(mergedCookies)) {
                                 completed = true
                                 post { onClose() }
                             }

@@ -17,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class DiscoverCatalog(
@@ -27,8 +28,13 @@ data class DiscoverCatalog(
 )
 
 /**
- * In-app YouTube Music InnerTube API client using strictly on-device encrypted cookies
- * and SAPISIDHASH authentication headers (no OAuth verification or YTM app required).
+ * Strictly private per-user YouTube Music InnerTube client.
+ * Reads encrypted local cookies from [SecureCookieStore] and computes exact
+ * SAPISIDHASH authorization headers to browse:
+ *   - Liked songs: FEmusic_liked_videos
+ *   - User playlists: FEmusic_library_playlists
+ *   - History / Listen again: FEmusic_history
+ * Never uploads cookies or personal library data to Firebase.
  */
 class InnerTubeClient(
     private val cookieStore: SecureCookieStore,
@@ -36,38 +42,41 @@ class InnerTubeClient(
     private val listenAgainDao: ListenAgainDao
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun syncYouTubeMusicLibrary(): Result<DiscoverCatalog> = withContext(Dispatchers.IO) {
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.success(defaultFallbackCatalog())
+            ?: return@withContext Result.success(
+                DiscoverCatalog(emptyList(), emptyList(), emptyList(), isFromYouTubeMusic = false)
+            )
 
         try {
-            val liked = browseTracks(browseId = "FEmusic_liked_videos", cookieHeader = creds.rawCookieHeader, sapisid = creds.sapisid)
-            val playlists = browsePlaylists(cookieHeader = creds.rawCookieHeader, sapisid = creds.sapisid)
-            val listenAgain = browseTracks(browseId = "FEmusic_home", cookieHeader = creds.rawCookieHeader, sapisid = creds.sapisid)
+            val liked = browseTracks("FEmusic_liked_videos", creds.rawCookieHeader, creds.sapisid)
+            val playlists = browsePlaylists(creds.rawCookieHeader, creds.sapisid)
+            val history = browseTracks("FEmusic_history", creds.rawCookieHeader, creds.sapisid)
 
             if (liked.isNotEmpty()) {
-                likedSongDao.upsertAll(liked.map {
-                    LikedSongEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs)
-                })
+                likedSongDao.clearAll()
+                likedSongDao.upsertAll(
+                    liked.map { LikedSongEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs) }
+                )
             }
-            if (listenAgain.isNotEmpty()) {
-                listenAgainDao.upsertAll(listenAgain.take(18).map {
-                    ListenAgainEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs)
-                })
+            if (history.isNotEmpty()) {
+                listenAgainDao.upsertAll(
+                    history.take(24).map { ListenAgainEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs) }
+                )
             }
 
             Result.success(
                 DiscoverCatalog(
-                    likedSongs = liked.ifEmpty { SampleCatalog.likedSongs },
-                    playlists = playlists.ifEmpty { SampleCatalog.playlists },
-                    listenAgain = listenAgain.ifEmpty { SampleCatalog.listenAgain },
-                    isFromYouTubeMusic = liked.isNotEmpty() || playlists.isNotEmpty() || listenAgain.isNotEmpty()
+                    likedSongs = liked,
+                    playlists = playlists,
+                    listenAgain = history,
+                    isFromYouTubeMusic = true
                 )
             )
         } catch (e: AuthExpiredException) {
@@ -78,15 +87,29 @@ class InnerTubeClient(
         }
     }
 
-    suspend fun searchSongs(query: String): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun fetchPlaylistTracks(browseId: String): Result<List<Track>> = withContext(Dispatchers.IO) {
+        val creds = cookieStore.getCredentials()
+            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music to open playlists."))
+        try {
+            val tracks = browseTracks(browseId, creds.rawCookieHeader, creds.sapisid)
+            Result.success(tracks)
+        } catch (e: AuthExpiredException) {
+            cookieStore.markExpired()
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun searchSongs(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
         val clean = query.trim()
-        if (clean.isEmpty()) return@withContext emptyList()
+        if (clean.isEmpty()) return@withContext Result.success(emptyList())
 
         val creds = cookieStore.getCredentials()
         val payload = JsonObject().apply {
             add("context", buildInnerTubeContext())
             addProperty("query", clean)
-            // Song filter parameter for YouTube Music InnerTube search
+            // Song filter parameter on YouTube Music InnerTube search
             addProperty("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")
         }
 
@@ -95,25 +118,17 @@ class InnerTubeClient(
                 endpoint = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
                 payload = payload,
                 cookieHeader = creds?.rawCookieHeader,
-                sapisid = creds?.sapisid
+                sapisid = creds?.sapisid,
+                requireAuthenticated = false
             )
-            val parsed = extractTracksFromJson(responseJson)
-            if (parsed.isNotEmpty()) parsed
-            else filterFallbackCatalog(clean)
+            Result.success(extractTracksFromJson(responseJson).distinctBy { it.id })
         } catch (e: AuthExpiredException) {
             cookieStore.markExpired()
-            filterFallbackCatalog(clean)
-        } catch (_: Exception) {
-            filterFallbackCatalog(clean)
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
-
-    fun defaultFallbackCatalog(): DiscoverCatalog = DiscoverCatalog(
-        likedSongs = SampleCatalog.likedSongs,
-        playlists = SampleCatalog.playlists,
-        listenAgain = SampleCatalog.listenAgain,
-        isFromYouTubeMusic = false
-    )
 
     private fun browseTracks(browseId: String, cookieHeader: String, sapisid: String): List<Track> {
         val payload = JsonObject().apply {
@@ -124,7 +139,8 @@ class InnerTubeClient(
             endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
             payload = payload,
             cookieHeader = cookieHeader,
-            sapisid = sapisid
+            sapisid = sapisid,
+            requireAuthenticated = true
         )
         return extractTracksFromJson(json).distinctBy { it.id }
     }
@@ -132,13 +148,14 @@ class InnerTubeClient(
     private fun browsePlaylists(cookieHeader: String, sapisid: String): List<PlaylistSummary> {
         val payload = JsonObject().apply {
             add("context", buildInnerTubeContext())
-            addProperty("browseId", "FEmusic_liked_playlists")
+            addProperty("browseId", "FEmusic_library_playlists")
         }
         val json = postInnerTube(
             endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
             payload = payload,
             cookieHeader = cookieHeader,
-            sapisid = sapisid
+            sapisid = sapisid,
+            requireAuthenticated = true
         )
         return extractPlaylistsFromJson(json).distinctBy { it.id }
     }
@@ -147,15 +164,19 @@ class InnerTubeClient(
         endpoint: String,
         payload: JsonObject,
         cookieHeader: String?,
-        sapisid: String?
+        sapisid: String?,
+        requireAuthenticated: Boolean
     ): JsonObject {
         val requestBuilder = Request.Builder()
             .url(endpoint)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .header("User-Agent", WEB_USER_AGENT)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "${Locale.getDefault().language},en;q=0.9")
             .header("Origin", ORIGIN)
-            .header("Referer", "$ORIGIN/")
             .header("X-Origin", ORIGIN)
+            .header("Referer", "$ORIGIN/")
+            .header("X-Goog-AuthUser", "0")
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", CLIENT_VERSION)
 
@@ -163,48 +184,78 @@ class InnerTubeClient(
             requestBuilder
                 .header("Cookie", cookieHeader)
                 .header("Authorization", buildSapisidHashHeader(sapisid))
-                .header("X-Goog-AuthUser", "0")
         }
 
         httpClient.newCall(requestBuilder.build()).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (response.code == 401 || response.code == 403) {
-                throw AuthExpiredException("YouTube Music session expired (${response.code}).")
+                throw AuthExpiredException("YouTube Music session expired (HTTP ${response.code}). Tap Reconnect.")
             }
             if (!response.isSuccessful) {
-                throw IllegalStateException("InnerTube request failed: HTTP ${response.code}")
+                throw IllegalStateException("YouTube Music request failed (HTTP ${response.code}).")
             }
-            val parsed = JsonParser.parseString(bodyStr).asJsonObject
+            val parsed = runCatching { JsonParser.parseString(bodyStr).asJsonObject }
+                .getOrElse { throw IllegalStateException("Invalid response received from YouTube Music.") }
+
             val errorObj = parsed.getAsJsonObject("error")
             if (errorObj != null) {
                 val status = errorObj.get("status")?.asString.orEmpty()
-                if (status == "UNAUTHENTICATED" || status == "PERMISSION_DENIED") {
-                    throw AuthExpiredException("YouTube Music cookies expired.")
+                val code = errorObj.get("code")?.asInt ?: 0
+                if (code == 401 || code == 403 || status == "UNAUTHENTICATED" || status == "PERMISSION_DENIED") {
+                    throw AuthExpiredException("YouTube Music authentication expired. Tap Reconnect.")
                 }
+                val msg = errorObj.get("message")?.asString ?: "YouTube Music error ($status)"
+                throw IllegalStateException(msg)
             }
+
+            if (requireAuthenticated && isLoggedOutResponse(parsed)) {
+                throw AuthExpiredException("YouTube Music sign-in session expired. Tap Reconnect.")
+            }
+
             return parsed
         }
     }
 
-    private fun buildInnerTubeContext(): JsonObject = JsonObject().apply {
-        add("client", JsonObject().apply {
-            addProperty("clientName", "WEB_REMIX")
-            addProperty("clientVersion", CLIENT_VERSION)
-            addProperty("hl", "en")
-            addProperty("gl", "US")
-        })
+    private fun isLoggedOutResponse(json: JsonObject): Boolean {
+        var loggedOut = false
+        val serviceParams = json.getAsJsonObject("responseContext")
+            ?.getAsJsonArray("serviceTrackingParams")
+        serviceParams?.forEach { serviceEl ->
+            val params = serviceEl.asJsonObject.getAsJsonArray("params") ?: return@forEach
+            params.forEach { p ->
+                val obj = p.asJsonObject
+                val key = obj.get("key")?.asString
+                val value = obj.get("value")?.asString
+                if (key == "logged_in" && value == "0") {
+                    loggedOut = true
+                }
+            }
+        }
+        return loggedOut
+    }
+
+    private fun buildInnerTubeContext(): JsonObject {
+        val locale = Locale.getDefault()
+        val hl = locale.language.ifBlank { "en" }
+        val gl = locale.country.ifBlank { "US" }
+        return JsonObject().apply {
+            add("client", JsonObject().apply {
+                addProperty("clientName", "WEB_REMIX")
+                addProperty("clientVersion", CLIENT_VERSION)
+                addProperty("hl", hl)
+                addProperty("gl", gl)
+            })
+        }
     }
 
     private fun extractTracksFromJson(root: JsonElement): List<Track> {
         val results = mutableListOf<Track>()
         walkJson(root) { obj ->
-            val listItem = obj.getAsJsonObject("musicResponsiveListItemRenderer")
-            if (listItem != null) {
-                parseResponsiveTrack(listItem)?.let { results.add(it) }
+            obj.getAsJsonObject("musicResponsiveListItemRenderer")?.let { item ->
+                parseResponsiveTrack(item)?.let { results.add(it) }
             }
-            val twoRow = obj.getAsJsonObject("musicTwoRowItemRenderer")
-            if (twoRow != null) {
-                parseTwoRowTrack(twoRow)?.let { results.add(it) }
+            obj.getAsJsonObject("musicTwoRowItemRenderer")?.let { item ->
+                parseTwoRowTrack(item)?.let { results.add(it) }
             }
         }
         return results
@@ -213,16 +264,34 @@ class InnerTubeClient(
     private fun extractPlaylistsFromJson(root: JsonElement): List<PlaylistSummary> {
         val results = mutableListOf<PlaylistSummary>()
         walkJson(root) { obj ->
-            val twoRow = obj.getAsJsonObject("musicTwoRowItemRenderer") ?: return@walkJson
-            val browseId = twoRow.getAsJsonObject("navigationEndpoint")
-                ?.getAsJsonObject("browseEndpoint")
-                ?.get("browseId")?.asString ?: return@walkJson
-            if (!browseId.startsWith("VL") && !browseId.startsWith("FE")) return@walkJson
-            val title = readRunsText(twoRow.getAsJsonObject("title")) ?: return@walkJson
-            val subtitle = readRunsText(twoRow.getAsJsonObject("subtitle")).orEmpty()
-            val thumb = readThumbnailUrl(twoRow)
-            val count = Regex("(\\d+)").find(subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 12
-            results.add(PlaylistSummary(id = browseId, title = title, trackCount = count, thumbUrl = thumb))
+            obj.getAsJsonObject("musicTwoRowItemRenderer")?.let { twoRow ->
+                val browseId = twoRow.getAsJsonObject("navigationEndpoint")
+                    ?.getAsJsonObject("browseEndpoint")
+                    ?.get("browseId")?.asString ?: return@let
+                if (!browseId.startsWith("VL") && !browseId.startsWith("FE") && !browseId.startsWith("MPRE")) return@let
+                if (browseId == "FEmusic_library_playlists") return@let
+                val title = readRunsText(twoRow.getAsJsonObject("title")) ?: return@let
+                val subtitle = readRunsText(twoRow.getAsJsonObject("subtitle")).orEmpty()
+                val thumb = readThumbnailUrl(twoRow)
+                val count = Regex("(\\d+)").find(subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                results.add(PlaylistSummary(id = browseId, title = title, trackCount = count, thumbUrl = thumb))
+            }
+            obj.getAsJsonObject("musicResponsiveListItemRenderer")?.let { row ->
+                val browseId = row.getAsJsonObject("navigationEndpoint")
+                    ?.getAsJsonObject("browseEndpoint")
+                    ?.get("browseId")?.asString ?: return@let
+                if (!browseId.startsWith("VL") && !browseId.startsWith("FE")) return@let
+                val flexColumns = row.getAsJsonArray("flexColumns") ?: return@let
+                val title = flexColumns.getOrNull(0)?.asJsonObject
+                    ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.getAsJsonObject("text")?.let { readRunsText(it) } ?: return@let
+                val subtitle = flexColumns.getOrNull(1)?.asJsonObject
+                    ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.getAsJsonObject("text")?.let { readRunsText(it) }.orEmpty()
+                val thumb = readThumbnailUrl(row)
+                val count = Regex("(\\d+)").find(subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                results.add(PlaylistSummary(id = browseId, title = title, trackCount = count, thumbUrl = thumb))
+            }
         }
         return results
     }
@@ -234,6 +303,13 @@ class InnerTubeClient(
                 ?.getAsJsonObject("content")
                 ?.getAsJsonObject("musicPlayButtonRenderer")
                 ?.getAsJsonObject("playNavigationEndpoint")
+                ?.getAsJsonObject("watchEndpoint")
+                ?.get("videoId")?.asString
+            ?: item.getAsJsonArray("flexColumns")?.getOrNull(0)?.asJsonObject
+                ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.getAsJsonObject("text")
+                ?.getAsJsonArray("runs")?.getOrNull(0)?.asJsonObject
+                ?.getAsJsonObject("navigationEndpoint")
                 ?.getAsJsonObject("watchEndpoint")
                 ?.get("videoId")?.asString
             ?: return null
@@ -248,8 +324,10 @@ class InnerTubeClient(
             ?.getAsJsonObject("text")?.let { readRunsText(it) }.orEmpty()
 
         val parts = subtitleRaw.split("•").map { it.trim() }.filter { it.isNotBlank() }
-        val artist = parts.firstOrNull { !it.contains(":") && !it.equals("Song", true) && !it.equals("Video", true) }
-            ?: "Unknown Artist"
+        val artist = parts.firstOrNull {
+            !it.contains(":") && !it.equals("Song", true) && !it.equals("Video", true) && !it.endsWith("plays", true)
+        } ?: "YouTube Music"
+
         val durationStr = parts.lastOrNull { it.contains(":") }
             ?: item.getAsJsonArray("fixedColumns")?.getOrNull(0)?.asJsonObject
                 ?.getAsJsonObject("musicResponsiveListItemFixedColumnRenderer")
@@ -279,7 +357,7 @@ class InnerTubeClient(
             title = title,
             artist = artist,
             thumbUrl = thumbUrl,
-            durationMs = 215_000L
+            durationMs = 210_000L
         )
     }
 
@@ -287,7 +365,9 @@ class InnerTubeClient(
         val runs = obj?.getAsJsonArray("runs") ?: return null
         return buildString {
             runs.forEach { el ->
-                el.asJsonObject.get("text")?.asString?.let { append(it) }
+                if (el.isJsonObject) {
+                    el.asJsonObject.get("text")?.asString?.let { append(it) }
+                }
             }
         }.trim().takeIf { it.isNotEmpty() }
     }
@@ -317,24 +397,6 @@ class InnerTubeClient(
         }
     }
 
-    private fun filterFallbackCatalog(query: String): List<Track> {
-        val all = (SampleCatalog.likedSongs + SampleCatalog.listenAgain).distinctBy { it.id }
-        val filtered = all.filter {
-            it.title.contains(query, ignoreCase = true) || it.artist.contains(query, ignoreCase = true)
-        }
-        return filtered.ifEmpty {
-            listOf(
-                Track(
-                    id = "search_${query.lowercase().replace(" ", "_")}",
-                    title = query,
-                    artist = "Search Result",
-                    thumbUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80",
-                    durationMs = 204_000L
-                )
-            )
-        }
-    }
-
     private fun parseDurationMs(raw: String?): Long {
         if (raw.isNullOrBlank()) return 0L
         val parts = raw.trim().split(":").mapNotNull { it.toLongOrNull() }
@@ -352,9 +414,9 @@ class InnerTubeClient(
 
     companion object {
         private const val ORIGIN = "https://music.youtube.com"
-        private const val CLIENT_VERSION = "1.20250115.01.00"
+        private const val CLIENT_VERSION = "1.20260401.01.00"
         private const val WEB_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
         fun buildSapisidHashHeader(
             sapisid: String,
@@ -367,77 +429,4 @@ class InnerTubeClient(
             return "SAPISIDHASH ${timestampSec}_$hex"
         }
     }
-}
-
-object SampleCatalog {
-    val likedSongs = listOf(
-        Track(
-            id = "demo_midnight_reflection",
-            title = "Midnight Reflection",
-            artist = "Luna Echo",
-            thumbUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&q=80",
-            durationMs = 225_000L
-        ),
-        Track(
-            id = "demo_neon_pulse",
-            title = "Neon Pulse",
-            artist = "Synth Horizon",
-            thumbUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&q=80",
-            durationMs = 136_000L
-        ),
-        Track(
-            id = "demo_velvet_dusk",
-            title = "Velvet Dusk",
-            artist = "Amber Lo-Fi",
-            thumbUrl = "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=500&q=80",
-            durationMs = 166_000L
-        ),
-        Track(
-            id = "demo_acoustic_drift",
-            title = "Acoustic Drift",
-            artist = "Warm Vinyl Club",
-            thumbUrl = "https://images.unsplash.com/photo-1459749411175-04bf5292ceea?w=500&q=80",
-            durationMs = 165_000L
-        ),
-        Track(
-            id = "demo_espresso_rain",
-            title = "Espresso Rain",
-            artist = "Koto & Tape",
-            thumbUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&q=80",
-            durationMs = 198_000L
-        )
-    )
-
-    val playlists = listOf(
-        PlaylistSummary(
-            id = "pl_late_night",
-            title = "Late Night Vinyl",
-            trackCount = 24,
-            thumbUrl = "https://images.unsplash.com/photo-1483412033650-1015ddeb83d1?w=500&q=80",
-            tracks = likedSongs
-        ),
-        PlaylistSummary(
-            id = "pl_sunset_drive",
-            title = "Sunset Rooftop",
-            trackCount = 18,
-            thumbUrl = "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=500&q=80",
-            tracks = likedSongs.reversed()
-        ),
-        PlaylistSummary(
-            id = "pl_focus_beats",
-            title = "Warm Study Beats",
-            trackCount = 31,
-            thumbUrl = "https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=500&q=80",
-            tracks = likedSongs
-        )
-    )
-
-    val listenAgain = listOf(
-        Track("la_1", "Golden Hour Static", "Analog Bloom", "https://images.unsplash.com/photo-1487180144351-b8472da7d491?w=400&q=80", 192_000L),
-        Track("la_2", "Tokyo 2AM", "Mellow Cassette", "https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=400&q=80", 174_000L),
-        Track("la_3", "Amber Echoes", "Luna Echo", "https://images.unsplash.com/photo-1446057032654-9d8885db76c6?w=400&q=80", 210_000L),
-        Track("la_4", "Coral Horizon", "Tidepool", "https://images.unsplash.com/photo-1460723237483-7a6dc9d0b212?w=400&q=80", 185_000L),
-        Track("la_5", "Slow Grooves", "Velvet Needle", "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400&q=80", 232_000L),
-        Track("la_6", "Rain on Glass", "Dusk Ensemble", "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=400&q=80", 160_000L)
-    )
 }
