@@ -100,10 +100,12 @@ import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.YtMusicStatus
 import com.listen.samebeat.emoji.EmojiCategory
 import com.listen.samebeat.emoji.EmojiTextUtils
+import com.listen.samebeat.ui.PlaylistDetailState
 import com.listen.samebeat.ui.components.AuroraNowPlayingCard
 import com.listen.samebeat.ui.components.FloatingRoomBottomDock
 import com.listen.samebeat.ui.components.LyricsBottomSheet
 import com.listen.samebeat.ui.components.MemberAvatar
+import com.listen.samebeat.ui.components.PlaylistDetailView
 import com.listen.samebeat.ui.components.RoomTab
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatElapsedTimer
@@ -121,6 +123,7 @@ fun ActiveRoomScreen(
     isActuallyPlaying: Boolean,
     isBuffering: Boolean,
     lyricsState: LyricsUiState,
+    playlistDetailState: PlaylistDetailState?,
     ytMusicStatus: YtMusicStatus,
     ytMusicError: String?,
     isSyncingYtm: Boolean,
@@ -151,7 +154,11 @@ fun ActiveRoomScreen(
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onRemoveTrackFromQueue: (String) -> Unit,
-    onPlayPlaylist: (PlaylistSummary) -> Unit,
+    onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onClosePlaylist: () -> Unit,
+    onRetryPlaylist: () -> Unit,
+    onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
+    onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onConnectYouTubeMusic: () -> Unit,
     onRefreshYouTubeMusic: () -> Unit,
@@ -234,6 +241,7 @@ fun ActiveRoomScreen(
                         isSyncingYtm = isSyncingYtm,
                         likedSongs = likedSongs,
                         playlists = playlists,
+                        playlistDetailState = playlistDetailState,
                         listenAgain = listenAgain,
                         searchQuery = searchQuery,
                         searchResults = searchResults,
@@ -245,7 +253,11 @@ fun ActiveRoomScreen(
                         onRefreshYouTubeMusic = onRefreshYouTubeMusic,
                         onPlayTrackNow = onPlayTrackNow,
                         onAddTrackToQueue = onAddTrackToQueue,
-                        onPlayPlaylist = onPlayPlaylist
+                        onOpenPlaylist = onOpenPlaylist,
+                        onClosePlaylist = onClosePlaylist,
+                        onRetryPlaylist = onRetryPlaylist,
+                        onPlayAllFromPlaylist = onPlayAllFromPlaylist,
+                        onQueueAllFromPlaylist = onQueueAllFromPlaylist
                     )
 
                     RoomTab.CHAT -> ChatTabContent(
@@ -684,6 +696,7 @@ private fun DiscoverTabContent(
     isSyncingYtm: Boolean,
     likedSongs: List<Track>,
     playlists: List<PlaylistSummary>,
+    playlistDetailState: PlaylistDetailState?,
     listenAgain: List<Track>,
     searchQuery: String,
     searchResults: List<Track>,
@@ -695,12 +708,29 @@ private fun DiscoverTabContent(
     onRefreshYouTubeMusic: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onPlayPlaylist: (PlaylistSummary) -> Unit
+    onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onClosePlaylist: () -> Unit,
+    onRetryPlaylist: () -> Unit,
+    onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
+    onQueueAllFromPlaylist: (List<Track>, String) -> Unit
 ) {
     val context = LocalContext.current
     var showAllLiked by remember { mutableStateOf(false) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
+    if (playlistDetailState != null) {
+        PlaylistDetailView(
+            state = playlistDetailState,
+            imageLoader = imageLoader,
+            onBack = onClosePlaylist,
+            onRetry = onRetryPlaylist,
+            onPlayAll = { tracks -> onPlayAllFromPlaylist(tracks, playlistDetailState.playlist.title, false) },
+            onShuffleAll = { tracks -> onPlayAllFromPlaylist(tracks, playlistDetailState.playlist.title, true) },
+            onQueueAll = { tracks -> onQueueAllFromPlaylist(tracks, playlistDetailState.playlist.title) },
+            onPlayTrackNow = onPlayTrackNow,
+            onOpenTrackOptions = { optionsTrack = it }
+        )
+    } else {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 116.dp),
@@ -940,14 +970,15 @@ private fun DiscoverTabContent(
                                                 .padding(4.dp)
                                                 .size(26.dp)
                                                 .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .background(Color(0xB8000000))
+                                                .border(0.8.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                                                 .clickable { optionsTrack = track },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.MoreVert,
                                                 contentDescription = "Song options",
-                                                tint = SameBeatColors.PrimaryText,
+                                                tint = Color.White,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
@@ -995,7 +1026,7 @@ private fun DiscoverTabContent(
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(SameBeatColors.SurfaceCard)
                                     .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
-                                    .clickable { onPlayPlaylist(pl) }
+                                    .clickable { onOpenPlaylist(pl) }
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1017,7 +1048,7 @@ private fun DiscoverTabContent(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (pl.trackCount > 0) "${pl.trackCount} songs" else "Tap to queue",
+                                        text = if (pl.trackCount > 0) "${pl.trackCount} songs" else "Tap to view",
                                         color = SameBeatColors.SecondaryText,
                                         fontSize = 12.sp,
                                         maxLines = 1
@@ -1097,14 +1128,15 @@ private fun DiscoverTabContent(
                                                     .padding(4.dp)
                                                     .size(24.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color.Black.copy(alpha = 0.62f))
+                                                    .background(Color(0xB8000000))
+                                                    .border(0.8.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                                                     .clickable { optionsTrack = track },
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.MoreVert,
                                                     contentDescription = "Song options",
-                                                    tint = SameBeatColors.PrimaryText,
+                                                    tint = Color.White,
                                                     modifier = Modifier.size(14.dp)
                                                 )
                                             }
@@ -1129,6 +1161,7 @@ private fun DiscoverTabContent(
                 }
             }
         }
+    }
     }
 
     // Midnight Aurora Song Options Bottom Sheet (Play now, Play next, Add to queue, Share song link)

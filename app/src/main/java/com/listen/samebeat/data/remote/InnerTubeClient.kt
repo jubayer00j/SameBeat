@@ -153,12 +153,12 @@ class InnerTubeClient(
             ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music to open playlists."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
-            val normalizedBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("RD") || browseId.startsWith("OL")) {
-                "VL$browseId"
-            } else {
-                browseId
+            val normalizedBrowseId = normalizePlaylistBrowseId(browseId)
+            var tracks = browseTracksWithContinuations(normalizedBrowseId, creds.rawCookieHeader, creds.sapisid)
+            // Fallback for Liked Music if VLLM returns empty
+            if (tracks.isEmpty() && (browseId == "VLLM" || browseId == "LM")) {
+                tracks = browseTracksWithContinuations("FEmusic_liked_videos", creds.rawCookieHeader, creds.sapisid)
             }
-            val tracks = browseTracks(normalizedBrowseId, creds.rawCookieHeader, creds.sapisid)
             Result.success(tracks)
         } catch (e: AuthExpiredException) {
             cookieStore.markExpired()
@@ -245,6 +245,63 @@ class InnerTubeClient(
             requireAuthenticated = true
         )
         return extractTracksFromJson(json).distinctBy { it.id }
+    }
+
+    /**
+     * Loads a playlist's first page plus any InnerTube `continuation` pages (up to [MAX_PLAYLIST_PAGES])
+     * so long playlists display all tracks cleanly without failing if a trailing continuation fails.
+     */
+    private fun browseTracksWithContinuations(
+        browseId: String,
+        cookieHeader: String,
+        sapisid: String
+    ): List<Track> {
+        val initialPayload = JsonObject().apply {
+            add("context", buildInnerTubeContext())
+            addProperty("browseId", browseId)
+        }
+        val firstJson = postInnerTube(
+            endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            operationLabel = browseId,
+            payload = initialPayload,
+            cookieHeader = cookieHeader,
+            sapisid = sapisid,
+            requireAuthenticated = true
+        )
+
+        val collected = LinkedHashMap<String, Track>()
+        extractTracksFromJson(firstJson).forEach { collected.putIfAbsent(it.id, it) }
+
+        val seenTokens = HashSet<String>()
+        var nextToken = extractContinuationToken(firstJson)
+        var page = 1
+
+        while (!nextToken.isNullOrBlank() && page < MAX_PLAYLIST_PAGES && seenTokens.add(nextToken)) {
+            val contPayload = JsonObject().apply {
+                add("context", buildInnerTubeContext())
+                addProperty("continuation", nextToken)
+            }
+            val contJson = runCatching {
+                postInnerTube(
+                    endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&ctoken=$nextToken&continuation=$nextToken&type=next",
+                    operationLabel = "$browseId#p$page",
+                    payload = contPayload,
+                    cookieHeader = cookieHeader,
+                    sapisid = sapisid,
+                    requireAuthenticated = true
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Playlist continuation page $page failed for $browseId: ${err.message}")
+            }.getOrNull() ?: break
+
+            val beforeSize = collected.size
+            extractTracksFromJson(contJson).forEach { collected.putIfAbsent(it.id, it) }
+            nextToken = extractContinuationToken(contJson)
+            page += 1
+            if (collected.size == beforeSize) break
+        }
+
+        return collected.values.toList()
     }
 
     private fun browsePlaylists(browseId: String, cookieHeader: String, sapisid: String): List<PlaylistSummary> {
@@ -559,11 +616,57 @@ class InnerTubeClient(
         private const val TAG = "SameBeatInnerTube"
         private const val ORIGIN = "https://music.youtube.com"
         private const val FALLBACK_CLIENT_VERSION = "1.20250317.01.00"
+        private const val MAX_PLAYLIST_PAGES = 10
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
         private val CLIENT_VERSION_REGEX = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
         private val VISITOR_DATA_REGEX = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
+
+        fun normalizePlaylistBrowseId(rawBrowseId: String): String {
+            val clean = rawBrowseId.trim()
+            return when {
+                clean.equals("LM", ignoreCase = true) -> "FEmusic_liked_videos"
+                clean.startsWith("PL") || clean.startsWith("RD") || clean.startsWith("OL") -> "VL$clean"
+                else -> clean
+            }
+        }
+
+        /**
+         * Extracts the next InnerTube pagination continuation token from either legacy
+         * `nextContinuationData.continuation` or modern `continuationItemRenderer.continuationEndpoint.continuationCommand.token`.
+         */
+        fun extractContinuationToken(root: JsonElement): String? {
+            var found: String? = null
+            fun search(el: JsonElement) {
+                if (found != null) return
+                when {
+                    el.isJsonObject -> {
+                        val obj = el.asJsonObject
+                        obj.getAsJsonObject("nextContinuationData")
+                            ?.get("continuation")?.asString
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { found = it; return }
+                        obj.getAsJsonObject("continuationItemRenderer")
+                            ?.getAsJsonObject("continuationEndpoint")
+                            ?.getAsJsonObject("continuationCommand")
+                            ?.get("token")?.asString
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { found = it; return }
+                        obj.entrySet().forEach { (_, v) ->
+                            if (found == null) search(v)
+                        }
+                    }
+                    el.isJsonArray -> {
+                        el.asJsonArray.forEach { child ->
+                            if (found == null) search(child)
+                        }
+                    }
+                }
+            }
+            search(root)
+            return found
+        }
 
         fun buildSapisidHashHeader(
             sapisid: String,

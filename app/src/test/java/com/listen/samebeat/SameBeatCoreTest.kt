@@ -273,4 +273,22 @@ class SameBeatCoreTest {
         assertFalse(LyricsRomanizer.containsNonLatinScript(romanizedLines[0].text))
         assertFalse(LyricsRomanizer.containsNonLatinScript(romanizedLines[1].text))
     }
+
+    @Test
+    fun innerTubePlaylistHelpers_normalizeBrowseIdAndExtractContinuations() {
+        assertEquals("VLPL12345", InnerTubeClient.normalizePlaylistBrowseId("PL12345"))
+        assertEquals("FEmusic_liked_videos", InnerTubeClient.normalizePlaylistBrowseId("LM"))
+        assertEquals("FEmusic_liked_videos", InnerTubeClient.normalizePlaylistBrowseId("FEmusic_liked_videos"))
+        assertEquals("VLPLabc", InnerTubeClient.normalizePlaylistBrowseId("VLPLabc"))
+
+        val legacyJson = com.google.gson.JsonParser.parseString(
+            """{"continuations":[{"nextContinuationData":{"continuation":"TOKEN_LEGACY_123"}}]}"""
+        )
+        assertEquals("TOKEN_LEGACY_123", InnerTubeClient.extractContinuationToken(legacyJson))
+
+        val modernJson = com.google.gson.JsonParser.parseString(
+            """{"contents":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"TOKEN_MODERN_456"}}}}]}"""
+        )
+        assertEquals("TOKEN_MODERN_456", InnerTubeClient.extractContinuationToken(modernJson))
+    }
 }

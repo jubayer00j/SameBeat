@@ -38,6 +38,13 @@ data class PendingPasswordJoin(
     val errorMessage: String? = null
 )
 
+data class PlaylistDetailState(
+    val playlist: PlaylistSummary,
+    val tracks: List<Track> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
 class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() {
 
     val userProfile: StateFlow<UserProfile> = container.authRepository.currentUser
@@ -130,8 +137,12 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _lyricsState = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
+    private val _playlistDetailState = MutableStateFlow<PlaylistDetailState?>(null)
+    val playlistDetailState: StateFlow<PlaylistDetailState?> = _playlistDetailState.asStateFlow()
+
     private var searchJob: Job? = null
     private var lyricsJob: Job? = null
+    private var playlistDetailJob: Job? = null
     private var initialUsernamePromptChecked = false
 
     init {
@@ -472,23 +483,82 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun removeTrackFromQueue(trackId: String) = container.roomSyncRepository.removeTrackFromQueue(trackId)
 
-    fun playPlaylist(playlist: PlaylistSummary) {
-        viewModelScope.launch {
-            _isSyncingYtm.value = true
+    fun openPlaylistDetail(playlist: PlaylistSummary) {
+        playlistDetailJob?.cancel()
+        _playlistDetailState.value = PlaylistDetailState(
+            playlist = playlist,
+            tracks = emptyList(),
+            isLoading = true,
+            errorMessage = null
+        )
+        playlistDetailJob = viewModelScope.launch {
             val result = container.innerTubeClient.fetchPlaylistTracks(playlist.id)
-            _isSyncingYtm.value = false
             result.onSuccess { tracks ->
-                if (tracks.isEmpty()) {
-                    _snackbarMessage.value = "No playable songs found in ${playlist.title}"
-                } else {
-                    playTrackNow(tracks.first())
-                    tracks.drop(1).take(15).forEach { addTrackToQueue(it, false) }
-                    _snackbarMessage.value = "Queued ${tracks.size.coerceAtMost(16)} tracks from ${playlist.title}"
-                }
+                _playlistDetailState.value = PlaylistDetailState(
+                    playlist = playlist.copy(
+                        trackCount = tracks.size.takeIf { it > 0 } ?: playlist.trackCount
+                    ),
+                    tracks = tracks,
+                    isLoading = false,
+                    errorMessage = null
+                )
             }.onFailure { err ->
-                _snackbarMessage.value = err.localizedMessage ?: "Couldn't load playlist"
+                _playlistDetailState.value = PlaylistDetailState(
+                    playlist = playlist,
+                    tracks = emptyList(),
+                    isLoading = false,
+                    errorMessage = err.localizedMessage ?: "Couldn't load playlist"
+                )
             }
         }
+    }
+
+    fun retryPlaylistDetail() {
+        val current = _playlistDetailState.value ?: return
+        openPlaylistDetail(current.playlist)
+    }
+
+    fun closePlaylistDetail() {
+        playlistDetailJob?.cancel()
+        _playlistDetailState.value = null
+    }
+
+    fun playAllTracks(tracks: List<Track>, playlistTitle: String, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) {
+            _snackbarMessage.value = "No playable songs found in $playlistTitle"
+            return
+        }
+        val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+        val ordered = if (shuffle) tracks.shuffled() else tracks
+        val batch = ordered.take(50)
+        container.roomSyncRepository.playTrackNow(batch.first().copy(addedBy = addedBy))
+        batch.drop(1).forEach { track ->
+            container.roomSyncRepository.addTrackToQueue(
+                track = track.copy(addedBy = addedBy),
+                playNext = false
+            )
+        }
+        _snackbarMessage.value = if (shuffle) {
+            "Shuffling ${batch.size} songs from $playlistTitle"
+        } else {
+            "Playing ${batch.size} songs from $playlistTitle"
+        }
+    }
+
+    fun queueAllTracks(tracks: List<Track>, playlistTitle: String) {
+        if (tracks.isEmpty()) {
+            _snackbarMessage.value = "No playable songs found in $playlistTitle"
+            return
+        }
+        val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+        val batch = tracks.take(50)
+        batch.forEach { track ->
+            container.roomSyncRepository.addTrackToQueue(
+                track = track.copy(addedBy = addedBy),
+                playNext = false
+            )
+        }
+        _snackbarMessage.value = "Queued ${batch.size} songs from $playlistTitle"
     }
 
     // Chat & Emoji actions

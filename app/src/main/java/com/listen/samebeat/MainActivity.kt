@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 val isActuallyPlaying by viewModel.isActuallyPlaying.collectAsState()
                 val isBuffering by viewModel.isBuffering.collectAsState()
                 val lyricsState by viewModel.lyricsState.collectAsState()
+                val playlistDetailState by viewModel.playlistDetailState.collectAsState()
                 val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsState()
                 val isBusy by viewModel.isBusy.collectAsState()
                 val snackbarMessage by viewModel.snackbarMessage.collectAsState()
@@ -238,6 +239,7 @@ class MainActivity : ComponentActivity() {
                                         isActuallyPlaying = isActuallyPlaying,
                                         isBuffering = isBuffering,
                                         lyricsState = lyricsState,
+                                        playlistDetailState = playlistDetailState,
                                         ytMusicStatus = ytMusicStatus,
                                         ytMusicError = ytMusicError,
                                         isSyncingYtm = isSyncingYtm,
@@ -270,7 +272,11 @@ class MainActivity : ComponentActivity() {
                                         onPlayTrackNow = viewModel::playTrackNow,
                                         onAddTrackToQueue = viewModel::addTrackToQueue,
                                         onRemoveTrackFromQueue = viewModel::removeTrackFromQueue,
-                                        onPlayPlaylist = viewModel::playPlaylist,
+                                        onOpenPlaylist = viewModel::openPlaylistDetail,
+                                        onClosePlaylist = viewModel::closePlaylistDetail,
+                                        onRetryPlaylist = viewModel::retryPlaylistDetail,
+                                        onPlayAllFromPlaylist = viewModel::playAllTracks,
+                                        onQueueAllFromPlaylist = viewModel::queueAllTracks,
                                         onSearchQueryChange = viewModel::onSearchQueryChange,
                                         onConnectYouTubeMusic = {
                                             navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
