@@ -2,7 +2,9 @@ package com.listen.samebeat
 
 import androidx.media3.common.C
 import com.listen.samebeat.data.local.SecureCookieStore
+import com.listen.samebeat.data.lyrics.LyricLine
 import com.listen.samebeat.data.lyrics.LyricsParser
+import com.listen.samebeat.data.lyrics.LyricsRomanizer
 import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.data.remote.RoomSecurityUtils
 import com.listen.samebeat.data.remote.RoomSyncRepository
@@ -240,5 +242,35 @@ class SameBeatCoreTest {
             listOf(StreamClientId.NEWPIPE_WEB, StreamClientId.TVHTML5_EMBED),
             promoted
         )
+    }
+
+    @Test
+    fun lyricsRomanizer_detectsNonLatinAndTransliteratesBengaliAndHindiWithTimestamps() {
+        assertFalse(LyricsRomanizer.containsNonLatinScript("Tera mera rishta purana! 123"))
+        assertTrue(LyricsRomanizer.containsNonLatinScript("সেই তুমি কেন এত অচেনা হলে"))
+        assertTrue(LyricsRomanizer.containsNonLatinScript("तुम ही हो"))
+        assertTrue(LyricsRomanizer.containsNonLatinScript("사랑해"))
+        assertTrue(LyricsRomanizer.containsNonLatinScript("こんにちは"))
+        assertTrue(LyricsRomanizer.containsNonLatinScript("Привет"))
+
+        val bengali = LyricsRomanizer.romanizeFallbackOffline("সেই তুমি ভালোবাসি আমার")
+        assertFalse(LyricsRomanizer.containsNonLatinScript(bengali))
+        assertTrue("Expected readable Bangla romanization, got: $bengali", bengali.contains("tumi"))
+        assertTrue("Expected readable Bangla romanization, got: $bengali", bengali.contains("amar"))
+
+        val hindi = LyricsRomanizer.romanizeFallbackOffline("तुम ही हो तेरा मेरा")
+        assertFalse(LyricsRomanizer.containsNonLatinScript(hindi))
+        assertTrue("Expected readable Hindi romanization, got: $hindi", hindi.contains("tum"))
+        assertTrue("Expected readable Hindi romanization, got: $hindi", hindi.contains("tera"))
+
+        val synced = listOf(
+            LyricLine(12_340L, "সেই তুমি"),
+            LyricLine(18_500L, "तुम ही हो")
+        )
+        val romanizedLines = LyricsRomanizer.romanizeSyncedLines(synced)
+        assertEquals(12_340L, romanizedLines[0].timeMs)
+        assertEquals(18_500L, romanizedLines[1].timeMs)
+        assertFalse(LyricsRomanizer.containsNonLatinScript(romanizedLines[0].text))
+        assertFalse(LyricsRomanizer.containsNonLatinScript(romanizedLines[1].text))
     }
 }

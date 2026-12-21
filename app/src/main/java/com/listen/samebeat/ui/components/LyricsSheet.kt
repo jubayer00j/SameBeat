@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.listen.samebeat.data.lyrics.LyricLine
 import com.listen.samebeat.data.lyrics.LyricsParser
+import com.listen.samebeat.data.lyrics.LyricsRomanizer
 import com.listen.samebeat.data.lyrics.LyricsUiState
 import com.listen.samebeat.data.lyrics.TrackLyrics
 import com.listen.samebeat.data.model.Track
@@ -92,6 +93,13 @@ fun LyricsBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isEditingManual by remember(track?.id) { mutableStateOf(false) }
     var manualDraft by remember(track?.id) { mutableStateOf("") }
+    var isRomanized by remember(track?.id) { mutableStateOf(false) }
+
+    val hasNonLatinScript = remember(lyricsState) {
+        (lyricsState as? LyricsUiState.Found)?.let { found ->
+            LyricsRomanizer.containsNonLatinScript(found.lyrics)
+        } == true
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -117,7 +125,7 @@ fun LyricsBottomSheet(
                 .imePadding()
                 .padding(horizontal = 18.dp, vertical = 6.dp)
         ) {
-            // Header: Mini album art + Track info + Paste/Edit & Close actions
+            // Header: Mini album art + Track info + Aa Romanize chip + Paste/Edit & Close actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -157,6 +165,34 @@ fun LyricsBottomSheet(
                         if (lyricsState is LyricsUiState.Found) {
                             LyricsSourceBadge(lyrics = lyricsState.lyrics)
                         }
+                    }
+                }
+                if (hasNonLatinScript && !isEditingManual) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (isRomanized) SameBeatColors.AuroraCyan.copy(alpha = 0.2f)
+                                else SameBeatColors.ElevatedSurface
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .clickable { isRomanized = !isRomanized }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Aa",
+                            color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
                 if (track != null) {
@@ -273,13 +309,29 @@ fun LyricsBottomSheet(
                     lyricsState is LyricsUiState.Found -> {
                         val lyrics = lyricsState.lyrics
                         if (lyrics.isSynced) {
+                            val displayLines = remember(lyrics, isRomanized) {
+                                if (isRomanized) {
+                                    LyricsRomanizer.romanizeSyncedLines(lyrics.syncedLines)
+                                } else {
+                                    lyrics.syncedLines
+                                }
+                            }
                             SyncedLyricsReader(
-                                lines = lyrics.syncedLines,
+                                lines = displayLines,
                                 positionMs = positionMs,
                                 onSeek = onSeek
                             )
                         } else {
-                            PlainLyricsReader(plainText = lyrics.plainText)
+                            val displayPlainText = remember(lyrics, isRomanized) {
+                                if (isRomanized) {
+                                    lyrics.plainText
+                                        .lines()
+                                        .joinToString("\n") { line -> LyricsRomanizer.romanizeText(line) }
+                                } else {
+                                    lyrics.plainText
+                                }
+                            }
+                            PlainLyricsReader(plainText = displayPlainText)
                         }
                     }
                 }

@@ -521,7 +521,6 @@ private fun QueueTabContent(
                             totalCount = room.queue.size,
                             imageLoader = imageLoader,
                             onClick = { onPlayTrackNow(itemTrack) },
-                            onToggleLike = { onToggleTrackLike(itemTrack.id) },
                             onPlayNext = { onAddTrackToQueue(itemTrack, true) },
                             onMoveUp = { onMoveTrackInQueue(index, index - 1) },
                             onMoveDown = { onMoveTrackInQueue(index, index + 1) },
@@ -576,7 +575,6 @@ private fun QueueTrackRow(
     totalCount: Int,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
-    onToggleLike: () -> Unit,
     onPlayNext: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -615,30 +613,6 @@ private fun QueueTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(onClick = onToggleLike)
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ThumbUp,
-                contentDescription = "Vote track",
-                tint = if (track.likedByMe) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
-                modifier = Modifier.size(16.dp)
-            )
-            if (track.likesCount > 0) {
-                Text(
-                    text = "${track.likesCount}",
-                    color = if (track.likedByMe) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
-                    fontSize = 11.5.sp,
-                    maxLines = 1
-                )
-            }
         }
 
         Box {
