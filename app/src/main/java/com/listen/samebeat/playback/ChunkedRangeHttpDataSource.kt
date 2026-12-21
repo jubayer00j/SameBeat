@@ -7,21 +7,45 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
- * Chunked Range-request DataSource wrapper around [DefaultHttpDataSource].
+ * Shared pooled HTTP/2 OkHttpClient for ExoPlayer playback.
+ * Reuses TLS sessions and persistent keep-alive connections across chunked Range requests,
+ * eliminating per-chunk TCP/TLS handshake latency.
+ */
+object PlaybackHttpClient {
+    val shared: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+}
+
+/**
+ * Chunked Range-request DataSource wrapper around Media3 [OkHttpDataSource].
  *
- * Splits long HTTP audio/video streams (such as YouTube googlevideo.com streams) into bounded
- * 3 MB `Range: bytes=start-end` requests. This prevents YouTube's CDN from throttling or returning
- * HTTP 403 after ~3:30 (~9-10 MB) on unchunked connections, while preserving full seeking and
- * exact total content-length reporting to Media3 ExoPlayer.
+ * Uses a fast 512 KB initial Range chunk for instant audio start, followed by bounded 2 MB
+ * `Range: bytes=start-end` chunks over pooled HTTP/2 keep-alive connections. This prevents
+ * YouTube's CDN from throttling or returning HTTP 403 on long streams while keeping chunk
+ * transitions virtually latency-free.
  */
 @OptIn(UnstableApi::class)
 class ChunkedRangeHttpDataSource(
     private val upstream: DataSource,
+    private val initialChunkSizeBytes: Long = INITIAL_CHUNK_SIZE_BYTES,
     private val chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES
 ) : DataSource {
 
@@ -126,8 +150,8 @@ class ChunkedRangeHttpDataSource(
     private fun shouldChunk(dataSpec: DataSpec): Boolean {
         val scheme = dataSpec.uri.scheme?.lowercase() ?: return false
         if (scheme != "http" && scheme != "https") return false
-        // Skip chunking if caller already requested a small bounded range <= chunkSizeBytes
-        if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length <= chunkSizeBytes) {
+        // Skip chunking if caller already requested a small bounded range <= initialChunkSizeBytes
+        if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length <= initialChunkSizeBytes) {
             return false
         }
         return true
@@ -146,7 +170,11 @@ class ChunkedRangeHttpDataSource(
         val base = rootSpec ?: return false
         if (isAtEndOfStream()) return false
 
-        var desiredChunkLen = chunkSizeBytes
+        var desiredChunkLen = if (isInitialOpen && nextPosition == 0L) {
+            initialChunkSizeBytes
+        } else {
+            chunkSizeBytes
+        }
         if (remainingRequested != C.LENGTH_UNSET.toLong()) {
             desiredChunkLen = minOf(desiredChunkLen, remainingRequested)
         }
@@ -163,7 +191,7 @@ class ChunkedRangeHttpDataSource(
 
         val openedLen = upstream.open(chunkSpec)
 
-        // Discover total stream length from HTTP 206 Content-Range header (e.g. "bytes 0-3145727/9450120")
+        // Discover total stream length from HTTP 206 Content-Range header (e.g. "bytes 0-524287/9450120")
         val parsedTotal = parseTotalLengthFromHeaders(upstream.responseHeaders)
         if (parsedTotal != C.LENGTH_UNSET.toLong()) {
             totalContentLength = parsedTotal
@@ -186,7 +214,7 @@ class ChunkedRangeHttpDataSource(
             runCatching {
                 Log.d(
                     TAG,
-                    "Opened chunked stream pos=$nextPosition chunk=$desiredChunkLen total=$totalContentLength"
+                    "Opened HTTP/2 chunked stream pos=$nextPosition chunk=$desiredChunkLen total=$totalContentLength"
                 )
             }
         }
@@ -206,19 +234,22 @@ class ChunkedRangeHttpDataSource(
     class Factory(
         private val userAgent: String,
         private val headers: Map<String, String> = emptyMap(),
-        private val chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES
+        private val initialChunkSizeBytes: Long = INITIAL_CHUNK_SIZE_BYTES,
+        private val chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES,
+        private val okHttpClient: OkHttpClient = PlaybackHttpClient.shared
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource {
-            val httpFactory = DefaultHttpDataSource.Factory()
+            val okHttpFactory = OkHttpDataSource.Factory(okHttpClient)
                 .setUserAgent(userAgent)
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(25_000)
-            if (headers.isNotEmpty()) {
-                httpFactory.setDefaultRequestProperties(headers)
+            val filteredHeaders = headers.filterKeys {
+                !it.equals("User-Agent", ignoreCase = true) && !it.equals("Range", ignoreCase = true)
+            }
+            if (filteredHeaders.isNotEmpty()) {
+                okHttpFactory.setDefaultRequestProperties(filteredHeaders)
             }
             return ChunkedRangeHttpDataSource(
-                upstream = httpFactory.createDataSource(),
+                upstream = okHttpFactory.createDataSource(),
+                initialChunkSizeBytes = initialChunkSizeBytes,
                 chunkSizeBytes = chunkSizeBytes
             )
         }
@@ -226,7 +257,8 @@ class ChunkedRangeHttpDataSource(
 
     companion object {
         private const val TAG = "SameBeatChunkedDS"
-        const val DEFAULT_CHUNK_SIZE_BYTES = 3L * 1024L * 1024L // 3 MB bounded Range chunks
+        const val INITIAL_CHUNK_SIZE_BYTES = 512L * 1024L      // 512 KB fast initial chunk for instant start
+        const val DEFAULT_CHUNK_SIZE_BYTES = 2L * 1024L * 1024L // 2 MB pooled HTTP/2 Range chunks
         private val CONTENT_RANGE_REGEX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
 
         fun parseTotalLengthFromHeaders(headers: Map<String, List<String>>): Long {

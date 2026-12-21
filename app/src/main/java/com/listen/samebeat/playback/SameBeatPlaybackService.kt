@@ -304,12 +304,9 @@ class SameBeatPlaybackService : MediaSessionService() {
         )
         val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
         val mediaSource = ProgressiveMediaSource.Factory(cachedFactory).createMediaSource(mediaItem)
-        exo.setMediaSource(mediaSource)
-        exo.prepare()
-        if (seekPositionMs > 0L) {
-            exo.seekTo(seekPositionMs)
-        }
+        exo.setMediaSource(mediaSource, seekPositionMs.coerceAtLeast(0L))
         exo.playWhenReady = playWhenReady
+        exo.prepare()
     }
 
     fun resetPlayerCleanly() {

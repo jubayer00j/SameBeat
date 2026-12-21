@@ -80,22 +80,26 @@ interface StreamExtractor {
     ): Result<StreamSource>
 
     fun invalidateCache(trackId: String)
+
+    fun blacklistClientForTrack(trackId: String, clientId: StreamClientId)
+
+    fun recordPlaybackSuccess(clientId: StreamClientId)
 }
 
 /**
  * Pure Audio-Only multi-client YouTube / YouTube Music stream resolver:
- * Ordered fallback chain:
+ * Ordered fallback chain (bare un-PO-tokened IOS removed to avoid 206-probe -> 403-playback):
  *   1) ANDROID_VR (direct unencrypted adaptive audio)
- *   2) IOS (direct adaptive audio fallback)
+ *   2) NewPipeExtractor v0.26.5 (full web JS cipher & n-parameter deobfuscation; proven 5:55+ full tracks)
  *   3) TVHTML5_SIMPLY_EMBEDDED_PLAYER (embed fallback)
- *   4) NewPipeExtractor v0.26.5 (full web JS cipher & n-parameter deobfuscation fallback)
  *
- * Key audio reliability guarantees:
- *  - Strictly prefers stereo AAC (`audio/mp4` / `mp4a`, e.g. itag 140) for universal Android 8.1+
- *    hardware decoding; rejects unsupported surround codecs (`ec-3`, `ac-3`, `dts`, `iamf`, >2ch).
- *  - Verifies every candidate URL with a fast byte-range probe (`Range: bytes=0-1023`) checking
- *    HTTP 200/206 + `audio/` or `video/` Content-Type + non-empty payload before returning it.
- *  - NEVER plays synthetic/placeholder audio when stream resolution fails.
+ * Adaptive fast-start & 403 immunity:
+ *  - Promotes whichever client succeeds during real ExoPlayer playback (`recordPlaybackSuccess`) to
+ *    run first on subsequent tracks for instant start.
+ *  - Immediately blacklists any `(videoId, clientId)` pair that hits HTTP 403/410 during playback
+ *    for the session (`blacklistClientForTrack`) and demotes that client from preferred status.
+ *  - Preserves the exact per-stream `User-Agent` and HTTP headers (`Origin`, `Referer`, `Accept`)
+ *    used by the resolver & probe so ExoPlayer's `OkHttpDataSource` sends identical headers.
  */
 class YouTubeStreamExtractor : StreamExtractor {
 
@@ -115,6 +119,10 @@ class YouTubeStreamExtractor : StreamExtractor {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val streamCache = ConcurrentHashMap<String, StreamSource>()
+    private val blacklistedTrackClients = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var preferredClient: StreamClientId? = null
 
     @Volatile
     private var newPipeInitialized = false
@@ -130,10 +138,35 @@ class YouTubeStreamExtractor : StreamExtractor {
     private fun cacheKey(trackId: String, dataSaver: Boolean): String =
         "$trackId|${if (dataSaver) "DS" else "HQ"}"
 
+    private fun blacklistKey(trackId: String, clientId: StreamClientId): String =
+        "$trackId|${clientId.name}"
+
     override fun invalidateCache(trackId: String) {
         val prefix = "$trackId|"
         streamCache.keys.filter { it.startsWith(prefix) }.forEach { streamCache.remove(it) }
         runCatching { Log.d(TAG, "Invalidated stream cache for track=$trackId") }
+    }
+
+    override fun blacklistClientForTrack(trackId: String, clientId: StreamClientId) {
+        if (trackId.isBlank() || clientId == StreamClientId.DIRECT_URL) return
+        blacklistedTrackClients.add(blacklistKey(trackId.trim(), clientId))
+        invalidateCache(trackId.trim())
+        if (preferredClient == clientId) {
+            preferredClient = null
+        }
+        runCatching {
+            Log.w(TAG, "[SameBeatPlayback] Blacklisted (${trackId.trim()}, ${clientId.label}) for session")
+        }
+    }
+
+    override fun recordPlaybackSuccess(clientId: StreamClientId) {
+        if (clientId == StreamClientId.DIRECT_URL || clientId == StreamClientId.IOS) return
+        if (preferredClient != clientId) {
+            preferredClient = clientId
+            runCatching {
+                Log.i(TAG, "[SameBeatPlayback] Promoted preferred playback client -> ${clientId.label}")
+            }
+        }
     }
 
     private fun ensureNewPipeInitialized() {
@@ -178,10 +211,20 @@ class YouTubeStreamExtractor : StreamExtractor {
             )
         }
 
+        val effectiveExcluded = buildSet {
+            addAll(excludedClients)
+            add(StreamClientId.IOS) // Bare un-PO-tokened IOS returns 206 on probes then 403 on real playback
+            DEFAULT_CLIENT_ORDER.forEach { clientId ->
+                if (blacklistKey(rawId, clientId) in blacklistedTrackClients) {
+                    add(clientId)
+                }
+            }
+        }
+
         val key = cacheKey(rawId, dataSaver)
         if (!bypassCache) {
             val cached = streamCache[key]
-            if (cached != null && !cached.isExpired() && cached.clientId !in excludedClients) {
+            if (cached != null && !cached.isExpired() && cached.clientId !in effectiveExcluded) {
                 val quickProbe = probeStreamUrl(
                     url = cached.audioUri.toString(),
                     userAgent = cached.userAgent,
@@ -212,9 +255,8 @@ class YouTubeStreamExtractor : StreamExtractor {
 
         val errors = mutableListOf<String>()
 
-        // Ordered multi-client chain: ANDROID_VR -> IOS -> TVHTML5_SIMPLY_EMBEDDED_PLAYER -> NewPipeExtractor
-        val innerTubeClients = listOf(
-            PlayerClientConfig(
+        val innerTubeConfigs = mapOf(
+            StreamClientId.ANDROID_VR to PlayerClientConfig(
                 id = StreamClientId.ANDROID_VR,
                 name = "ANDROID_VR",
                 version = "1.61.48",
@@ -229,21 +271,7 @@ class YouTubeStreamExtractor : StreamExtractor {
                 ),
                 sendWebOriginOnStream = false
             ),
-            PlayerClientConfig(
-                id = StreamClientId.IOS,
-                name = "IOS",
-                version = "20.10.4",
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                clientNameHeader = "5",
-                extraFields = mapOf(
-                    "deviceMake" to "Apple",
-                    "deviceModel" to "iPhone16,2",
-                    "osName" to "iPhone",
-                    "osVersion" to "18.3.2.22D82"
-                ),
-                sendWebOriginOnStream = false
-            ),
-            PlayerClientConfig(
+            StreamClientId.TVHTML5_EMBED to PlayerClientConfig(
                 id = StreamClientId.TVHTML5_EMBED,
                 name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
                 version = "2.0",
@@ -255,45 +283,35 @@ class YouTubeStreamExtractor : StreamExtractor {
             )
         )
 
-        for (cfg in innerTubeClients) {
-            if (cfg.id in excludedClients) continue
-            val res = resolveViaInnerTubePlayer(rawId, cfg, dataSaver)
+        // Adaptive order: preferred working client first, then ANDROID_VR -> NewPipeExtractor -> TVHTML5_SIMPLY_EMBEDDED_PLAYER
+        val clientPlan = buildOrderedClientPlan(
+            preferredClient = preferredClient,
+            excludedClients = effectiveExcluded
+        )
+
+        for (clientId in clientPlan) {
+            val res = when (clientId) {
+                StreamClientId.NEWPIPE_WEB -> resolveViaNewPipe(rawId, dataSaver)
+                else -> {
+                    val cfg = innerTubeConfigs[clientId] ?: continue
+                    resolveViaInnerTubePlayer(rawId, cfg, dataSaver)
+                }
+            }
             if (res.isSuccess) {
                 val source = res.getOrThrow()
                 streamCache[key] = source
                 runCatching {
                     Log.i(
                         TAG,
-                        "[SameBeatPlayback] Resolved+probed track=$rawId client=${cfg.id.label} " +
+                        "[SameBeatPlayback] Resolved+probed track=$rawId client=${clientId.label} " +
                             "mime=${source.mimeType} http=${source.probeHttpCode} durMs=${source.durationMs}"
                     )
                 }
                 return@withContext Result.success(source)
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "failed"
-                runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${cfg.id.label} failed for $rawId: $msg") }
-                errors.add("${cfg.id.label}: $msg")
-            }
-        }
-
-        // Final fallback: NewPipeExtractor (web JS cipher & n-parameter deobfuscation)
-        if (StreamClientId.NEWPIPE_WEB !in excludedClients) {
-            val npResult = resolveViaNewPipe(rawId, dataSaver)
-            if (npResult.isSuccess) {
-                val source = npResult.getOrThrow()
-                streamCache[key] = source
-                runCatching {
-                    Log.i(
-                        TAG,
-                        "[SameBeatPlayback] Resolved+probed track=$rawId client=${StreamClientId.NEWPIPE_WEB.label} " +
-                            "mime=${source.mimeType} http=${source.probeHttpCode} durMs=${source.durationMs}"
-                    )
-                }
-                return@withContext Result.success(source)
-            } else {
-                val err = npResult.exceptionOrNull()?.message ?: "NewPipe extraction failed"
-                runCatching { Log.w(TAG, "[SameBeatPlayback] Client NewPipeExtractor failed for $rawId: $err") }
-                errors.add("NewPipe: $err")
+                runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId: $msg") }
+                errors.add("${clientId.label}: $msg")
             }
         }
 
@@ -676,6 +694,37 @@ class YouTubeStreamExtractor : StreamExtractor {
 
     companion object {
         private const val TAG = "SameBeatStreamExtractor"
+
+        val DEFAULT_CLIENT_ORDER: List<StreamClientId> = listOf(
+            StreamClientId.ANDROID_VR,
+            StreamClientId.NEWPIPE_WEB,
+            StreamClientId.TVHTML5_EMBED
+        )
+
+        /**
+         * Builds the ordered client plan for a track:
+         *  - Default: ANDROID_VR -> NewPipeExtractor -> TVHTML5_SIMPLY_EMBEDDED_PLAYER (no bare IOS)
+         *  - If a previously working [preferredClient] is cached and not excluded, tries it first
+         *    so subsequent songs start instantly without wasted attempts.
+         */
+        fun buildOrderedClientPlan(
+            preferredClient: StreamClientId?,
+            excludedClients: Set<StreamClientId> = emptySet()
+        ): List<StreamClientId> {
+            val ordered = mutableListOf<StreamClientId>()
+            if (preferredClient != null &&
+                preferredClient in DEFAULT_CLIENT_ORDER &&
+                preferredClient !in excludedClients
+            ) {
+                ordered.add(preferredClient)
+            }
+            DEFAULT_CLIENT_ORDER.forEach { client ->
+                if (client !in excludedClients && client !in ordered) {
+                    ordered.add(client)
+                }
+            }
+            return ordered
+        }
 
         private val UNSUPPORTED_CODEC_TOKENS = listOf(
             "ec-3", "ac-3", "eac3", "dtse", "dts", "iamf", "alac", "flac"

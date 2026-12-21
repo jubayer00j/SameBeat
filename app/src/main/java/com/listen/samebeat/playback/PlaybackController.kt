@@ -141,6 +141,11 @@ class PlaybackController(
             if (trackReadyWallMs == 0L) {
                 trackReadyWallMs = System.currentTimeMillis()
             }
+            if (player.isPlaying) {
+                cachedSource?.clientId?.let { streamExtractor.recordPlaybackSuccess(it) }
+                retryCountForCurrentTrack = 0
+                lastPlaybackErrorMsg = null
+            }
             val knownDur = resolveKnownDurationMs(room)
             if (knownDur > 0L) _durationMs.value = knownDur
 
@@ -322,23 +327,40 @@ class PlaybackController(
         lastPlaybackErrorMsg = errorInfo.message
         val room = roomSyncRepository.activeRoom.value
         val track = room?.currentTrack
-        if (room != null && track != null && errorInfo.isRecoverableIo && retryCountForCurrentTrack < MAX_SILENT_RETRIES) {
+        val failedClient = cachedSource?.clientId
+        val isHttpAccessDenied = errorInfo.httpStatusCode == 403 || errorInfo.httpStatusCode == 410
+
+        if (track != null && failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
+            failedClientsForCurrentTrack.add(failedClient)
+            if (isHttpAccessDenied) {
+                streamExtractor.blacklistClientForTrack(track.id, failedClient)
+            } else {
+                streamExtractor.invalidateCache(track.id)
+            }
+        } else if (track != null) {
+            streamExtractor.invalidateCache(track.id)
+        }
+
+        val hasRemainingClients = com.listen.samebeat.data.stream.YouTubeStreamExtractor
+            .buildOrderedClientPlan(preferredClient = null, excludedClients = failedClientsForCurrentTrack)
+            .isNotEmpty()
+
+        if (room != null && track != null && errorInfo.isRecoverableIo &&
+            retryCountForCurrentTrack < MAX_SILENT_RETRIES &&
+            (hasRemainingClients || !isHttpAccessDenied)
+        ) {
             val savedPos = errorInfo.savedPositionMs.takeIf { it > 0L } ?: _positionMs.value
-            val failedClient = cachedSource?.clientId
             retryCountForCurrentTrack += 1
             val currentRetry = retryCountForCurrentTrack
 
-            streamExtractor.invalidateCache(track.id)
-            if (failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
-                failedClientsForCurrentTrack.add(failedClient)
-            }
-            if (failedClientsForCurrentTrack.size >= 4) {
+            // Only reset local exclusion set for transient network errors (never un-blacklist 403/410 clients)
+            if (!hasRemainingClients && !isHttpAccessDenied) {
                 failedClientsForCurrentTrack.clear()
             }
 
             Log.i(
                 TAG,
-                "[SameBeatPlayback] Silent recovery retry #$currentRetry/$MAX_SILENT_RETRIES " +
+                "[SameBeatPlayback] Fast silent recovery #$currentRetry/$MAX_SILENT_RETRIES " +
                     "track=${track.id} http=${errorInfo.httpStatusCode} savedPosMs=$savedPos " +
                     "excluded=${failedClientsForCurrentTrack.map { it.label }}"
             )
@@ -346,32 +368,27 @@ class PlaybackController(
 
             resolveJob?.cancel()
             resolveJob = scope.launch {
-                isResolvingStream = true
-                publishLiveStateAndDiagnostics()
-                delay(400L * currentRetry)
-                val latestRoom = roomSyncRepository.activeRoom.value ?: run {
+                try {
+                    isResolvingStream = true
+                    publishLiveStateAndDiagnostics()
+                    // Fast switch on HTTP 403/410 (150ms), brief backoff on transient IO
+                    delay(if (isHttpAccessDenied) 150L else 300L * currentRetry)
+                    val latestRoom = roomSyncRepository.activeRoom.value ?: return@launch
+                    val latestTrack = latestRoom.currentTrack ?: return@launch
+                    if (latestTrack.id != track.id) return@launch
+
+                    val shouldPlayLocally = latestRoom.isPlaying && !preferencesRepository.preferences.value.remoteMode
+                    loadTrackStream(
+                        track = latestTrack,
+                        seekPositionMs = savedPos,
+                        shouldPlayLocally = shouldPlayLocally,
+                        bypassCache = true,
+                        attemptNumber = currentRetry
+                    )
+                } finally {
                     isResolvingStream = false
                     publishLiveStateAndDiagnostics()
-                    return@launch
                 }
-                val latestTrack = latestRoom.currentTrack ?: run {
-                    isResolvingStream = false
-                    publishLiveStateAndDiagnostics()
-                    return@launch
-                }
-                if (latestTrack.id != track.id) {
-                    isResolvingStream = false
-                    publishLiveStateAndDiagnostics()
-                    return@launch
-                }
-                val shouldPlayLocally = latestRoom.isPlaying && !preferencesRepository.preferences.value.remoteMode
-                loadTrackStream(
-                    track = latestTrack,
-                    seekPositionMs = savedPos,
-                    shouldPlayLocally = shouldPlayLocally,
-                    bypassCache = true,
-                    attemptNumber = currentRetry
-                )
             }
             return
         }
@@ -621,19 +638,20 @@ class PlaybackController(
         val liveService = service ?: return
         val prefs = preferencesRepository.preferences.value
 
-        isResolvingStream = true
-        publishLiveStateAndDiagnostics()
-
-        val resolved = runCatching {
-            streamExtractor.resolve(
-                track = track,
-                dataSaver = prefs.dataSaver,
-                excludedClients = failedClientsForCurrentTrack.toSet(),
-                bypassCache = bypassCache
-            )
-        }.getOrElse { Result.failure(it) }
-
-        isResolvingStream = false
+        val resolved = try {
+            isResolvingStream = true
+            publishLiveStateAndDiagnostics()
+            runCatching {
+                streamExtractor.resolve(
+                    track = track,
+                    dataSaver = prefs.dataSaver,
+                    excludedClients = failedClientsForCurrentTrack.toSet(),
+                    bypassCache = bypassCache
+                )
+            }.getOrElse { Result.failure(it) }
+        } finally {
+            isResolvingStream = false
+        }
 
         if (roomSyncRepository.activeRoom.value?.currentTrack?.id != track.id) {
             publishLiveStateAndDiagnostics()

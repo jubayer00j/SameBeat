@@ -7,6 +7,7 @@ import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.data.remote.RoomSecurityUtils
 import com.listen.samebeat.data.remote.RoomSyncRepository
 import com.listen.samebeat.data.stream.AudioCandidate
+import com.listen.samebeat.data.stream.StreamClientId
 import com.listen.samebeat.data.stream.YouTubeStreamExtractor
 import com.listen.samebeat.emoji.EmojiTextUtils
 import com.listen.samebeat.playback.ChunkedRangeHttpDataSource
@@ -216,5 +217,28 @@ class SameBeatCoreTest {
         assertEquals(2_500L, fromVtt[0].timeMs)
         assertEquals("Shey Amare", fromVtt[0].text)
         assertEquals(6_100L, fromVtt[1].timeMs)
+    }
+
+    @Test
+    fun streamClientPlan_excludesBareIosAndPromotesWorkingClient() {
+        val defaultPlan = YouTubeStreamExtractor.buildOrderedClientPlan(preferredClient = null)
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.TVHTML5_EMBED
+            ),
+            defaultPlan
+        )
+        assertFalse(StreamClientId.IOS in defaultPlan)
+
+        val promoted = YouTubeStreamExtractor.buildOrderedClientPlan(
+            preferredClient = StreamClientId.NEWPIPE_WEB,
+            excludedClients = setOf(StreamClientId.ANDROID_VR)
+        )
+        assertEquals(
+            listOf(StreamClientId.NEWPIPE_WEB, StreamClientId.TVHTML5_EMBED),
+            promoted
+        )
     }
 }
