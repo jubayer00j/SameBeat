@@ -1,0 +1,28 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "$roomCode": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || data.child('hostUid').val() === auth.uid || data.child('members').child(auth.uid).exists())",
+        ".validate": "$roomCode.matches(/^SB-[A-Z0-9]{3}$/) && newData.hasChildren(['code', 'title', 'hostUid'])",
+        "members": {
+          "$uid": {
+            ".write": "auth != null && (auth.uid === $uid || root.child('rooms').child($roomCode).child('hostUid').val() === auth.uid)",
+            ".validate": "newData.hasChildren(['uid', 'displayName']) && newData.child('uid').val() === $uid"
+          }
+        },
+        "chatMessages": {
+          "$msgId": {
+            ".write": "auth != null",
+            ".validate": "newData.hasChildren(['id', 'senderUid', 'senderName', 'text', 'timestampMs']) && newData.child('text').isString() && newData.child('text').val().length <= 1000"
+          }
+        },
+        "hostSettings": {
+          ".write": "auth != null && (!data.exists() || root.child('rooms').child($roomCode).child('hostUid').val() === auth.uid)"
+        }
+      }
+    }
+  }
+}

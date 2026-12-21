@@ -1,0 +1,82 @@
+name: Build SameBeat APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            TRIMMED="$(printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]')"
+            case "$TRIMMED" in
+              \{*)
+                printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+                ;;
+              *)
+                printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+                ;;
+            esac
+            echo "Wrote app/google-services.json"
+          else
+            echo "GOOGLE_SERVICES_JSON secret not set; building in local fallback mode."
+          fi
+
+      - name: Decode signing keystore & print SHA fingerprints
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/samebeat.jks
+            echo "=== Signing Keystore Fingerprints ==="
+            keytool -list -v \
+              -keystore app/samebeat.jks \
+              -alias "$KEY_ALIAS" \
+              -storepass:env KEYSTORE_PASSWORD \
+              | grep -E "Alias name:|SHA1:|SHA256:" || true
+          else
+            echo "KEYSTORE_BASE64 secret not set; using default debug keystore."
+          fi
+
+      - name: Build signed debug APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/app/samebeat.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Upload SameBeat APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SameBeat-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

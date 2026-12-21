@@ -5,3 +5,18 @@ keystore.properties
 
 # Firebase
 **/google-services.json
+
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.cxx/
+captures/
+.externalNativeBuild/
+*.apk
+*.aab
+*.ap_
+.DS_Store

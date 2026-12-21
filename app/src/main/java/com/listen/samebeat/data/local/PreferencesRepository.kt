@@ -1,0 +1,85 @@
+package com.listen.samebeat.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.listen.samebeat.data.model.HostSettings
+import com.listen.samebeat.data.model.UserPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class PreferencesRepository(context: Context) {
+
+    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
+        PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    private val _preferences = MutableStateFlow(loadPreferences())
+    val preferences: StateFlow<UserPreferences> = _preferences.asStateFlow()
+
+    private fun loadPreferences(): UserPreferences = UserPreferences(
+        displayName = prefs.getString(KEY_DISPLAY_NAME, "Midnight Listener") ?: "Midnight Listener",
+        remoteMode = prefs.getBoolean(KEY_REMOTE_MODE, false),
+        autoResync = prefs.getBoolean(KEY_AUTO_RESYNC, true),
+        toleratedGapSec = prefs.getFloat(KEY_TOLERATED_GAP, 1.5f).coerceIn(0.5f, 5.0f),
+        dataSaver = prefs.getBoolean(KEY_DATA_SAVER, false),
+        language = prefs.getString(KEY_LANGUAGE, "English") ?: "English",
+        playbackNotification = prefs.getBoolean(KEY_PLAYBACK_NOTIFICATION, true),
+        defaultGuestsRemote = prefs.getBoolean(KEY_DEFAULT_GUESTS_REMOTE, false),
+        defaultSignInRequired = prefs.getBoolean(KEY_DEFAULT_SIGN_IN_REQUIRED, false),
+        defaultSkipUnavailable = prefs.getBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, true)
+    )
+
+    fun update(transform: (UserPreferences) -> UserPreferences) {
+        val updated = transform(_preferences.value).let {
+            it.copy(toleratedGapSec = it.toleratedGapSec.coerceIn(0.5f, 5.0f))
+        }
+        prefs.edit()
+            .putString(KEY_DISPLAY_NAME, updated.displayName)
+            .putBoolean(KEY_REMOTE_MODE, updated.remoteMode)
+            .putBoolean(KEY_AUTO_RESYNC, updated.autoResync)
+            .putFloat(KEY_TOLERATED_GAP, updated.toleratedGapSec)
+            .putBoolean(KEY_DATA_SAVER, updated.dataSaver)
+            .putString(KEY_LANGUAGE, updated.language)
+            .putBoolean(KEY_PLAYBACK_NOTIFICATION, updated.playbackNotification)
+            .putBoolean(KEY_DEFAULT_GUESTS_REMOTE, updated.defaultGuestsRemote)
+            .putBoolean(KEY_DEFAULT_SIGN_IN_REQUIRED, updated.defaultSignInRequired)
+            .putBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, updated.defaultSkipUnavailable)
+            .apply()
+        _preferences.value = updated
+    }
+
+    fun saveRoomDefaults(settings: HostSettings) {
+        update {
+            it.copy(
+                defaultGuestsRemote = settings.guestsJoinRemote,
+                defaultSignInRequired = settings.signInRequired,
+                defaultSkipUnavailable = settings.skipUnavailableTracks
+            )
+        }
+    }
+
+    fun getDefaultHostSettings(): HostSettings {
+        val p = _preferences.value
+        return HostSettings(
+            guestsJoinRemote = p.defaultGuestsRemote,
+            signInRequired = p.defaultSignInRequired,
+            skipUnavailableTracks = p.defaultSkipUnavailable
+        )
+    }
+
+    companion object {
+        private const val PREFS_NAME = "samebeat_user_prefs"
+        private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_REMOTE_MODE = "remote_mode"
+        private const val KEY_AUTO_RESYNC = "auto_resync"
+        private const val KEY_TOLERATED_GAP = "tolerated_gap_sec"
+        private const val KEY_DATA_SAVER = "data_saver"
+        private const val KEY_LANGUAGE = "language"
+        private const val KEY_PLAYBACK_NOTIFICATION = "playback_notification"
+        private const val KEY_DEFAULT_GUESTS_REMOTE = "default_guests_remote"
+        private const val KEY_DEFAULT_SIGN_IN_REQUIRED = "default_sign_in_required"
+        private const val KEY_DEFAULT_SKIP_UNAVAILABLE = "default_skip_unavailable"
+    }
+}

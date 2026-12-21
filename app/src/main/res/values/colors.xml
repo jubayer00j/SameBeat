@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="espresso_bg">#120F0E</color>
+    <color name="espresso_surface">#1C1715</color>
+    <color name="espresso_elevated">#151210</color>
+    <color name="amber_gold">#FFAD42</color>
+    <color name="sunset_coral">#FF5F6D</color>
+    <color name="cream_white">#F7F2EC</color>
+    <color name="muted_warm">#B3A79E</color>
+    <color name="online_green">#34D399</color>
+</resources>

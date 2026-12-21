@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SameBeat</string>
+    <string name="notification_channel_name">SameBeat Playback</string>
+    <string name="notification_channel_desc">Controls for synchronized room audio and video playback</string>
+    <string name="action_show_video_popup">Video Pop-up</string>
+    <string name="action_close_room">Close</string>
+    <string name="action_audio_only">Audio-Only</string>
+</resources>

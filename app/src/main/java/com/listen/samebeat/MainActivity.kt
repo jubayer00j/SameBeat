@@ -1,0 +1,396 @@
+package com.listen.samebeat
+
+import android.Manifest
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.lifecycle.lifecycleScope
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.listen.samebeat.data.model.PlaybackMode
+import com.listen.samebeat.ui.SameBeatViewModel
+import com.listen.samebeat.ui.screens.ActiveRoomScreen
+import com.listen.samebeat.ui.screens.AuthModalSheet
+import com.listen.samebeat.ui.screens.HomeScreen
+import com.listen.samebeat.ui.screens.SettingsScreen
+import com.listen.samebeat.ui.screens.YouTubeMusicConnectorScreen
+import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.SameBeatTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private val container: SameBeatContainer by lazy { (application as SameBeatApp).container }
+    private val viewModel: SameBeatViewModel by viewModels { SameBeatViewModel.Factory(container) }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Notification preference handled gracefully even if denied */ }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        requestNotificationPermissionIfNeeded()
+
+        val deepLinkRoomCode = extractDeepLinkRoomCode(intent)
+
+        setContent {
+            SameBeatTheme {
+                val navController = rememberNavController()
+                val snackbarHostState = remember { SnackbarHostState() }
+
+                val userProfile by viewModel.userProfile.collectAsState()
+                val preferences by viewModel.preferences.collectAsState()
+                val ytMusicStatus by viewModel.ytMusicStatus.collectAsState()
+                val activeRoom by viewModel.activeRoom.collectAsState()
+                val recentRooms by viewModel.recentRooms.collectAsState()
+                val likedSongs by viewModel.likedSongs.collectAsState()
+                val playlists by viewModel.playlists.collectAsState()
+                val listenAgain by viewModel.listenAgain.collectAsState()
+                val searchQuery by viewModel.searchQuery.collectAsState()
+                val searchResults by viewModel.searchResults.collectAsState()
+                val isSearching by viewModel.isSearching.collectAsState()
+                val recentEmojis by viewModel.recentEmojis.collectAsState()
+                val playbackMode by viewModel.playbackMode.collectAsState()
+                val positionMs by viewModel.positionMs.collectAsState()
+                val durationMs by viewModel.durationMs.collectAsState()
+                val isBusy by viewModel.isBusy.collectAsState()
+                val snackbarMessage by viewModel.snackbarMessage.collectAsState()
+                val authLoading by viewModel.authLoading.collectAsState()
+                val authError by viewModel.authError.collectAsState()
+                val authInfo by viewModel.authInfo.collectAsState()
+
+                var showAuthModal by remember { mutableStateOf(false) }
+
+                LaunchedEffect(deepLinkRoomCode) {
+                    if (!deepLinkRoomCode.isNullOrBlank()) {
+                        viewModel.joinRoomByCode(deepLinkRoomCode) {
+                            navController.navigate(ROUTE_ROOM) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+
+                LaunchedEffect(snackbarMessage) {
+                    val msg = snackbarMessage ?: return@LaunchedEffect
+                    snackbarHostState.showSnackbar(msg)
+                    viewModel.clearSnackbar()
+                }
+
+                Scaffold(
+                    containerColor = SameBeatColors.Background,
+                    snackbarHost = {
+                        SnackbarHost(hostState = snackbarHostState) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = SameBeatColors.SurfaceCard,
+                                contentColor = SameBeatColors.PrimaryText,
+                                actionColor = SameBeatColors.AmberGold
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                    ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = ROUTE_HOME
+                        ) {
+                            composable(ROUTE_HOME) {
+                                HomeScreen(
+                                    userProfile = userProfile,
+                                    preferences = preferences,
+                                    activeRoom = activeRoom,
+                                    recentRooms = recentRooms,
+                                    isBusy = isBusy,
+                                    imageLoader = container.imageLoader,
+                                    onStartRoom = {
+                                        viewModel.startNewRoom {
+                                            navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                        }
+                                    },
+                                    onJoinRoom = { code ->
+                                        viewModel.joinRoomByCode(code) {
+                                            navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                        }
+                                    },
+                                    onReturnToActiveRoom = {
+                                        navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                    },
+                                    onSaveRoomDefaults = viewModel::saveRoomDefaults,
+                                    onDeleteRecentRoom = viewModel::deleteRecentRoom,
+                                    onOpenSettings = {
+                                        navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                                    }
+                                )
+                            }
+
+                            composable(ROUTE_ROOM) {
+                                val room = activeRoom
+                                if (room == null) {
+                                    LaunchedEffect(Unit) {
+                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                    }
+                                } else {
+                                    ActiveRoomScreen(
+                                        room = room,
+                                        currentUserUid = userProfile.uid,
+                                        playbackMode = playbackMode,
+                                        positionMs = positionMs,
+                                        durationMs = durationMs,
+                                        ytMusicStatus = ytMusicStatus,
+                                        likedSongs = likedSongs,
+                                        playlists = playlists,
+                                        listenAgain = listenAgain,
+                                        searchQuery = searchQuery,
+                                        searchResults = searchResults,
+                                        isSearching = isSearching,
+                                        recentEmojis = recentEmojis,
+                                        emojiFontFamily = container.emojiFontProvider.composeFontFamily,
+                                        imageLoader = container.imageLoader,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenSettings = {
+                                            navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                                        },
+                                        onShareInvite = ::shareRoomInvite,
+                                        onTogglePlayPause = viewModel::togglePlayPause,
+                                        onSeek = viewModel::seekTo,
+                                        onSkipNext = viewModel::skipNext,
+                                        onSkipPrevious = viewModel::skipPrevious,
+                                        onSelectPlaybackMode = { mode ->
+                                            viewModel.selectPlaybackMode(mode)
+                                            if (mode == PlaybackMode.VIDEO_POPUP && !Settings.canDrawOverlays(this@MainActivity)) {
+                                                viewModel.showMessage(
+                                                    "Grant overlay permission for floating pop-up, or Picture-in-Picture will be used."
+                                                )
+                                                promptOverlayPermission()
+                                            }
+                                        },
+                                        onSwitchToAudioOnlyFromPopup = viewModel::switchToAudioOnlyFromOverlay,
+                                        onToggleAutoplay = viewModel::toggleAutoplay,
+                                        onCycleRepeat = viewModel::cycleRepeatMode,
+                                        onShuffleQueue = viewModel::shuffleQueue,
+                                        onClearQueue = viewModel::clearQueue,
+                                        onToggleTrackLike = viewModel::toggleTrackLike,
+                                        onPlayTrackNow = viewModel::playTrackNow,
+                                        onAddTrackToQueue = viewModel::addTrackToQueue,
+                                        onRemoveTrackFromQueue = viewModel::removeTrackFromQueue,
+                                        onSearchQueryChange = viewModel::onSearchQueryChange,
+                                        onConnectYouTubeMusic = {
+                                            navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
+                                        },
+                                        onSendChat = viewModel::sendChatMessage,
+                                        onToggleReaction = viewModel::toggleReaction,
+                                        onRecordEmoji = viewModel::recordRecentEmoji
+                                    )
+                                }
+                            }
+
+                            composable(ROUTE_SETTINGS) {
+                                SettingsScreen(
+                                    userProfile = userProfile,
+                                    preferences = preferences,
+                                    ytMusicStatus = ytMusicStatus,
+                                    activeRoom = activeRoom,
+                                    isCustomEmojiFontLoaded = container.emojiFontProvider.isCustomWhatsAppFontLoaded,
+                                    imageLoader = container.imageLoader,
+                                    onBack = { navController.popBackStack() },
+                                    onInviteFriends = ::shareRoomInvite,
+                                    onLeaveRoom = {
+                                        viewModel.leaveRoom()
+                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                    },
+                                    onUpdateDisplayName = viewModel::updateDisplayName,
+                                    onOpenAuthModal = {
+                                        viewModel.clearAuthFeedback()
+                                        showAuthModal = true
+                                    },
+                                    onSignOut = viewModel::signOut,
+                                    onConnectYouTubeMusic = {
+                                        navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
+                                    },
+                                    onDisconnectYouTubeMusic = viewModel::disconnectYouTubeMusic,
+                                    onUpdatePreferences = viewModel::updatePreferences,
+                                    onSaveHostSettings = viewModel::saveRoomDefaults
+                                )
+                            }
+
+                            composable(ROUTE_YTM_CONNECT) {
+                                YouTubeMusicConnectorScreen(
+                                    onCookiesCaptured = viewModel::onYouTubeMusicCookiesCaptured,
+                                    onClose = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                    }
+
+                    if (showAuthModal) {
+                        AuthModalSheet(
+                            isAnonymousGuest = userProfile.isAnonymous,
+                            defaultDisplayName = userProfile.displayName,
+                            isLoading = authLoading,
+                            errorMessage = authError,
+                            infoMessage = authInfo,
+                            onDismiss = { showAuthModal = false },
+                            onSignInEmail = { email, pwd ->
+                                viewModel.signInWithEmail(email, pwd) { showAuthModal = false }
+                            },
+                            onCreateAccountEmail = { email, pwd, name ->
+                                viewModel.createAccountWithEmail(email, pwd, name) { showAuthModal = false }
+                            },
+                            onForgotPassword = viewModel::sendPasswordReset,
+                            onContinueWithGoogle = {
+                                launchGoogleSignIn { showAuthModal = false }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        container.playbackController.onAppForegrounded()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        extractDeepLinkRoomCode(intent)?.let { code ->
+            viewModel.joinRoomByCode(code) { }
+        }
+    }
+
+    /**
+     * When backgrounding during Video Pop-up playback:
+     * 1. Attempts to show the draggable SYSTEM_ALERT_WINDOW floating pop-up video overlay.
+     * 2. If overlay permission was denied, falls back gracefully to Picture-in-Picture mode.
+     * When in Audio-Only mode, no floating widget or PiP is shown — screen-off audio continues
+     * via the MediaSessionService and colorized MediaStyle notification.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val room = container.roomSyncRepository.activeRoom.value ?: return
+        if (container.playbackController.playbackMode.value == PlaybackMode.VIDEO_POPUP && room.isPlaying) {
+            val overlayShown = container.playbackController.onAppBackgrounded()
+            if (!overlayShown && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                runCatching {
+                    val params = PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 10))
+                        .build()
+                    enterPictureInPictureMode(params)
+                }
+            }
+        }
+    }
+
+    private fun launchGoogleSignIn(onSuccess: () -> Unit) {
+        val webClientId = container.authRepository.getWebClientId()
+        if (webClientId.isNullOrBlank()) {
+            viewModel.showMessage(
+                "Add app/google-services.json with a Web Client ID to enable Google Sign-In."
+            )
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                val credentialManager = CredentialManager.create(this@MainActivity)
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(webClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+                val result = credentialManager.getCredential(this@MainActivity, request)
+                val tokenCred = GoogleIdTokenCredential.createFrom(result.credential.data)
+                viewModel.signInWithGoogleIdToken(tokenCred.idToken, onSuccess)
+            } catch (e: Exception) {
+                viewModel.showMessage(e.localizedMessage ?: "Google Sign-In canceled.")
+            }
+        }
+    }
+
+    private fun shareRoomInvite(code: String) {
+        val shareText = "Join my SameBeat listening room ($code)! 🎧\nsamebeat://room/$code"
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SameBeat Room $code")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        startActivity(Intent.createChooser(intent, "Invite friends to SameBeat"))
+    }
+
+    private fun promptOverlayPermission() {
+        if (!Settings.canDrawOverlays(this)) {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun extractDeepLinkRoomCode(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        return if (data.scheme == "samebeat" && data.host == "room") {
+            data.lastPathSegment?.takeIf { it.isNotBlank() }
+        } else null
+    }
+
+    companion object {
+        private const val ROUTE_HOME = "home"
+        private const val ROUTE_ROOM = "room"
+        private const val ROUTE_SETTINGS = "settings"
+        private const val ROUTE_YTM_CONNECT = "ytm_connect"
+    }
+}

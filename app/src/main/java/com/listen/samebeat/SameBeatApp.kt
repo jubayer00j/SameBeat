@@ -1,0 +1,87 @@
+package com.listen.samebeat
+
+import android.app.Application
+import android.content.Context
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.listen.samebeat.data.local.PreferencesRepository
+import com.listen.samebeat.data.local.SameBeatDatabase
+import com.listen.samebeat.data.local.SecureCookieStore
+import com.listen.samebeat.data.remote.AuthRepository
+import com.listen.samebeat.data.remote.FirebaseManager
+import com.listen.samebeat.data.remote.InnerTubeClient
+import com.listen.samebeat.data.remote.RoomSyncRepository
+import com.listen.samebeat.data.stream.FallbackStreamExtractor
+import com.listen.samebeat.data.stream.StreamExtractor
+import com.listen.samebeat.emoji.EmojiFontProvider
+import com.listen.samebeat.playback.PlaybackController
+
+/**
+ * Lightweight dependency container optimized for low memory footprint on Android 8.1+ (3 GB RAM).
+ * To plug in a custom audio/video stream extractor, replace [streamExtractor] below.
+ */
+class SameBeatContainer(context: Context) {
+    private val appContext = context.applicationContext
+
+    val database: SameBeatDatabase = SameBeatDatabase.getInstance(appContext)
+    val preferencesRepository: PreferencesRepository = PreferencesRepository(appContext)
+    val secureCookieStore: SecureCookieStore = SecureCookieStore(appContext)
+    val emojiFontProvider: EmojiFontProvider = EmojiFontProvider(appContext)
+
+    val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
+        .crossfade(true)
+        .memoryCache {
+            MemoryCache.Builder(appContext)
+                .maxSizePercent(0.18)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(appContext.cacheDir.resolve("coil_image_cache"))
+                .maxSizeBytes(48L * 1024L * 1024L)
+                .build()
+        }
+        .respectCacheHeaders(false)
+        .build()
+
+    val firebaseManager: FirebaseManager = FirebaseManager(appContext)
+    val authRepository: AuthRepository = AuthRepository(
+        context = appContext,
+        firebaseManager = firebaseManager,
+        preferencesRepository = preferencesRepository
+    )
+    val roomSyncRepository: RoomSyncRepository = RoomSyncRepository(
+        firebaseManager = firebaseManager,
+        recentRoomDao = database.recentRoomDao()
+    )
+    val innerTubeClient: InnerTubeClient = InnerTubeClient(
+        cookieStore = secureCookieStore,
+        likedSongDao = database.likedSongDao(),
+        listenAgainDao = database.listenAgainDao()
+    )
+
+    /**
+     * Plug in your custom StreamExtractor implementation here when ready.
+     */
+    val streamExtractor: StreamExtractor = FallbackStreamExtractor(appContext)
+
+    val playbackController: PlaybackController = PlaybackController(
+        context = appContext,
+        roomSyncRepository = roomSyncRepository,
+        preferencesRepository = preferencesRepository,
+        streamExtractor = streamExtractor,
+        listenAgainDao = database.listenAgainDao(),
+        imageLoader = imageLoader
+    )
+}
+
+class SameBeatApp : Application() {
+    lateinit var container: SameBeatContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = SameBeatContainer(this)
+    }
+}
