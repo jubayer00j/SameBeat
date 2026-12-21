@@ -11,7 +11,6 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.core.content.res.ResourcesCompat
-import java.text.BreakIterator
 
 /**
  * Loads the bundled WhatsApp emoji .ttf font from:
@@ -108,32 +107,67 @@ enum class EmojiCategory(val label: String, val icon: String, val emojis: List<S
  */
 object EmojiTextUtils {
 
-    fun splitGraphemes(text: String): List<String> {
+    /**
+     * Deterministic Unicode grapheme cluster range scanner that keeps multi-codepoint emojis
+     * (ZWJ sequences like 👨‍👩‍👧‍👦, skin tone modifiers 👍🏽, variation selectors ❤️‍🔥,
+     * keycap sequences 1️⃣, tag sequences, and regional indicator flags 🇧🇩) intact on ALL
+     * Android versions (including Android 8.1 / API 26-27) and JDK 17+.
+     */
+    fun graphemeRanges(text: String): List<IntRange> {
         if (text.isEmpty()) return emptyList()
-        val iterator = BreakIterator.getCharacterInstance()
-        iterator.setText(text)
-        val result = mutableListOf<String>()
-        var start = iterator.first()
-        var end = iterator.next()
-        while (end != BreakIterator.DONE) {
-            result.add(text.substring(start, end))
-            start = end
-            end = iterator.next()
+        val ranges = mutableListOf<IntRange>()
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val start = i
+            val firstCp = text.codePointAt(i)
+            i += Character.charCount(firstCp)
+
+            // Regional indicator flag pair (e.g. 🇧🇩)
+            if (isRegionalIndicator(firstCp) && i < len && isRegionalIndicator(text.codePointAt(i))) {
+                i += Character.charCount(text.codePointAt(i))
+            }
+
+            // Extend cluster with variation selectors, skin tones, keycap, combining marks, tags, and ZWJ chains
+            while (i < len) {
+                val cp = text.codePointAt(i)
+                when {
+                    cp == 0x200D -> { // Zero-Width Joiner: consume ZWJ and the following joined code point
+                        i += Character.charCount(cp)
+                        if (i < len) {
+                            val nextCp = text.codePointAt(i)
+                            i += Character.charCount(nextCp)
+                        }
+                    }
+                    isEmojiExtension(cp) -> {
+                        i += Character.charCount(cp)
+                    }
+                    else -> break
+                }
+            }
+            ranges.add(start until i)
         }
-        return result
+        return ranges
     }
 
+    private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
+
+    private fun isEmojiExtension(cp: Int): Boolean =
+        cp == 0xFE0E ||
+            cp == 0xFE0F ||
+            cp == 0x20E3 ||
+            cp in 0x1F3FB..0x1F3FF || // Fitzpatrick skin tone modifiers
+            cp in 0xE0020..0xE007F || // Subdivision flag tag chars
+            Character.getType(cp) == Character.NON_SPACING_MARK.toInt() ||
+            Character.getType(cp) == Character.ENCLOSING_MARK.toInt()
+
+    fun splitGraphemes(text: String): List<String> =
+        graphemeRanges(text).map { range -> text.substring(range.first, range.last + 1) }
+
     fun deleteLastGrapheme(text: String): String {
-        if (text.isEmpty()) return text
-        val iterator = BreakIterator.getCharacterInstance()
-        iterator.setText(text)
-        val end = iterator.last()
-        val prev = iterator.previous()
-        return if (prev != BreakIterator.DONE && prev >= 0 && prev <= end) {
-            text.substring(0, prev)
-        } else {
-            ""
-        }
+        val ranges = graphemeRanges(text)
+        if (ranges.isEmpty()) return ""
+        return text.substring(0, ranges.last().first)
     }
 
     fun truncateGraphemes(text: String, maxGraphemes: Int): String {
@@ -188,21 +222,16 @@ object EmojiTextUtils {
         }
         return buildAnnotatedString {
             append(text)
-            val iterator = BreakIterator.getCharacterInstance()
-            iterator.setText(text)
-            var start = iterator.first()
-            var end = iterator.next()
-            while (end != BreakIterator.DONE) {
-                val cluster = text.substring(start, end)
+            for (range in graphemeRanges(text)) {
+                val endExclusive = range.last + 1
+                val cluster = text.substring(range.first, endExclusive)
                 if (isEmojiGrapheme(cluster)) {
                     addStyle(
                         style = SpanStyle(fontFamily = emojiFontFamily),
-                        start = start,
-                        end = end
+                        start = range.first,
+                        end = endExclusive
                     )
                 }
-                start = end
-                end = iterator.next()
             }
         }
     }
