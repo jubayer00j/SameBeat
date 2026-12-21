@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.listen.samebeat.data.model.RecentRoomItem
 import com.listen.samebeat.data.model.Track
 import kotlinx.coroutines.flow.Flow
@@ -49,6 +51,15 @@ data class RecentRoomEntity(
     val memberCount: Int,
     val memberAvatarsCsv: String,
     val lastActiveMs: Long
+)
+
+@Entity(tableName = "cached_lyrics")
+data class CachedLyricsEntity(
+    @PrimaryKey val videoId: String,
+    val sourceLabel: String,
+    val syncedLrc: String,
+    val plainLyrics: String,
+    val cachedAtMs: Long = System.currentTimeMillis()
 )
 
 fun LikedSongEntity.toTrack(): Track = Track(
@@ -124,14 +135,27 @@ interface RecentRoomDao {
     suspend fun deleteByCode(code: String)
 }
 
+@Dao
+interface LyricsDao {
+    @Query("SELECT * FROM cached_lyrics WHERE videoId = :videoId LIMIT 1")
+    suspend fun getByVideoId(videoId: String): CachedLyricsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CachedLyricsEntity)
+
+    @Query("DELETE FROM cached_lyrics WHERE videoId = :videoId")
+    suspend fun deleteByVideoId(videoId: String)
+}
+
 @Database(
     entities = [
         LikedSongEntity::class,
         ListenAgainEntity::class,
         RecentEmojiEntity::class,
-        RecentRoomEntity::class
+        RecentRoomEntity::class,
+        CachedLyricsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SameBeatDatabase : RoomDatabase() {
@@ -139,10 +163,28 @@ abstract class SameBeatDatabase : RoomDatabase() {
     abstract fun listenAgainDao(): ListenAgainDao
     abstract fun recentEmojiDao(): RecentEmojiDao
     abstract fun recentRoomDao(): RecentRoomDao
+    abstract fun lyricsDao(): LyricsDao
 
     companion object {
         @Volatile
         private var instance: SameBeatDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cached_lyrics` (
+                        `videoId` TEXT NOT NULL,
+                        `sourceLabel` TEXT NOT NULL,
+                        `syncedLrc` TEXT NOT NULL,
+                        `plainLyrics` TEXT NOT NULL,
+                        `cachedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): SameBeatDatabase {
             return instance ?: synchronized(this) {
@@ -150,7 +192,11 @@ abstract class SameBeatDatabase : RoomDatabase() {
                     context.applicationContext,
                     SameBeatDatabase::class.java,
                     "samebeat.db"
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { instance = it }
             }
         }
     }

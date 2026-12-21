@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -160,6 +161,7 @@ fun AuroraNowPlayingCard(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onOpenDiscover: () -> Unit,
+    onOpenLyrics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -337,90 +339,121 @@ fun AuroraNowPlayingCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Frosted Transport Row: Prev / Glowing Cyan-Ring Play-Pause / Next
+            // Frosted Transport Row: [Spacer] Prev / Glowing Cyan-Ring Play-Pause / Next [Lyrics]
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onSkipPrevious,
-                    enabled = track != null,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = if (track != null) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.4f),
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.size(40.dp))
 
-                Spacer(modifier = Modifier.width(24.dp))
-
-                Box(
-                    modifier = Modifier.size(66.dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isBuffering) {
-                        CircularProgressIndicator(
-                            color = SameBeatColors.AuroraCyan,
-                            trackColor = SameBeatColors.BorderSubtle,
-                            strokeWidth = 2.6.dp,
-                            modifier = Modifier.size(66.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .shadow(
-                                elevation = if (isPlaying || isBuffering) 14.dp else 6.dp,
-                                shape = CircleShape,
-                                ambientColor = SameBeatColors.AuroraCyan,
-                                spotColor = SameBeatColors.AuroraCyan
-                            )
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(
-                                        SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
-                                        SameBeatColors.ElevatedSurface
-                                    )
-                                )
-                            )
-                            .border(
-                                width = if (isBuffering) 1.dp else 2.dp,
-                                color = if (isBuffering) SameBeatColors.CyanBorder else SameBeatColors.AuroraCyan,
-                                shape = CircleShape
-                            )
-                            .clickable(onClick = onTogglePlayPause),
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = onSkipPrevious,
+                        enabled = track != null,
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = when {
-                                isBuffering -> "Buffering"
-                                isPlaying -> "Pause"
-                                else -> "Play"
-                            },
-                            tint = SameBeatColors.PrimaryText,
-                            modifier = Modifier.size(31.dp)
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous",
+                            tint = if (track != null) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.4f),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(20.dp))
+
+                    Box(
+                        modifier = Modifier.size(66.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isBuffering) {
+                            CircularProgressIndicator(
+                                color = SameBeatColors.AuroraCyan,
+                                trackColor = SameBeatColors.BorderSubtle,
+                                strokeWidth = 2.6.dp,
+                                modifier = Modifier.size(66.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .shadow(
+                                    elevation = if (isPlaying || isBuffering) 14.dp else 6.dp,
+                                    shape = CircleShape,
+                                    ambientColor = SameBeatColors.AuroraCyan,
+                                    spotColor = SameBeatColors.AuroraCyan
+                                )
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(
+                                            SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
+                                            SameBeatColors.ElevatedSurface
+                                        )
+                                    )
+                                )
+                                .border(
+                                    width = if (isBuffering) 1.dp else 2.dp,
+                                    color = if (isBuffering) SameBeatColors.CyanBorder else SameBeatColors.AuroraCyan,
+                                    shape = CircleShape
+                                )
+                                .clickable(onClick = onTogglePlayPause),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = when {
+                                    isBuffering -> "Buffering"
+                                    isPlaying -> "Pause"
+                                    else -> "Play"
+                                },
+                                tint = SameBeatColors.PrimaryText,
+                                modifier = Modifier.size(31.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(20.dp))
+
+                    IconButton(
+                        onClick = onSkipNext,
+                        enabled = track != null,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next",
+                            tint = if (track != null) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.4f),
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(24.dp))
-
-                IconButton(
-                    onClick = onSkipNext,
-                    enabled = track != null,
-                    modifier = Modifier.size(44.dp)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (track != null) SameBeatColors.ElevatedSurface.copy(alpha = 0.85f)
+                            else Color.Transparent
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (track != null) SameBeatColors.CyanBorder else SameBeatColors.BorderSubtle.copy(alpha = 0.4f),
+                            shape = CircleShape
+                        )
+                        .clickable(enabled = track != null, onClick = onOpenLyrics),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Next",
-                        tint = if (track != null) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.4f),
-                        modifier = Modifier.size(30.dp)
+                        imageVector = Icons.Rounded.Lyrics,
+                        contentDescription = "Lyrics",
+                        tint = if (track != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

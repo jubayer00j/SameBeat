@@ -7,6 +7,7 @@ import com.listen.samebeat.SameBeatContainer
 import com.listen.samebeat.data.local.RecentEmojiEntity
 import com.listen.samebeat.data.local.toRecentRoomItem
 import com.listen.samebeat.data.local.toTrack
+import com.listen.samebeat.data.lyrics.LyricsUiState
 import com.listen.samebeat.data.model.HostSettings
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.RecentRoomItem
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -125,13 +127,18 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _showInitialUsernamePrompt = MutableStateFlow(false)
     val showInitialUsernamePrompt: StateFlow<Boolean> = _showInitialUsernamePrompt.asStateFlow()
 
+    private val _lyricsState = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
+    val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
+
     private var searchJob: Job? = null
+    private var lyricsJob: Job? = null
     private var initialUsernamePromptChecked = false
 
     init {
         observeCachedLibrary()
         observeUserActiveRoomAndUsername()
         observeMemberJoinedEvents()
+        observeTrackChangesForLyrics()
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibrary()
         }
@@ -141,6 +148,83 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     _snackbarMessage.value = msg
                     container.playbackController.clearStatusBanner()
                 }
+            }
+        }
+    }
+
+    private fun observeTrackChangesForLyrics() {
+        viewModelScope.launch {
+            activeRoom
+                .map { it?.currentTrack?.id }
+                .distinctUntilChanged()
+                .collect { trackId ->
+                    val currentState = _lyricsState.value
+                    val loadedId = when (currentState) {
+                        is LyricsUiState.Loading -> currentState.videoId
+                        is LyricsUiState.Found -> currentState.lyrics.videoId
+                        is LyricsUiState.NotFound -> currentState.videoId
+                        LyricsUiState.Idle -> null
+                    }
+                    if (trackId == null || trackId != loadedId) {
+                        lyricsJob?.cancel()
+                        _lyricsState.value = LyricsUiState.Idle
+                    }
+                }
+        }
+    }
+
+    fun loadLyricsForCurrentTrack(forceRefresh: Boolean = false) {
+        val track = activeRoom.value?.currentTrack ?: return
+        val videoId = track.id.trim()
+        if (videoId.isBlank()) return
+
+        if (!forceRefresh) {
+            val current = _lyricsState.value
+            if ((current is LyricsUiState.Found && current.lyrics.videoId == videoId) ||
+                (current is LyricsUiState.Loading && current.videoId == videoId)
+            ) {
+                return
+            }
+        }
+
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _lyricsState.value = LyricsUiState.Loading(videoId)
+            val resolved = runCatching {
+                container.lyricsRepository.getLyrics(
+                    track = track,
+                    knownDurationMs = durationMs.value
+                )
+            }.getOrNull()
+
+            // Guard against track having changed while fetching
+            if (activeRoom.value?.currentTrack?.id?.trim() != videoId) return@launch
+            _lyricsState.value = if (resolved != null && resolved.hasContent) {
+                LyricsUiState.Found(resolved)
+            } else {
+                LyricsUiState.NotFound(videoId)
+            }
+        }
+    }
+
+    fun saveManualLyrics(rawInput: String) {
+        val track = activeRoom.value?.currentTrack ?: return
+        val videoId = track.id.trim()
+        if (videoId.isBlank() || rawInput.isBlank()) return
+
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            val saved = runCatching {
+                container.lyricsRepository.saveManualLyrics(videoId, rawInput)
+            }.getOrNull()
+
+            if (saved != null && saved.hasContent) {
+                if (activeRoom.value?.currentTrack?.id?.trim() == videoId) {
+                    _lyricsState.value = LyricsUiState.Found(saved)
+                }
+                _snackbarMessage.value = "Lyrics saved for ${track.title}"
+            } else {
+                _snackbarMessage.value = "Could not save lyrics"
             }
         }
     }

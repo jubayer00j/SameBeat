@@ -9,6 +9,7 @@
 -keep class com.listen.samebeat.data.model.** { *; }
 -keep class com.listen.samebeat.data.remote.** { *; }
 -keep class com.listen.samebeat.data.local.** { *; }
+-keep class com.listen.samebeat.data.lyrics.** { *; }
 -keep class com.listen.samebeat.data.stream.** { *; }
 -keep class com.listen.samebeat.playback.** { *; }
 

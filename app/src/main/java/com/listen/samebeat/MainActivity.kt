@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 val durationMs by viewModel.durationMs.collectAsState()
                 val isActuallyPlaying by viewModel.isActuallyPlaying.collectAsState()
                 val isBuffering by viewModel.isBuffering.collectAsState()
+                val lyricsState by viewModel.lyricsState.collectAsState()
                 val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsState()
                 val isBusy by viewModel.isBusy.collectAsState()
                 val snackbarMessage by viewModel.snackbarMessage.collectAsState()
@@ -236,6 +237,7 @@ class MainActivity : ComponentActivity() {
                                         durationMs = durationMs,
                                         isActuallyPlaying = isActuallyPlaying,
                                         isBuffering = isBuffering,
+                                        lyricsState = lyricsState,
                                         ytMusicStatus = ytMusicStatus,
                                         ytMusicError = ytMusicError,
                                         isSyncingYtm = isSyncingYtm,
@@ -257,6 +259,8 @@ class MainActivity : ComponentActivity() {
                                         onSeek = viewModel::seekTo,
                                         onSkipNext = viewModel::skipNext,
                                         onSkipPrevious = viewModel::skipPrevious,
+                                        onLoadLyrics = viewModel::loadLyricsForCurrentTrack,
+                                        onSaveManualLyrics = viewModel::saveManualLyrics,
                                         onToggleAutoplay = viewModel::toggleAutoplay,
                                         onCycleRepeat = viewModel::cycleRepeatMode,
                                         onShuffleQueue = viewModel::shuffleQueue,

@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import com.listen.samebeat.data.lyrics.LyricsUiState
 import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.RepeatMode
@@ -101,6 +102,7 @@ import com.listen.samebeat.emoji.EmojiCategory
 import com.listen.samebeat.emoji.EmojiTextUtils
 import com.listen.samebeat.ui.components.AuroraNowPlayingCard
 import com.listen.samebeat.ui.components.FloatingRoomBottomDock
+import com.listen.samebeat.ui.components.LyricsBottomSheet
 import com.listen.samebeat.ui.components.MemberAvatar
 import com.listen.samebeat.ui.components.RoomTab
 import com.listen.samebeat.ui.components.SameBeatArtwork
@@ -118,6 +120,7 @@ fun ActiveRoomScreen(
     durationMs: Long,
     isActuallyPlaying: Boolean,
     isBuffering: Boolean,
+    lyricsState: LyricsUiState,
     ytMusicStatus: YtMusicStatus,
     ytMusicError: String?,
     isSyncingYtm: Boolean,
@@ -137,6 +140,8 @@ fun ActiveRoomScreen(
     onSeek: (Long) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    onLoadLyrics: (Boolean) -> Unit,
+    onSaveManualLyrics: (String) -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -155,6 +160,7 @@ fun ActiveRoomScreen(
     onRecordEmoji: (String) -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
+    var showLyricsSheet by remember { mutableStateOf(false) }
     var elapsedSec by remember(room.createdAtMs, serverTimeOffsetMs) {
         mutableLongStateOf(
             (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L).coerceAtLeast(0L)
@@ -166,6 +172,12 @@ fun ActiveRoomScreen(
             elapsedSec = (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L)
                 .coerceAtLeast(0L)
             delay(1_000L)
+        }
+    }
+
+    LaunchedEffect(showLyricsSheet, room.currentTrack?.id) {
+        if (showLyricsSheet && room.currentTrack != null) {
+            onLoadLyrics(false)
         }
     }
 
@@ -201,6 +213,10 @@ fun ActiveRoomScreen(
                         onSkipNext = onSkipNext,
                         onSkipPrevious = onSkipPrevious,
                         onOpenDiscover = { selectedTab = RoomTab.DISCOVER },
+                        onOpenLyrics = {
+                            showLyricsSheet = true
+                            onLoadLyrics(false)
+                        },
                         onToggleAutoplay = onToggleAutoplay,
                         onCycleRepeat = onCycleRepeat,
                         onShuffleQueue = onShuffleQueue,
@@ -270,6 +286,19 @@ fun ActiveRoomScreen(
                     )
                 }
             }
+        }
+
+        if (showLyricsSheet) {
+            LyricsBottomSheet(
+                track = room.currentTrack,
+                lyricsState = lyricsState,
+                positionMs = positionMs,
+                imageLoader = imageLoader,
+                onSeek = onSeek,
+                onRetryFetch = { onLoadLyrics(true) },
+                onSaveManualLyrics = onSaveManualLyrics,
+                onDismiss = { showLyricsSheet = false }
+            )
         }
     }
 }
@@ -357,6 +386,7 @@ private fun QueueTabContent(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onOpenDiscover: () -> Unit,
+    onOpenLyrics: () -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -385,7 +415,8 @@ private fun QueueTabContent(
                 onSeek = onSeek,
                 onSkipPrevious = onSkipPrevious,
                 onSkipNext = onSkipNext,
-                onOpenDiscover = onOpenDiscover
+                onOpenDiscover = onOpenDiscover,
+                onOpenLyrics = onOpenLyrics
             )
         }
 

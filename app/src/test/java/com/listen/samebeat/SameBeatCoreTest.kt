@@ -2,6 +2,7 @@ package com.listen.samebeat
 
 import androidx.media3.common.C
 import com.listen.samebeat.data.local.SecureCookieStore
+import com.listen.samebeat.data.lyrics.LyricsParser
 import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.data.remote.RoomSecurityUtils
 import com.listen.samebeat.data.remote.RoomSyncRepository
@@ -145,5 +146,75 @@ class SameBeatCoreTest {
         assertEquals("abc123", parsed["HSID"])
         assertEquals("def456", parsed["SID"])
         assertEquals("xyz789/foo", parsed["SAPISID"])
+    }
+
+    @Test
+    fun lyricsParser_cleansEnglishHindiAndBengaliYouTubeNoise() {
+        val q1 = LyricsParser.cleanTrackQuery(
+            "Tera Mera Rishta (Official Video) [HD] | Awarapan | Mustafa Zahid",
+            "Mustafa Zahid Official - Topic"
+        )
+        assertEquals("Tera Mera Rishta", q1.title)
+        assertEquals("Mustafa Zahid", q1.artist)
+
+        val q2 = LyricsParser.cleanTrackQuery(
+            "সেই তুমি (Official Music Video) | Ayub Bachchu | LRB",
+            "LRB - Topic"
+        )
+        assertEquals("সেই তুমি", q2.title)
+        assertEquals("LRB", q2.artist)
+    }
+
+    @Test
+    fun lyricsParser_parsesLrcTimestampsAndFindsActiveLine() {
+        val lrc = """
+            [ti:Test Song]
+            [00:05.50] First line
+            [00:12.00][00:45.25] Repeated chorus
+            [01:02.100] Final verse
+        """.trimIndent()
+        val lines = LyricsParser.parseLrc(lrc)
+        assertEquals(4, lines.size)
+        assertEquals(5_500L, lines[0].timeMs)
+        assertEquals("First line", lines[0].text)
+        assertEquals(12_000L, lines[1].timeMs)
+        assertEquals(45_250L, lines[2].timeMs)
+        assertEquals("Repeated chorus", lines[2].text)
+        assertEquals(62_100L, lines[3].timeMs)
+
+        assertEquals(-1, LyricsParser.findActiveLineIndex(lines, 1_000L))
+        assertEquals(0, LyricsParser.findActiveLineIndex(lines, 6_000L))
+        assertEquals(1, LyricsParser.findActiveLineIndex(lines, 20_000L))
+        assertEquals(3, LyricsParser.findActiveLineIndex(lines, 70_000L))
+    }
+
+    @Test
+    fun lyricsParser_parsesYouTubeXmlAndWebVttCaptions() {
+        val xml = """
+            <transcript>
+              <text start="1.5" dur="3.0">Hello &amp; welcome</text>
+              <text start="5.25" dur="2.5">Line two</text>
+            </transcript>
+        """.trimIndent()
+        val fromXml = LyricsParser.parseTimedTextXmlOrVtt(xml)
+        assertEquals(2, fromXml.size)
+        assertEquals(1_500L, fromXml[0].timeMs)
+        assertEquals("Hello & welcome", fromXml[0].text)
+        assertEquals(5_250L, fromXml[1].timeMs)
+
+        val vtt = """
+            WEBVTT
+
+            00:00:02.500 --> 00:00:05.000
+            Shey Amare
+
+            00:00:06.100 --> 00:00:09.000
+            Bhalobashe
+        """.trimIndent()
+        val fromVtt = LyricsParser.parseTimedTextXmlOrVtt(vtt)
+        assertEquals(2, fromVtt.size)
+        assertEquals(2_500L, fromVtt[0].timeMs)
+        assertEquals("Shey Amare", fromVtt[0].text)
+        assertEquals(6_100L, fromVtt[1].timeMs)
     }
 }

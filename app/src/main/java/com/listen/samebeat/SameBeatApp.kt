@@ -8,6 +8,7 @@ import coil.memory.MemoryCache
 import com.listen.samebeat.data.local.PreferencesRepository
 import com.listen.samebeat.data.local.SameBeatDatabase
 import com.listen.samebeat.data.local.SecureCookieStore
+import com.listen.samebeat.data.lyrics.LyricsRepository
 import com.listen.samebeat.data.remote.AuthRepository
 import com.listen.samebeat.data.remote.FirebaseManager
 import com.listen.samebeat.data.remote.InnerTubeClient
@@ -61,6 +62,7 @@ class SameBeatContainer(context: Context) {
     )
 
     val streamExtractor: StreamExtractor = YouTubeStreamExtractor()
+    val lyricsRepository: LyricsRepository = LyricsRepository(database.lyricsDao())
 
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,
