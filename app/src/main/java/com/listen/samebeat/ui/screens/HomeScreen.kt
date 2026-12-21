@@ -148,14 +148,12 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(
-                                painter = painterResource(id = R.drawable.samebeat_logo),
-                                contentDescription = "SameBeat logo",
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                            com.listen.samebeat.ui.components.LiveSameBeatLogo(
+                                size = 38.dp,
+                                isPlaying = activeRoom?.isPlaying == true,
+                                showHaloRings = true
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "SameBeat",
                                 color = SameBeatColors.PrimaryText,

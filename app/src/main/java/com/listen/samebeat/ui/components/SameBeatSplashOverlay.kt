@@ -3,7 +3,6 @@ package com.listen.samebeat.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,34 +26,42 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.listen.samebeat.R
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Fast, OLED-native Midnight Aurora opening transition (~900ms total).
- * Hands off seamlessly from Android 12+ SplashScreen and provides the same
- * polished launch experience on Android 8.1 through Android 15+.
+ * Showcases the live animated woven-ring [LiveSameBeatLogo] blooming into the wordmark,
+ * and gracefully skips immediately when Android reduced-motion / animator scale is 0.
  */
 @Composable
 fun SameBeatSplashOverlay(
     onFinished: () -> Unit
 ) {
-    val logoScale = remember { Animatable(0.84f) }
-    val logoAlpha = remember { Animatable(0f) }
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) { isSystemAnimatorEnabled(context) }
+
+    val logoScale = remember { Animatable(if (animationsEnabled) 0.80f else 1f) }
+    val logoAlpha = remember { Animatable(if (animationsEnabled) 0f else 1f) }
     val glowScale = remember { Animatable(0.76f) }
     val glowAlpha = remember { Animatable(0f) }
-    val titleAlpha = remember { Animatable(0f) }
-    val titleOffsetY = remember { Animatable(12f) }
+    val titleAlpha = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+    val titleOffsetY = remember { Animatable(if (animationsEnabled) 12f else 0f) }
     val overlayAlpha = remember { Animatable(1f) }
 
-    LaunchedEffect(Unit) {
-        // Phase 1: Woven-ring scale-in + radial aurora pulse
+    LaunchedEffect(animationsEnabled) {
+        if (!animationsEnabled) {
+            delay(180L)
+            onFinished()
+            return@LaunchedEffect
+        }
+
+        // Phase 1: Live woven-ring scale-in + radial aurora glow bloom
         val logoJob = launch {
             logoAlpha.animateTo(1f, animationSpec = tween(240, easing = FastOutSlowInEasing))
         }
@@ -63,10 +70,10 @@ fun SameBeatSplashOverlay(
         }
         val glowJob = launch {
             launch {
-                glowAlpha.animateTo(0.48f, animationSpec = tween(380, easing = FastOutSlowInEasing))
+                glowAlpha.animateTo(0.52f, animationSpec = tween(380, easing = FastOutSlowInEasing))
                 glowAlpha.animateTo(0.24f, animationSpec = tween(300, easing = FastOutSlowInEasing))
             }
-            glowScale.animateTo(1.14f, animationSpec = tween(680, easing = FastOutSlowInEasing))
+            glowScale.animateTo(1.16f, animationSpec = tween(680, easing = FastOutSlowInEasing))
         }
 
         // Phase 2: Crisp wordmark rise & fade-in
@@ -99,7 +106,7 @@ fun SameBeatSplashOverlay(
         // Subtle radial Midnight Aurora glow pulse behind the woven-ring mark
         Box(
             modifier = Modifier
-                .size(240.dp)
+                .size(248.dp)
                 .scale(glowScale.value)
                 .alpha(glowAlpha.value)
                 .clip(CircleShape)
@@ -119,17 +126,16 @@ fun SameBeatSplashOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.samebeat_logo),
-                contentDescription = "SameBeat",
+            LiveSameBeatLogo(
+                state = LiveLogoState.PLAYING,
+                size = 112.dp,
+                showHaloRings = true,
                 modifier = Modifier
-                    .size(104.dp)
                     .scale(logoScale.value)
                     .alpha(logoAlpha.value)
-                    .clip(RoundedCornerShape(26.dp))
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = "SameBeat",

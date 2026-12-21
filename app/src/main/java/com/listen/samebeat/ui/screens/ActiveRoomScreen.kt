@@ -196,11 +196,13 @@ fun ActiveRoomScreen(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Centered Live Pill Top Bar: Back | [● 🔒 SB-7K2M9 • LIVE • 04:12] | Settings
+            // Centered Live Pill Top Bar: Back | [◎ 🔒 SB-7K2M9 • LIVE • 04:12] | Settings
             RoomTopBar(
                 roomCode = room.code,
                 elapsedSec = elapsedSec,
                 isPasswordProtected = room.isPasswordProtected,
+                isPlaying = isActuallyPlaying,
+                isBuffering = isBuffering,
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
                 onOpenSettings = onOpenSettings
@@ -320,6 +322,8 @@ private fun RoomTopBar(
     roomCode: String,
     elapsedSec: Long,
     isPasswordProtected: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
     onOpenSettings: () -> Unit
@@ -339,22 +343,22 @@ private fun RoomTopBar(
             )
         }
 
-        // Centered Live Room Pill: ● [🔒] SB-7K2 • LIVE • 04:12 (tap to share invite)
+        // Centered Live Room Pill: ◎ [🔒] SB-7K2M9 • LIVE • 04:12 (tap to share invite)
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(SameBeatColors.SurfaceCard)
                 .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
                 .clickable(onClick = onShareInvite)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .padding(horizontal = 13.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(SameBeatColors.AuroraEmerald)
+            com.listen.samebeat.ui.components.LiveSameBeatLogo(
+                size = 20.dp,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                showHaloRings = true
             )
             if (isPasswordProtected) {
                 Icon(
