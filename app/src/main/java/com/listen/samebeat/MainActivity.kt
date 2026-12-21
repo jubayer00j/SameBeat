@@ -70,12 +70,18 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 val userProfile by viewModel.userProfile.collectAsState()
+                val claimedUsername by viewModel.claimedUsername.collectAsState()
+                val usernameError by viewModel.usernameError.collectAsState()
+                val isClaimingUsername by viewModel.isClaimingUsername.collectAsState()
+                val showInitialUsernamePrompt by viewModel.showInitialUsernamePrompt.collectAsState()
                 val preferences by viewModel.preferences.collectAsState()
                 val ytMusicStatus by viewModel.ytMusicStatus.collectAsState()
                 val ytMusicError by viewModel.ytMusicError.collectAsState()
                 val isSyncingYtm by viewModel.isSyncingYtm.collectAsState()
                 val activeRoom by viewModel.activeRoom.collectAsState()
                 val userActiveRoomCode by viewModel.userActiveRoomCode.collectAsState()
+                val pendingRoomPassword by viewModel.pendingRoomPassword.collectAsState()
+                val pendingPasswordJoin by viewModel.pendingPasswordJoin.collectAsState()
                 val serverTimeOffsetMs by viewModel.serverTimeOffsetMs.collectAsState()
                 val recentRooms by viewModel.recentRooms.collectAsState()
                 val likedSongs by viewModel.likedSongs.collectAsState()
@@ -136,9 +142,15 @@ class MainActivity : ComponentActivity() {
                             composable(ROUTE_HOME) {
                                 HomeScreen(
                                     userProfile = userProfile,
+                                    claimedUsername = claimedUsername,
                                     preferences = preferences,
                                     activeRoom = activeRoom,
                                     userActiveRoomCode = userActiveRoomCode,
+                                    pendingRoomPassword = pendingRoomPassword,
+                                    pendingPasswordJoin = pendingPasswordJoin,
+                                    showInitialUsernamePrompt = showInitialUsernamePrompt,
+                                    usernameError = usernameError,
+                                    isClaimingUsername = isClaimingUsername,
                                     recentRooms = recentRooms,
                                     isBusy = isBusy,
                                     imageLoader = container.imageLoader,
@@ -152,6 +164,14 @@ class MainActivity : ComponentActivity() {
                                             navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
                                         }
                                     },
+                                    onSubmitRoomPassword = { code, password ->
+                                        viewModel.joinRoomByCode(code, providedPassword = password) {
+                                            navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                        }
+                                    },
+                                    onDismissPasswordDialog = viewModel::dismissPasswordJoinDialog,
+                                    onClaimUsername = { raw -> viewModel.claimUsername(raw) },
+                                    onDismissUsernamePrompt = viewModel::dismissInitialUsernamePrompt,
                                     onReturnToActiveRoom = { code ->
                                         if (activeRoom != null && activeRoom?.code == code) {
                                             navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
@@ -241,6 +261,9 @@ class MainActivity : ComponentActivity() {
                             composable(ROUTE_SETTINGS) {
                                 SettingsScreen(
                                     userProfile = userProfile,
+                                    claimedUsername = claimedUsername,
+                                    usernameError = usernameError,
+                                    isClaimingUsername = isClaimingUsername,
                                     preferences = preferences,
                                     ytMusicStatus = ytMusicStatus,
                                     activeRoom = activeRoom,
@@ -252,7 +275,8 @@ class MainActivity : ComponentActivity() {
                                         viewModel.leaveRoom()
                                         navController.popBackStack(ROUTE_HOME, inclusive = false)
                                     },
-                                    onUpdateDisplayName = viewModel::updateDisplayName,
+                                    onClaimUsername = { raw -> viewModel.claimUsername(raw) },
+                                    onClearUsernameError = viewModel::clearUsernameError,
                                     onOpenAuthModal = {
                                         viewModel.clearAuthFeedback()
                                         showAuthModal = true
@@ -263,7 +287,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDisconnectYouTubeMusic = viewModel::disconnectYouTubeMusic,
                                     onUpdatePreferences = viewModel::updatePreferences,
-                                    onSaveHostSettings = viewModel::saveRoomDefaults
+                                    onSaveHostSettings = { settings -> viewModel.saveRoomDefaults(settings) }
                                 )
                             }
 
@@ -279,7 +303,7 @@ class MainActivity : ComponentActivity() {
                     if (showAuthModal) {
                         AuthModalSheet(
                             isAnonymousGuest = userProfile.isAnonymous,
-                            defaultDisplayName = userProfile.displayName,
+                            defaultDisplayName = claimedUsername.ifBlank { userProfile.displayName },
                             isLoading = authLoading,
                             errorMessage = authError,
                             infoMessage = authInfo,

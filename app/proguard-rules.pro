@@ -11,6 +11,18 @@
 -keep class com.listen.samebeat.data.local.** { *; }
 -keep class com.listen.samebeat.data.stream.** { *; }
 
+# --- NewPipeExtractor + Mozilla Rhino JS Engine + NanoJson + Jsoup ---
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keep class com.grack.nanojson.** { *; }
+-keep class org.jsoup.** { *; }
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.mozilla.classfile.**
+-dontwarn org.schabi.newpipe.extractor.**
+-dontwarn org.jsoup.**
+-dontwarn org.slf4j.**
+
 # --- Firebase Realtime Database & Auth ---
 -keepattributes Exceptions
 -keepclassmembers class * {

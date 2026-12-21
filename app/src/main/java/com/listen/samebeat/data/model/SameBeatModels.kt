@@ -63,14 +63,23 @@ data class ChatMessage(
     val senderAvatar: String = "",
     val text: String = "",
     val timestampMs: Long = System.currentTimeMillis(),
-    val reactions: Map<String, List<String>> = emptyMap()
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val isSystemEvent: Boolean = false
+)
+
+data class MemberJoinedEvent(
+    val roomCode: String,
+    val uid: String,
+    val displayName: String,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 data class RoomState(
     val code: String = "",
-    val title: String = "Late Night Grooves",
+    val title: String = "Listening Room",
     val hostUid: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
+    val isPasswordProtected: Boolean = false,
     val currentTrack: Track? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
@@ -104,6 +113,7 @@ data class UserProfile(
     val uid: String = "local_guest",
     val email: String = "",
     val displayName: String = "Midnight Listener",
+    val username: String = "",
     val avatarUrl: String = "",
     val isAnonymous: Boolean = true,
     val provider: AuthProviderType = AuthProviderType.LOCAL_GUEST

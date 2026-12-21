@@ -22,11 +22,15 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -43,7 +47,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.listen.samebeat.MainActivity
 import com.listen.samebeat.R
 import com.listen.samebeat.SameBeatApp
+import com.listen.samebeat.data.model.MemberJoinedEvent
 import com.listen.samebeat.data.model.PlaybackMode
+import com.listen.samebeat.data.stream.StreamSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,8 +57,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Crash-hardened Media3 MediaSessionService keeping audio alive with screen off
- * across Android 8.1 (API 27) through Android 15+ (API 35).
+ * Foreground Media3 MediaSessionService with:
+ *  - DefaultHttpDataSource.Factory (matching User-Agent, cross-protocol redirects, Range seeking)
+ *  - Screen-off audio protection (PARTIAL_WAKE_LOCK, AudioFocus, Android 8.1+ & 14+ foreground compliance)
+ *  - Palette-colorized MediaStyle notification
+ *  - Real-time "Room Activity" notifications when new members join the room
  */
 @OptIn(UnstableApi::class)
 class SameBeatPlaybackService : MediaSessionService() {
@@ -70,7 +79,13 @@ class SameBeatPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureNotificationChannel()
+        ensureNotificationChannels()
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(StreamSource.DEFAULT_STREAM_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(25_000)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -78,6 +93,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             .build()
 
         val exoPlayer = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -158,11 +174,49 @@ class SameBeatPlaybackService : MediaSessionService() {
             }
         })
 
-        (application as? SameBeatApp)?.container?.playbackController?.attachService(this, exoPlayer)
+        val container = (application as? SameBeatApp)?.container
+        container?.playbackController?.attachService(this, exoPlayer)
+
+        // Real-time "User Joined" notifications even while minimized / screen-off (Spark plan, no Cloud Functions)
+        container?.roomSyncRepository?.let { repo ->
+            serviceScope.launch {
+                repo.memberJoinedEvents.collect { event ->
+                    showMemberJoinedNotification(event)
+                }
+            }
+        }
+    }
+
+    /**
+     * Loads a resolved StreamSource into ExoPlayer using a DefaultHttpDataSource.Factory
+     * configured with the exact matching User-Agent, headers, cross-protocol redirects, and Range support.
+     */
+    fun loadMediaWithHeaders(
+        mediaItem: MediaItem,
+        userAgent: String,
+        headers: Map<String, String>,
+        seekPositionMs: Long,
+        playWhenReady: Boolean
+    ) {
+        val exo = player ?: return
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT })
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(25_000)
+        if (headers.isNotEmpty()) {
+            httpFactory.setDefaultRequestProperties(headers)
+        }
+        val mediaSource = ProgressiveMediaSource.Factory(httpFactory).createMediaSource(mediaItem)
+        exo.setMediaSource(mediaSource)
+        exo.prepare()
+        if (seekPositionMs > 0L) {
+            exo.seekTo(seekPositionMs)
+        }
+        exo.playWhenReady = playWhenReady
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Always satisfy startForegroundService() contract immediately on Android 8.1+ and Android 14+
         promoteToForegroundSafely()
         intent?.action?.let { action ->
             handleServiceAction(action)
@@ -232,13 +286,7 @@ class SameBeatPlaybackService : MediaSessionService() {
 
     fun updatePlaybackNotification() {
         val session = mediaSession ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted && !isInForeground) return
-        }
+        if (!hasNotificationPermission() && !isInForeground) return
         val container = (application as? SameBeatApp)?.container
         val showNotif = container?.preferencesRepository?.preferences?.value?.playbackNotification ?: true
         if (!showNotif && player?.isPlaying != true) return
@@ -247,6 +295,39 @@ class SameBeatPlaybackService : MediaSessionService() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIFICATION_ID, notification)
         }
+    }
+
+    private fun showMemberJoinedNotification(event: MemberJoinedEvent) {
+        if (!hasNotificationPermission()) return
+        runCatching {
+            val openIntent = PendingIntent.getActivity(
+                this,
+                301,
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, CHANNEL_ROOM_ACTIVITY)
+                .setSmallIcon(R.drawable.ic_notification_samebeat)
+                .setContentTitle("Room Activity")
+                .setContentText("${event.displayName} joined ${event.roomCode}")
+                .setColor(Color.parseColor("#22D3EE"))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(openIntent)
+                .build()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(ROOM_ACTIVITY_NOTIF_BASE + (event.uid.hashCode() and 0xFF), notif)
+        }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun handleServiceAction(action: String) {
@@ -413,10 +494,10 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun ensureNotificationChannel() {
+    private fun ensureNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
+            val playbackChannel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.notification_channel_name),
                 NotificationManager.IMPORTANCE_LOW
@@ -425,7 +506,16 @@ class SameBeatPlaybackService : MediaSessionService() {
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            nm.createNotificationChannel(channel)
+            val activityChannel = NotificationChannel(
+                CHANNEL_ROOM_ACTIVITY,
+                "Room Activity",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Alerts when friends join your active SameBeat room"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(playbackChannel)
+            nm.createNotificationChannel(activityChannel)
         }
     }
 
@@ -457,7 +547,9 @@ class SameBeatPlaybackService : MediaSessionService() {
 
     companion object {
         const val CHANNEL_ID = "samebeat_playback_channel"
+        const val CHANNEL_ROOM_ACTIVITY = "samebeat_room_activity_channel"
         const val NOTIFICATION_ID = 7001
+        private const val ROOM_ACTIVITY_NOTIF_BASE = 7500
 
         const val ACTION_PREVIOUS = "com.listen.samebeat.action.PREVIOUS"
         const val ACTION_PLAY_PAUSE = "com.listen.samebeat.action.PLAY_PAUSE"

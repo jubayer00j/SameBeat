@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +76,9 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     userProfile: UserProfile,
+    claimedUsername: String,
+    usernameError: String?,
+    isClaimingUsername: Boolean,
     preferences: UserPreferences,
     ytMusicStatus: YtMusicStatus,
     activeRoom: RoomState?,
@@ -83,7 +87,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onInviteFriends: (String) -> Unit,
     onLeaveRoom: () -> Unit,
-    onUpdateDisplayName: (String) -> Unit,
+    onClaimUsername: (String) -> Unit,
+    onClearUsernameError: () -> Unit,
     onOpenAuthModal: () -> Unit,
     onSignOut: () -> Unit,
     onConnectYouTubeMusic: () -> Unit,
@@ -92,7 +97,10 @@ fun SettingsScreen(
     onSaveHostSettings: (HostSettings) -> Unit
 ) {
     val context = LocalContext.current
-    var editableName by remember(userProfile.displayName) { mutableStateOf(userProfile.displayName) }
+    val currentHandle = claimedUsername.ifBlank { userProfile.displayName }
+    var editableUsername by remember(claimedUsername, userProfile.displayName) {
+        mutableStateOf(claimedUsername.ifBlank { userProfile.displayName.lowercase().filter { it.isLetterOrDigit() || it == '_' } })
+    }
     var showLanguagePicker by remember { mutableStateOf(false) }
 
     val isBatteryExempt = remember(context) {
@@ -207,7 +215,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MemberAvatar(
-                            name = userProfile.displayName,
+                            name = currentHandle,
                             avatarUrl = userProfile.avatarUrl,
                             imageLoader = imageLoader,
                             size = 44.dp,
@@ -224,7 +232,7 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (userProfile.isAnonymous) "Upgrade anytime without losing history" else "Synced across devices",
+                                text = if (claimedUsername.isNotBlank()) "@$claimedUsername" else "Claim a unique username below",
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -256,47 +264,82 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    // Globally unique editable @username field
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(SameBeatColors.ElevatedSurface)
-                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                            .border(
+                                1.dp,
+                                if (!usernameError.isNullOrBlank()) SameBeatColors.DangerCoral else SameBeatColors.BorderSubtle,
+                                RoundedCornerShape(12.dp)
+                            )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Display name",
+                                text = "Unique username (3–20 chars: a-z, 0-9, _)",
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 11.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            BasicTextField(
-                                value = editableName,
-                                onValueChange = { if (it.length <= 28) editableName = it },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    color = SameBeatColors.PrimaryText,
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "@",
+                                    color = SameBeatColors.AuroraCyan,
                                     fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                                    fontWeight = FontWeight.Bold
+                                )
+                                BasicTextField(
+                                    value = editableUsername,
+                                    onValueChange = { next ->
+                                        if (next.length <= 20) {
+                                            editableUsername = next.lowercase().filter { it.isLetterOrDigit() || it == '_' }
+                                            if (!usernameError.isNullOrBlank()) onClearUsernameError()
+                                        }
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
-                        if (editableName.trim() != userProfile.displayName && editableName.isNotBlank()) {
+                        if (isClaimingUsername) {
+                            CircularProgressIndicator(
+                                color = SameBeatColors.AuroraCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else if (editableUsername.isNotBlank() && editableUsername != claimedUsername) {
                             IconButton(
-                                onClick = { onUpdateDisplayName(editableName) },
+                                onClick = { onClaimUsername(editableUsername) },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Save display name",
+                                    contentDescription = "Save username",
                                     tint = SameBeatColors.AuroraCyan
                                 )
                             }
                         }
+                    }
+
+                    if (!usernameError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = usernameError,
+                            color = SameBeatColors.DangerCoral,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
 
                     HorizontalDivider(

@@ -195,17 +195,33 @@ fun AuroraNowPlayingCard(
                         .blur(18.dp)
                 )
             }
-            // Subtle aurora sheen + dark bottom fade into frosted card surface
+            // High-contrast dark scrim so white title & artist stay crisp even on bright/sky album covers
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x22A78BFA),
-                                Color(0x2822D3EE),
-                                Color(0xCC0E1015),
+                                Color(0x33000000),
+                                Color(0x990E1015),
                                 SameBeatColors.SurfaceCard
+                            )
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Transparent
                             )
                         )
                     )

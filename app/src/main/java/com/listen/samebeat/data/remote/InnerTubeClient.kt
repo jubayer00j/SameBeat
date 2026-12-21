@@ -1,5 +1,6 @@
 package com.listen.samebeat.data.remote
 
+import android.util.Log
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -24,17 +25,23 @@ data class DiscoverCatalog(
     val likedSongs: List<Track>,
     val playlists: List<PlaylistSummary>,
     val listenAgain: List<Track>,
-    val isFromYouTubeMusic: Boolean
+    val isFromYouTubeMusic: Boolean,
+    val sectionErrors: Map<String, String> = emptyMap(),
+    val authExpired: Boolean = false
 )
 
 /**
  * Strictly private per-user YouTube Music InnerTube client.
- * Reads encrypted local cookies from [SecureCookieStore] and computes exact
- * SAPISIDHASH authorization headers to browse:
- *   - Liked songs: FEmusic_liked_videos
- *   - User playlists: FEmusic_library_playlists
- *   - History / Listen again: FEmusic_history
- * Never uploads cookies or personal library data to Firebase.
+ *
+ * Fixes:
+ *  - Dynamically fetches current INNERTUBE_CLIENT_VERSION and VISITOR_DATA from music.youtube.com
+ *    so X-YouTube-Client-Version always matches context.client.clientVersion.
+ *  - Sends all required WEB_REMIX headers (Content-Type: application/json, Origin, X-Origin,
+ *    X-YouTube-Client-Name: 67, X-YouTube-Client-Version, X-Goog-AuthUser: 0, X-Goog-Visitor-Id,
+ *    Authorization: SAPISIDHASH ..., and full Cookie header).
+ *  - Fails each library section independently (Liked songs, Playlists, Listen again) so one
+ *    bad browse call never wipes already-loaded sections or triggers a blocking banner.
+ *  - Parses and surfaces exact failing browseId + JSON error message on HTTP 400+.
  */
 class InnerTubeClient(
     private val cookieStore: SecureCookieStore,
@@ -44,9 +51,19 @@ class InnerTubeClient(
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    @Volatile
+    private var cachedClientVersion: String = FALLBACK_CLIENT_VERSION
+
+    @Volatile
+    private var cachedVisitorData: String? = null
+
+    @Volatile
+    private var lastBootstrapMs: Long = 0L
 
     suspend fun syncYouTubeMusicLibrary(): Result<DiscoverCatalog> = withContext(Dispatchers.IO) {
         val creds = cookieStore.getCredentials()
@@ -54,44 +71,94 @@ class InnerTubeClient(
                 DiscoverCatalog(emptyList(), emptyList(), emptyList(), isFromYouTubeMusic = false)
             )
 
-        try {
-            val liked = browseTracks("FEmusic_liked_videos", creds.rawCookieHeader, creds.sapisid)
-            val playlists = browsePlaylists(creds.rawCookieHeader, creds.sapisid)
-            val history = browseTracks("FEmusic_history", creds.rawCookieHeader, creds.sapisid)
+        // Ensure fresh dynamic WEB_REMIX clientVersion + visitorData from music.youtube.com HTML
+        ensureWebRemixBootstrap(creds.rawCookieHeader)
 
-            if (liked.isNotEmpty()) {
+        val sectionErrors = linkedMapOf<String, String>()
+        var authExpired = false
+
+        // 1. Liked songs (independent)
+        val liked: List<Track> = runCatching {
+            browseTracks("FEmusic_liked_videos", creds.rawCookieHeader, creds.sapisid)
+        }.onFailure { err ->
+            Log.w(TAG, "Liked songs sync failed: ${err.message}", err)
+            if (err is AuthExpiredException) authExpired = true
+            else sectionErrors["liked"] = err.message ?: "Liked songs failed"
+        }.getOrDefault(emptyList())
+
+        // 2. User playlists (independent, with fallback browseId if FEmusic_library_playlists returns 400)
+        val playlists: List<PlaylistSummary> = runCatching {
+            browsePlaylists("FEmusic_library_playlists", creds.rawCookieHeader, creds.sapisid)
+        }.recoverCatching { firstErr ->
+            if (firstErr is AuthExpiredException) throw firstErr
+            Log.w(TAG, "FEmusic_library_playlists failed (${firstErr.message}); trying FEmusic_liked_playlists")
+            browsePlaylists("FEmusic_liked_playlists", creds.rawCookieHeader, creds.sapisid)
+        }.onFailure { err ->
+            Log.w(TAG, "Playlists sync failed: ${err.message}", err)
+            if (err is AuthExpiredException) authExpired = true
+            else sectionErrors["playlists"] = err.message ?: "Playlists failed"
+        }.getOrDefault(emptyList())
+
+        // 3. History / Listen again (independent, with fallback to FEmusic_home if FEmusic_history fails)
+        val history: List<Track> = runCatching {
+            browseTracks("FEmusic_history", creds.rawCookieHeader, creds.sapisid)
+        }.recoverCatching { firstErr ->
+            if (firstErr is AuthExpiredException) throw firstErr
+            Log.w(TAG, "FEmusic_history failed (${firstErr.message}); trying FEmusic_home")
+            browseTracks("FEmusic_home", creds.rawCookieHeader, creds.sapisid)
+        }.onFailure { err ->
+            Log.w(TAG, "History sync failed: ${err.message}", err)
+            if (err is AuthExpiredException) authExpired = true
+            else sectionErrors["history"] = err.message ?: "Listen again failed"
+        }.getOrDefault(emptyList())
+
+        if (liked.isNotEmpty()) {
+            runCatching {
                 likedSongDao.clearAll()
                 likedSongDao.upsertAll(
                     liked.map { LikedSongEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs) }
                 )
             }
-            if (history.isNotEmpty()) {
+        }
+        if (history.isNotEmpty()) {
+            runCatching {
                 listenAgainDao.upsertAll(
                     history.take(24).map { ListenAgainEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs) }
                 )
             }
-
-            Result.success(
-                DiscoverCatalog(
-                    likedSongs = liked,
-                    playlists = playlists,
-                    listenAgain = history,
-                    isFromYouTubeMusic = true
-                )
-            )
-        } catch (e: AuthExpiredException) {
-            cookieStore.markExpired()
-            Result.failure(e)
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+
+        val loadedAnything = liked.isNotEmpty() || playlists.isNotEmpty() || history.isNotEmpty()
+        if (authExpired && !loadedAnything) {
+            cookieStore.markExpired()
+            return@withContext Result.failure(
+                AuthExpiredException("YouTube Music session expired. Tap Reconnect.")
+            )
+        }
+
+        Result.success(
+            DiscoverCatalog(
+                likedSongs = liked,
+                playlists = playlists,
+                listenAgain = history,
+                isFromYouTubeMusic = true,
+                sectionErrors = sectionErrors,
+                authExpired = authExpired && !loadedAnything
+            )
+        )
     }
 
     suspend fun fetchPlaylistTracks(browseId: String): Result<List<Track>> = withContext(Dispatchers.IO) {
         val creds = cookieStore.getCredentials()
             ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music to open playlists."))
+        ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
-            val tracks = browseTracks(browseId, creds.rawCookieHeader, creds.sapisid)
+            val normalizedBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("RD") || browseId.startsWith("OL")) {
+                "VL$browseId"
+            } else {
+                browseId
+            }
+            val tracks = browseTracks(normalizedBrowseId, creds.rawCookieHeader, creds.sapisid)
             Result.success(tracks)
         } catch (e: AuthExpiredException) {
             cookieStore.markExpired()
@@ -106,16 +173,18 @@ class InnerTubeClient(
         if (clean.isEmpty()) return@withContext Result.success(emptyList())
 
         val creds = cookieStore.getCredentials()
+        ensureWebRemixBootstrap(creds?.rawCookieHeader)
+
         val payload = JsonObject().apply {
             add("context", buildInnerTubeContext())
             addProperty("query", clean)
-            // Song filter parameter on YouTube Music InnerTube search
             addProperty("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")
         }
 
         try {
             val responseJson = postInnerTube(
                 endpoint = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                operationLabel = "search($clean)",
                 payload = payload,
                 cookieHeader = creds?.rawCookieHeader,
                 sapisid = creds?.sapisid,
@@ -130,6 +199,38 @@ class InnerTubeClient(
         }
     }
 
+    /**
+     * Fetches music.youtube.com HTML once per hour to keep INNERTUBE_CLIENT_VERSION and VISITOR_DATA
+     * completely up-to-date for WEB_REMIX calls (prevents HTTP 400 invalid client version errors).
+     */
+    private fun ensureWebRemixBootstrap(cookieHeader: String?) {
+        val now = System.currentTimeMillis()
+        if (now - lastBootstrapMs < 60 * 60 * 1000L && !cachedVisitorData.isNullOrBlank()) return
+        runCatching {
+            val reqBuilder = Request.Builder()
+                .url("$ORIGIN/")
+                .get()
+                .header("User-Agent", WEB_USER_AGENT)
+                .header("Accept-Language", "${Locale.getDefault().language},en;q=0.9")
+            if (!cookieHeader.isNullOrBlank()) {
+                reqBuilder.header("Cookie", cookieHeader)
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val html = response.body?.string().orEmpty()
+                if (html.isNotEmpty()) {
+                    CLIENT_VERSION_REGEX.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                        cachedClientVersion = it
+                    }
+                    VISITOR_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                        cachedVisitorData = it
+                    }
+                    lastBootstrapMs = now
+                    Log.d(TAG, "Bootstrapped WEB_REMIX clientVersion=$cachedClientVersion hasVisitor=${!cachedVisitorData.isNullOrBlank()}")
+                }
+            }
+        }
+    }
+
     private fun browseTracks(browseId: String, cookieHeader: String, sapisid: String): List<Track> {
         val payload = JsonObject().apply {
             add("context", buildInnerTubeContext())
@@ -137,6 +238,7 @@ class InnerTubeClient(
         }
         val json = postInnerTube(
             endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            operationLabel = browseId,
             payload = payload,
             cookieHeader = cookieHeader,
             sapisid = sapisid,
@@ -145,13 +247,14 @@ class InnerTubeClient(
         return extractTracksFromJson(json).distinctBy { it.id }
     }
 
-    private fun browsePlaylists(cookieHeader: String, sapisid: String): List<PlaylistSummary> {
+    private fun browsePlaylists(browseId: String, cookieHeader: String, sapisid: String): List<PlaylistSummary> {
         val payload = JsonObject().apply {
             add("context", buildInnerTubeContext())
-            addProperty("browseId", "FEmusic_library_playlists")
+            addProperty("browseId", browseId)
         }
         val json = postInnerTube(
             endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            operationLabel = browseId,
             payload = payload,
             cookieHeader = cookieHeader,
             sapisid = sapisid,
@@ -162,24 +265,32 @@ class InnerTubeClient(
 
     private fun postInnerTube(
         endpoint: String,
+        operationLabel: String,
         payload: JsonObject,
         cookieHeader: String?,
         sapisid: String?,
         requireAuthenticated: Boolean
     ): JsonObject {
+        val activeClientVersion = cachedClientVersion
+        val visitor = cachedVisitorData
+
         val requestBuilder = Request.Builder()
             .url(endpoint)
             .post(payload.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
             .header("User-Agent", WEB_USER_AGENT)
             .header("Accept", "*/*")
             .header("Accept-Language", "${Locale.getDefault().language},en;q=0.9")
             .header("Origin", ORIGIN)
             .header("X-Origin", ORIGIN)
             .header("Referer", "$ORIGIN/")
-            .header("X-Goog-AuthUser", "0")
             .header("X-YouTube-Client-Name", "67")
-            .header("X-YouTube-Client-Version", CLIENT_VERSION)
+            .header("X-YouTube-Client-Version", activeClientVersion)
+            .header("X-Goog-AuthUser", "0")
 
+        if (!visitor.isNullOrBlank()) {
+            requestBuilder.header("X-Goog-Visitor-Id", visitor)
+        }
         if (!cookieHeader.isNullOrBlank() && !sapisid.isNullOrBlank()) {
             requestBuilder
                 .header("Cookie", cookieHeader)
@@ -188,32 +299,55 @@ class InnerTubeClient(
 
         httpClient.newCall(requestBuilder.build()).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
+            val parsedErrorMsg = extractErrorMessage(bodyStr)
+
             if (response.code == 401 || response.code == 403) {
-                throw AuthExpiredException("YouTube Music session expired (HTTP ${response.code}). Tap Reconnect.")
+                val detail = "[$operationLabel] HTTP ${response.code}: ${parsedErrorMsg ?: "Session expired"}"
+                Log.w(TAG, detail)
+                throw AuthExpiredException(detail)
             }
             if (!response.isSuccessful) {
-                throw IllegalStateException("YouTube Music request failed (HTTP ${response.code}).")
+                val detail = "[$operationLabel] HTTP ${response.code}: ${parsedErrorMsg ?: bodyStr.take(180)}"
+                Log.w(TAG, detail)
+                throw InnerTubeBrowseException(operationLabel, response.code, parsedErrorMsg ?: "HTTP ${response.code}")
             }
+
             val parsed = runCatching { JsonParser.parseString(bodyStr).asJsonObject }
-                .getOrElse { throw IllegalStateException("Invalid response received from YouTube Music.") }
+                .getOrElse { throw IllegalStateException("[$operationLabel] Invalid JSON from YouTube Music.") }
+
+            // Refresh visitorData if InnerTube returned a fresher one
+            parsed.getAsJsonObject("responseContext")?.get("visitorData")?.asString?.takeIf { it.isNotBlank() }?.let {
+                cachedVisitorData = it
+            }
 
             val errorObj = parsed.getAsJsonObject("error")
             if (errorObj != null) {
                 val status = errorObj.get("status")?.asString.orEmpty()
                 val code = errorObj.get("code")?.asInt ?: 0
+                val msg = errorObj.get("message")?.asString ?: status
                 if (code == 401 || code == 403 || status == "UNAUTHENTICATED" || status == "PERMISSION_DENIED") {
-                    throw AuthExpiredException("YouTube Music authentication expired. Tap Reconnect.")
+                    throw AuthExpiredException("[$operationLabel] $msg")
                 }
-                val msg = errorObj.get("message")?.asString ?: "YouTube Music error ($status)"
-                throw IllegalStateException(msg)
+                throw InnerTubeBrowseException(operationLabel, code, msg)
             }
 
             if (requireAuthenticated && isLoggedOutResponse(parsed)) {
-                throw AuthExpiredException("YouTube Music sign-in session expired. Tap Reconnect.")
+                throw AuthExpiredException("[$operationLabel] YouTube Music session logged out. Tap Reconnect.")
             }
 
             return parsed
         }
+    }
+
+    private fun extractErrorMessage(bodyStr: String): String? {
+        if (bodyStr.isBlank()) return null
+        return runCatching {
+            val obj = JsonParser.parseString(bodyStr).asJsonObject
+            val err = obj.getAsJsonObject("error") ?: return null
+            val status = err.get("status")?.asString
+            val message = err.get("message")?.asString
+            listOfNotNull(status, message).joinToString(" - ").takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     private fun isLoggedOutResponse(json: JsonObject): Boolean {
@@ -241,9 +375,12 @@ class InnerTubeClient(
         return JsonObject().apply {
             add("client", JsonObject().apply {
                 addProperty("clientName", "WEB_REMIX")
-                addProperty("clientVersion", CLIENT_VERSION)
+                addProperty("clientVersion", cachedClientVersion)
                 addProperty("hl", hl)
                 addProperty("gl", gl)
+                cachedVisitorData?.takeIf { it.isNotBlank() }?.let {
+                    addProperty("visitorData", it)
+                }
             })
         }
     }
@@ -269,7 +406,7 @@ class InnerTubeClient(
                     ?.getAsJsonObject("browseEndpoint")
                     ?.get("browseId")?.asString ?: return@let
                 if (!browseId.startsWith("VL") && !browseId.startsWith("FE") && !browseId.startsWith("MPRE")) return@let
-                if (browseId == "FEmusic_library_playlists") return@let
+                if (browseId == "FEmusic_library_playlists" || browseId == "FEmusic_liked_playlists") return@let
                 val title = readRunsText(twoRow.getAsJsonObject("title")) ?: return@let
                 val subtitle = readRunsText(twoRow.getAsJsonObject("subtitle")).orEmpty()
                 val thumb = readThumbnailUrl(twoRow)
@@ -412,11 +549,21 @@ class InnerTubeClient(
 
     class AuthExpiredException(message: String) : Exception(message)
 
+    class InnerTubeBrowseException(
+        val browseId: String,
+        val httpCode: Int,
+        val detail: String
+    ) : Exception("[$browseId] HTTP $httpCode: $detail")
+
     companion object {
+        private const val TAG = "SameBeatInnerTube"
         private const val ORIGIN = "https://music.youtube.com"
-        private const val CLIENT_VERSION = "1.20260401.01.00"
+        private const val FALLBACK_CLIENT_VERSION = "1.20250317.01.00"
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+
+        private val CLIENT_VERSION_REGEX = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
+        private val VISITOR_DATA_REGEX = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
 
         fun buildSapisidHashHeader(
             sapisid: String,

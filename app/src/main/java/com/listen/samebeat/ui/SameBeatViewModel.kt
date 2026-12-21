@@ -18,6 +18,8 @@ import com.listen.samebeat.data.model.UserProfile
 import com.listen.samebeat.data.model.YtMusicStatus
 import com.listen.samebeat.data.remote.AlreadyInRoomException
 import com.listen.samebeat.data.remote.AuthResult
+import com.listen.samebeat.data.remote.InvalidRoomPasswordException
+import com.listen.samebeat.data.remote.PasswordRequiredException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +29,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class PendingPasswordJoin(
+    val roomCode: String,
+    val roomTitle: String,
+    val errorMessage: String? = null
+)
 
 class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() {
 
@@ -62,6 +70,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _ytMusicError = MutableStateFlow<String?>(null)
     val ytMusicError: StateFlow<String?> = _ytMusicError.asStateFlow()
 
+    private val _ytSectionNotes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val ytSectionNotes: StateFlow<Map<String, String>> = _ytSectionNotes.asStateFlow()
+
     private val _isSyncingYtm = MutableStateFlow(false)
     val isSyncingYtm: StateFlow<Boolean> = _isSyncingYtm.asStateFlow()
 
@@ -92,11 +103,33 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _authLoading = MutableStateFlow(false)
     val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
 
+    // Password-protected room creation & join state
+    private val _pendingRoomPassword = MutableStateFlow<String?>(null)
+    val pendingRoomPassword: StateFlow<String?> = _pendingRoomPassword.asStateFlow()
+
+    private val _pendingPasswordJoin = MutableStateFlow<PendingPasswordJoin?>(null)
+    val pendingPasswordJoin: StateFlow<PendingPasswordJoin?> = _pendingPasswordJoin.asStateFlow()
+
+    // Globally unique username state
+    private val _claimedUsername = MutableStateFlow("")
+    val claimedUsername: StateFlow<String> = _claimedUsername.asStateFlow()
+
+    private val _usernameError = MutableStateFlow<String?>(null)
+    val usernameError: StateFlow<String?> = _usernameError.asStateFlow()
+
+    private val _isClaimingUsername = MutableStateFlow(false)
+    val isClaimingUsername: StateFlow<Boolean> = _isClaimingUsername.asStateFlow()
+
+    private val _showInitialUsernamePrompt = MutableStateFlow(false)
+    val showInitialUsernamePrompt: StateFlow<Boolean> = _showInitialUsernamePrompt.asStateFlow()
+
     private var searchJob: Job? = null
+    private var initialUsernamePromptChecked = false
 
     init {
         observeCachedLibrary()
-        observeUserActiveRoomPointer()
+        observeUserActiveRoomAndUsername()
+        observeMemberJoinedEvents()
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibrary()
         }
@@ -110,12 +143,31 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    private fun observeUserActiveRoomPointer() {
+    private fun observeUserActiveRoomAndUsername() {
         viewModelScope.launch {
             userProfile.collect { profile ->
                 if (profile.uid.isNotBlank()) {
                     container.roomSyncRepository.observeUserActiveRoom(profile.uid)
+                    val remoteUsername = container.usernameRepository.fetchUsernameForUser(profile.uid)
+                    if (!remoteUsername.isNullOrBlank()) {
+                        _claimedUsername.value = remoteUsername
+                        if (preferences.value.displayName != remoteUsername) {
+                            container.preferencesRepository.update { it.copy(displayName = remoteUsername) }
+                        }
+                        _showInitialUsernamePrompt.value = false
+                    } else if (!initialUsernamePromptChecked && container.firebaseManager.isAvailable) {
+                        initialUsernamePromptChecked = true
+                        _showInitialUsernamePrompt.value = true
+                    }
                 }
+            }
+        }
+    }
+
+    private fun observeMemberJoinedEvents() {
+        viewModelScope.launch {
+            container.roomSyncRepository.memberJoinedEvents.collect { event ->
+                _snackbarMessage.value = "${event.displayName} joined ${event.roomCode}"
             }
         }
     }
@@ -123,22 +175,71 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private fun observeCachedLibrary() {
         viewModelScope.launch {
             container.database.likedSongDao().observeAll().collect { cached ->
-                if (ytMusicStatus.value == YtMusicStatus.CONNECTED || cached.isNotEmpty()) {
+                if (cached.isNotEmpty() && _likedSongs.value.isEmpty()) {
                     _likedSongs.value = cached.map { it.toTrack() }
                 }
             }
         }
         viewModelScope.launch {
             container.database.listenAgainDao().observeAll().collect { cached ->
-                _listenAgain.value = cached.map { it.toTrack() }
+                if (cached.isNotEmpty()) {
+                    val existingIds = _listenAgain.value.map { it.id }.toSet()
+                    val merged = (_listenAgain.value + cached.map { it.toTrack() }.filterNot { it.id in existingIds })
+                        .take(24)
+                    _listenAgain.value = merged
+                }
             }
         }
     }
 
-    fun calculateRoomElapsedSec(room: RoomState): Long =
-        container.roomSyncRepository.calculateRoomElapsedSec(room)
+    fun setPendingRoomPassword(password: String?) {
+        _pendingRoomPassword.value = password?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
-    fun startNewRoom(roomTitle: String = "", onOpened: () -> Unit) {
+    fun dismissPasswordJoinDialog() {
+        _pendingPasswordJoin.value = null
+    }
+
+    fun dismissInitialUsernamePrompt() {
+        _showInitialUsernamePrompt.value = false
+    }
+
+    fun clearUsernameError() {
+        _usernameError.value = null
+    }
+
+    fun claimUsername(rawUsername: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isClaimingUsername.value = true
+            _usernameError.value = null
+            try {
+                val user = container.authRepository.ensureSignedInForRoom()
+                val res = container.usernameRepository.claimUsername(
+                    rawUsername = rawUsername,
+                    uid = user.uid,
+                    previousUsername = _claimedUsername.value
+                )
+                res.onSuccess { claimed ->
+                    _claimedUsername.value = claimed
+                    container.authRepository.updateDisplayName(claimed)
+                    container.roomSyncRepository.updateCurrentMemberDisplayName(user.uid, claimed)
+                    _showInitialUsernamePrompt.value = false
+                    _snackbarMessage.value = "Username updated to @$claimed"
+                    onSuccess()
+                }.onFailure { err ->
+                    _usernameError.value = err.message ?: "Unable to claim username"
+                }
+            } finally {
+                _isClaimingUsername.value = false
+            }
+        }
+    }
+
+    fun startNewRoom(
+        roomTitle: String = "",
+        roomPassword: String? = _pendingRoomPassword.value,
+        onOpened: () -> Unit
+    ) {
         val currentCode = activeRoom.value?.code ?: userActiveRoomCode.value
         if (!currentCode.isNullOrBlank()) {
             _snackbarMessage.value = "You're already in room $currentCode. Leave it first to start a new room."
@@ -148,12 +249,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             _isBusy.value = true
             try {
                 val user = container.authRepository.ensureSignedInForRoom()
+                val effectiveUser = user.copy(
+                    username = _claimedUsername.value,
+                    displayName = _claimedUsername.value.ifBlank { user.displayName }
+                )
                 val defaults = container.preferencesRepository.getDefaultHostSettings()
-                val title = roomTitle.ifBlank { "${user.displayName}'s Room" }
+                val title = roomTitle.ifBlank { "${effectiveUser.displayName}'s Room" }
                 val result = container.roomSyncRepository.createRoom(
                     title = title,
-                    user = user,
-                    hostSettings = defaults
+                    user = effectiveUser,
+                    hostSettings = defaults,
+                    roomPassword = roomPassword
                 )
                 result.onSuccess {
                     onOpened()
@@ -169,17 +275,47 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    fun joinRoomByCode(code: String, onJoined: () -> Unit) {
+    fun joinRoomByCode(code: String, providedPassword: String? = null, onJoined: () -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
             try {
                 val user = container.authRepository.ensureSignedInForRoom()
+                val effectiveUser = user.copy(
+                    username = _claimedUsername.value,
+                    displayName = _claimedUsername.value.ifBlank { user.displayName }
+                )
                 val preferRemote = preferences.value.remoteMode
-                val result = container.roomSyncRepository.joinRoom(code, user, preferRemote)
+                val result = container.roomSyncRepository.joinRoom(
+                    rawCode = code,
+                    user = effectiveUser,
+                    preferRemoteMode = preferRemote,
+                    providedPassword = providedPassword
+                )
                 result.onSuccess {
+                    _pendingPasswordJoin.value = null
                     onJoined()
                 }.onFailure { err ->
-                    _snackbarMessage.value = err.localizedMessage ?: "Couldn't join room."
+                    when (err) {
+                        is PasswordRequiredException -> {
+                            _pendingPasswordJoin.value = PendingPasswordJoin(
+                                roomCode = err.roomCode,
+                                roomTitle = err.roomTitle,
+                                errorMessage = null
+                            )
+                        }
+                        is InvalidRoomPasswordException -> {
+                            val existing = _pendingPasswordJoin.value
+                            _pendingPasswordJoin.value = PendingPasswordJoin(
+                                roomCode = existing?.roomCode ?: container.roomSyncRepository.normalizeRoomCode(code),
+                                roomTitle = existing?.roomTitle ?: "Protected Room",
+                                errorMessage = err.message ?: "Incorrect room password"
+                            )
+                        }
+                        else -> {
+                            _pendingPasswordJoin.value = null
+                            _snackbarMessage.value = err.localizedMessage ?: "Couldn't join room."
+                        }
+                    }
                 }
             } finally {
                 _isBusy.value = false
@@ -198,23 +334,21 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    fun saveRoomDefaults(settings: HostSettings) {
+    fun saveRoomDefaults(settings: HostSettings, roomPassword: String? = _pendingRoomPassword.value) {
         container.preferencesRepository.saveRoomDefaults(settings)
+        _pendingRoomPassword.value = roomPassword?.trim()?.takeIf { it.isNotEmpty() }
         if (activeRoom.value != null) {
             container.roomSyncRepository.updateHostSettings(settings)
         }
-        _snackbarMessage.value = "Room defaults saved"
+        _snackbarMessage.value = if (_pendingRoomPassword.value != null) {
+            "Room defaults & password protection saved"
+        } else {
+            "Room defaults saved"
+        }
     }
 
     fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
         container.preferencesRepository.update(transform)
-    }
-
-    fun updateDisplayName(name: String) {
-        viewModelScope.launch {
-            container.authRepository.updateDisplayName(name)
-            _snackbarMessage.value = "Display name updated"
-        }
     }
 
     // Playback & Queue actions
@@ -232,13 +366,15 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun moveTrackInQueue(fromIndex: Int, toIndex: Int) = container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
 
     fun playTrackNow(track: Track) {
-        container.roomSyncRepository.playTrackNow(track.copy(addedBy = userProfile.value.displayName))
-        _snackbarMessage.value = "Now playing ${track.title}"
+        val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+        container.roomSyncRepository.playTrackNow(track.copy(addedBy = addedBy))
+        _snackbarMessage.value = "Loading ${track.title}..."
     }
 
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
+        val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
         container.roomSyncRepository.addTrackToQueue(
-            track = track.copy(addedBy = userProfile.value.displayName),
+            track = track.copy(addedBy = addedBy),
             playNext = playNext
         )
         _snackbarMessage.value = if (playNext) "Playing ${track.title} next" else "Added ${track.title} to queue"
@@ -260,7 +396,6 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     _snackbarMessage.value = "Queued ${tracks.size.coerceAtMost(16)} tracks from ${playlist.title}"
                 }
             }.onFailure { err ->
-                _ytMusicError.value = err.localizedMessage
                 _snackbarMessage.value = err.localizedMessage ?: "Couldn't load playlist"
             }
         }
@@ -268,7 +403,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     // Chat & Emoji actions
     fun sendChatMessage(text: String) {
-        container.roomSyncRepository.sendChatMessage(text, userProfile.value)
+        val effectiveUser = userProfile.value.copy(
+            username = _claimedUsername.value,
+            displayName = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+        )
+        container.roomSyncRepository.sendChatMessage(text, effectiveUser)
     }
 
     fun toggleReaction(messageId: String, emoji: String) {
@@ -309,24 +448,40 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
+    /**
+     * Independent per-section YouTube Music refresh:
+     * Updates each section only when new items arrive so one bad section NEVER wipes
+     * already-loaded Liked songs or Listen again items or shows a blocking error banner.
+     */
     fun refreshYouTubeMusicLibrary() {
         viewModelScope.launch {
             _isSyncingYtm.value = true
             _ytMusicError.value = null
+            _ytSectionNotes.value = emptyMap()
             val result = container.innerTubeClient.syncYouTubeMusicLibrary()
             _isSyncingYtm.value = false
             result.onSuccess { catalog ->
                 if (catalog.isFromYouTubeMusic) {
-                    _likedSongs.value = catalog.likedSongs
-                    _playlists.value = catalog.playlists
+                    if (catalog.likedSongs.isNotEmpty()) {
+                        _likedSongs.value = catalog.likedSongs
+                    }
+                    if (catalog.playlists.isNotEmpty()) {
+                        _playlists.value = catalog.playlists
+                    }
                     if (catalog.listenAgain.isNotEmpty()) {
                         _listenAgain.value = catalog.listenAgain
                     }
-                    if (catalog.likedSongs.isEmpty() && catalog.playlists.isEmpty() && catalog.listenAgain.isEmpty()) {
-                        _ytMusicError.value = "Connected, but no library items were returned. Try Reconnect if your session changed."
+                    _ytSectionNotes.value = catalog.sectionErrors
+                    // Only surface a top-level error banner if NOTHING loaded at all
+                    val nothingLoaded = _likedSongs.value.isEmpty() &&
+                        _playlists.value.isEmpty() &&
+                        _listenAgain.value.isEmpty()
+                    if (nothingLoaded && catalog.sectionErrors.isNotEmpty()) {
+                        _ytMusicError.value = catalog.sectionErrors.values.first()
                     }
                 }
             }.onFailure { err ->
+                // True auth expiration or total network failure
                 _ytMusicError.value = err.localizedMessage ?: "Couldn't load YouTube Music library."
                 _snackbarMessage.value = _ytMusicError.value
             }
@@ -337,6 +492,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         val saved = container.secureCookieStore.saveFromCookieHeader(cookieHeader)
         if (saved) {
             _ytMusicError.value = null
+            _ytSectionNotes.value = emptyMap()
             _snackbarMessage.value = "YouTube Music: Connected"
             refreshYouTubeMusicLibrary()
         }
@@ -348,6 +504,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         _likedSongs.value = emptyList()
         _playlists.value = emptyList()
         _ytMusicError.value = null
+        _ytSectionNotes.value = emptyMap()
         viewModelScope.launch {
             runCatching { container.database.likedSongDao().clearAll() }
         }
@@ -422,6 +579,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun signOut() {
         container.authRepository.signOut()
+        _claimedUsername.value = ""
         _snackbarMessage.value = "Signed out — switched to Guest mode"
     }
 

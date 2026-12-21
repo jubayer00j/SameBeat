@@ -12,14 +12,14 @@ import com.listen.samebeat.data.remote.AuthRepository
 import com.listen.samebeat.data.remote.FirebaseManager
 import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.data.remote.RoomSyncRepository
-import com.listen.samebeat.data.stream.FallbackStreamExtractor
+import com.listen.samebeat.data.remote.UsernameRepository
 import com.listen.samebeat.data.stream.StreamExtractor
+import com.listen.samebeat.data.stream.YouTubeStreamExtractor
 import com.listen.samebeat.emoji.EmojiFontProvider
 import com.listen.samebeat.playback.PlaybackController
 
 /**
  * Lightweight dependency container optimized for low memory footprint on Android 8.1+ (3 GB RAM).
- * To plug in a custom audio/video stream extractor, replace [streamExtractor] below.
  */
 class SameBeatContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -51,6 +51,7 @@ class SameBeatContainer(context: Context) {
         firebaseManager = firebaseManager,
         preferencesRepository = preferencesRepository
     )
+    val usernameRepository: UsernameRepository = UsernameRepository(firebaseManager)
     val roomSyncRepository: RoomSyncRepository = RoomSyncRepository(
         firebaseManager = firebaseManager,
         recentRoomDao = database.recentRoomDao()
@@ -61,10 +62,7 @@ class SameBeatContainer(context: Context) {
         listenAgainDao = database.listenAgainDao()
     )
 
-    /**
-     * Plug in your custom StreamExtractor implementation here when ready.
-     */
-    val streamExtractor: StreamExtractor = FallbackStreamExtractor(appContext)
+    val streamExtractor: StreamExtractor = YouTubeStreamExtractor()
 
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,

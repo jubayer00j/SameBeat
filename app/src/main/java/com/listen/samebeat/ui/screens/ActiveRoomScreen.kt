@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
@@ -174,10 +175,11 @@ fun ActiveRoomScreen(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Centered Live Pill Top Bar: Back | [● SB-7K2 • LIVE • 04:12] | Settings
+            // Centered Live Pill Top Bar: Back | [● 🔒 SB-7K2 • LIVE • 04:12] | Settings
             RoomTopBar(
                 roomCode = room.code,
                 elapsedSec = elapsedSec,
+                isPasswordProtected = room.isPasswordProtected,
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
                 onOpenSettings = onOpenSettings
@@ -285,6 +287,7 @@ fun ActiveRoomScreen(
 private fun RoomTopBar(
     roomCode: String,
     elapsedSec: Long,
+    isPasswordProtected: Boolean,
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
     onOpenSettings: () -> Unit
@@ -304,7 +307,7 @@ private fun RoomTopBar(
             )
         }
 
-        // Centered Live Room Pill: ● SB-7K2 • LIVE • 04:12 (tap to share invite)
+        // Centered Live Room Pill: ● [🔒] SB-7K2 • LIVE • 04:12 (tap to share invite)
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
@@ -313,7 +316,7 @@ private fun RoomTopBar(
                 .clickable(onClick = onShareInvite)
                 .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -321,6 +324,14 @@ private fun RoomTopBar(
                     .clip(CircleShape)
                     .background(SameBeatColors.AuroraEmerald)
             )
+            if (isPasswordProtected) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Password protected room",
+                    tint = SameBeatColors.AuroraCyan,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
             Text(
                 text = "$roomCode • LIVE • ${formatElapsedTimer(elapsedSec)}",
                 color = SameBeatColors.PrimaryText,
@@ -700,7 +711,7 @@ private fun DiscoverTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Search Bar
@@ -1449,6 +1460,28 @@ private fun ChatMessageRow(
     onToggleQuickReactBar: () -> Unit,
     onReact: (String) -> Unit
 ) {
+    if (message.isSystemEvent) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = message.text,
+                color = SameBeatColors.SecondaryText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(SameBeatColors.SurfaceCard)
+                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+        return
+    }
+
     val isJumboEmoji = remember(message.text) { EmojiTextUtils.isJumboEmojiMessage(message.text) }
     val styledMessage = remember(message.text, emojiFontFamily) {
         EmojiTextUtils.buildEmojiAnnotatedString(message.text, emojiFontFamily)

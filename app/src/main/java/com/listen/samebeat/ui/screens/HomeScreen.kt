@@ -29,19 +29,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,6 +66,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +79,7 @@ import com.listen.samebeat.data.model.RecentRoomItem
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.UserPreferences
 import com.listen.samebeat.data.model.UserProfile
+import com.listen.samebeat.ui.PendingPasswordJoin
 import com.listen.samebeat.ui.components.MemberAvatar
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatRelativeTime
@@ -77,17 +89,27 @@ import com.listen.samebeat.ui.theme.SameBeatColors
 @Composable
 fun HomeScreen(
     userProfile: UserProfile,
+    claimedUsername: String,
     preferences: UserPreferences,
     activeRoom: RoomState?,
     userActiveRoomCode: String?,
+    pendingRoomPassword: String?,
+    pendingPasswordJoin: PendingPasswordJoin?,
+    showInitialUsernamePrompt: Boolean,
+    usernameError: String?,
+    isClaimingUsername: Boolean,
     recentRooms: List<RecentRoomItem>,
     isBusy: Boolean,
     imageLoader: ImageLoader,
     onStartRoom: () -> Unit,
     onJoinRoom: (String) -> Unit,
+    onSubmitRoomPassword: (String, String) -> Unit,
+    onDismissPasswordDialog: () -> Unit,
+    onClaimUsername: (String) -> Unit,
+    onDismissUsernamePrompt: () -> Unit,
     onReturnToActiveRoom: (String) -> Unit,
     onLeaveActiveRoom: () -> Unit,
-    onSaveRoomDefaults: (HostSettings) -> Unit,
+    onSaveRoomDefaults: (HostSettings, String?) -> Unit,
     onDeleteRecentRoom: (String) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -95,6 +117,7 @@ fun HomeScreen(
     var showDefaultsSheet by remember { mutableStateOf(false) }
 
     val blockingRoomCode = activeRoom?.code ?: userActiveRoomCode
+    val avatarLabel = claimedUsername.ifBlank { userProfile.displayName }
 
     Box(
         modifier = Modifier
@@ -109,7 +132,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Minimal Midnight Aurora Header matching Option B Screen 1
+            // Minimal Midnight Aurora Header
             item {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -145,7 +168,7 @@ fun HomeScreen(
                                 .padding(2.dp)
                         ) {
                             MemberAvatar(
-                                name = userProfile.displayName,
+                                name = avatarLabel,
                                 avatarUrl = userProfile.avatarUrl,
                                 imageLoader = imageLoader,
                                 size = 32.dp,
@@ -173,7 +196,7 @@ fun HomeScreen(
                 }
             }
 
-            // Single-Room Limit Banner when the user is already in/hosting an active room
+            // Single-Room Limit Banner
             if (!blockingRoomCode.isNullOrBlank()) {
                 item {
                     Column(
@@ -250,7 +273,7 @@ fun HomeScreen(
                 }
             }
 
-            // Glowing Frosted "Start a Room" Pill with inline settings gear (Option B Screen 1)
+            // Glowing Frosted "Start a Room" Pill with inline settings gear (opens Room Defaults + optional password)
             item {
                 val canCreate = blockingRoomCode.isNullOrBlank() && !isBusy
                 Row(
@@ -288,7 +311,7 @@ fun HomeScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Room Defaults",
+                            contentDescription = "Room Defaults & Password",
                             tint = if (canCreate) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
                             modifier = Modifier.size(21.dp)
                         )
@@ -307,10 +330,19 @@ fun HomeScreen(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!pendingRoomPassword.isNullOrBlank() && canCreate) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Password protected",
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
-            // Clean "Join with Code" Glass Box matching Option B Screen 1
+            // "Join with Code" Glass Box
             item {
                 Column(
                     modifier = Modifier
@@ -403,7 +435,7 @@ fun HomeScreen(
                 }
             }
 
-            // Compact Real "Recent Rooms" List (Zero Demo Data)
+            // Compact Real "Recent Rooms" List
             item {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -479,13 +511,226 @@ fun HomeScreen(
                 signInRequired = preferences.defaultSignInRequired,
                 skipUnavailableTracks = preferences.defaultSkipUnavailable
             ),
+            initialPassword = pendingRoomPassword.orEmpty(),
             onDismiss = { showDefaultsSheet = false },
-            onSave = { settings ->
-                onSaveRoomDefaults(settings)
+            onSave = { settings, password ->
+                onSaveRoomDefaults(settings, password)
                 showDefaultsSheet = false
             }
         )
     }
+
+    // Midnight Aurora Password Prompt Dialog when joining a password-protected room
+    if (pendingPasswordJoin != null) {
+        RoomPasswordDialog(
+            pending = pendingPasswordJoin,
+            isBusy = isBusy,
+            onDismiss = onDismissPasswordDialog,
+            onSubmit = { pwd -> onSubmitRoomPassword(pendingPasswordJoin.roomCode, pwd) }
+        )
+    }
+
+    // First-setup Unique Username Prompt
+    if (showInitialUsernamePrompt) {
+        ChooseUsernameDialog(
+            initialValue = claimedUsername,
+            errorMessage = usernameError,
+            isSaving = isClaimingUsername,
+            onDismiss = onDismissUsernamePrompt,
+            onClaim = onClaimUsername
+        )
+    }
+}
+
+@Composable
+private fun RoomPasswordDialog(
+    pending: PendingPasswordJoin,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    var password by remember(pending.roomCode) { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SameBeatColors.SurfaceCard,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = SameBeatColors.AuroraCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Protected Room",
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enter the password for ${pending.roomTitle} (${pending.roomCode}).",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 13.sp
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Room password") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = SameBeatColors.SecondaryText
+                            )
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SameBeatColors.AuroraCyan,
+                        unfocusedBorderColor = SameBeatColors.BorderSubtle,
+                        focusedLabelColor = SameBeatColors.AuroraCyan,
+                        unfocusedLabelColor = SameBeatColors.SecondaryText,
+                        focusedTextColor = SameBeatColors.PrimaryText,
+                        unfocusedTextColor = SameBeatColors.PrimaryText,
+                        cursorColor = SameBeatColors.AuroraCyan
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!pending.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = pending.errorMessage,
+                        color = SameBeatColors.DangerCoral,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(password) },
+                enabled = password.isNotEmpty() && !isBusy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SameBeatColors.AuroraCyan,
+                    contentColor = SameBeatColors.Background
+                ),
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        color = SameBeatColors.Background,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Text("Join", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SameBeatColors.SecondaryText)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ChooseUsernameDialog(
+    initialValue: String,
+    errorMessage: String?,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onClaim: (String) -> Unit
+) {
+    var input by remember(initialValue) { mutableStateOf(initialValue) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SameBeatColors.SurfaceCard,
+        title = {
+            Text(
+                text = "Choose your @username",
+                color = SameBeatColors.PrimaryText,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Pick a unique handle (3–20 letters, numbers, or underscores). You can change it anytime in Settings.",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 13.sp
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { next ->
+                        if (next.length <= 20) input = next.lowercase().filter { it.isLetterOrDigit() || it == '_' }
+                    },
+                    prefix = { Text("@", color = SameBeatColors.AuroraCyan) },
+                    label = { Text("Username") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SameBeatColors.AuroraCyan,
+                        unfocusedBorderColor = SameBeatColors.BorderSubtle,
+                        focusedLabelColor = SameBeatColors.AuroraCyan,
+                        unfocusedLabelColor = SameBeatColors.SecondaryText,
+                        focusedTextColor = SameBeatColors.PrimaryText,
+                        unfocusedTextColor = SameBeatColors.PrimaryText,
+                        cursorColor = SameBeatColors.AuroraCyan
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        color = SameBeatColors.DangerCoral,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onClaim(input) },
+                enabled = input.length >= 3 && !isSaving,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SameBeatColors.AuroraCyan,
+                    contentColor = SameBeatColors.Background
+                ),
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        color = SameBeatColors.Background,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Text("Claim", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Later", color = SameBeatColors.SecondaryText)
+            }
+        }
+    )
 }
 
 @Composable
@@ -531,10 +776,7 @@ private fun RecentRoomRowCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(32.dp)
-        ) {
+        IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
             Icon(
                 imageVector = Icons.Rounded.DeleteOutline,
                 contentDescription = "Remove recent room",
@@ -555,13 +797,17 @@ private fun RecentRoomRowCard(
 @Composable
 private fun RoomDefaultsSheet(
     initial: HostSettings,
+    initialPassword: String,
     onDismiss: () -> Unit,
-    onSave: (HostSettings) -> Unit
+    onSave: (HostSettings, String?) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var guestsRemote by remember { mutableStateOf(initial.guestsJoinRemote) }
     var signInRequired by remember { mutableStateOf(initial.signInRequired) }
     var skipUnavailable by remember { mutableStateOf(initial.skipUnavailableTracks) }
+    var passwordProtect by remember { mutableStateOf(initialPassword.isNotBlank()) }
+    var roomPassword by remember { mutableStateOf(initialPassword) }
+    var showPassword by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -576,16 +822,57 @@ private fun RoomDefaultsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Room Defaults",
+                text = "Room Defaults & Privacy",
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = SameBeatColors.PrimaryText
             )
             Text(
-                text = "Applied automatically whenever you start a new listening room.",
+                text = "Applied when you start a new listening room.",
                 fontSize = 13.sp,
                 color = SameBeatColors.SecondaryText
             )
+
+            DefaultToggleRow(
+                title = "Password protect room",
+                subtitle = "Require a password to join (salted SHA-256 hashed)",
+                checked = passwordProtect,
+                onCheckedChange = { enabled ->
+                    passwordProtect = enabled
+                    if (!enabled) roomPassword = ""
+                }
+            )
+
+            if (passwordProtect) {
+                OutlinedTextField(
+                    value = roomPassword,
+                    onValueChange = { roomPassword = it },
+                    label = { Text("Room password") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = SameBeatColors.SecondaryText
+                            )
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SameBeatColors.AuroraCyan,
+                        unfocusedBorderColor = SameBeatColors.BorderSubtle,
+                        focusedLabelColor = SameBeatColors.AuroraCyan,
+                        unfocusedLabelColor = SameBeatColors.SecondaryText,
+                        focusedTextColor = SameBeatColors.PrimaryText,
+                        unfocusedTextColor = SameBeatColors.PrimaryText,
+                        cursorColor = SameBeatColors.AuroraCyan
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             DefaultToggleRow(
                 title = "Guests join in remote mode",
@@ -610,12 +897,14 @@ private fun RoomDefaultsSheet(
 
             Button(
                 onClick = {
+                    val pwd = if (passwordProtect) roomPassword.trim().takeIf { it.isNotEmpty() } else null
                     onSave(
                         HostSettings(
                             guestsJoinRemote = guestsRemote,
                             signInRequired = signInRequired,
                             skipUnavailableTracks = skipUnavailable
-                        )
+                        ),
+                        pwd
                     )
                 },
                 colors = ButtonDefaults.buttonColors(
