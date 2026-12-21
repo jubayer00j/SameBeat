@@ -52,41 +52,50 @@ class UsernameRepository(
         val db = firebaseManager.database
             ?: return Result.success(normalized)
 
-        // 1. Atomic transaction on /usernames/{normalized}
+        // 1. Fast-path check + atomic transaction on /usernames/{normalized}
+        // Always treat existingOwner == safeUid as success (e.g. after reinstall / re-login)
         val reservationRef = db.getReference("usernames").child(normalized)
-        val txResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
-            reservationRef.runTransaction(object : Transaction.Handler {
-                override fun doTransaction(currentData: MutableData): Transaction.Result {
-                    val existingOwner = currentData.value?.toString()?.takeIf { it.isNotBlank() }
-                    return if (existingOwner == null || existingOwner == safeUid) {
-                        currentData.value = safeUid
-                        Transaction.success(currentData)
-                    } else {
-                        Transaction.abort()
-                    }
-                }
+        val preExistingOwner = runCatching {
+            reservationRef.get().await().getValue(String::class.java)?.trim()
+        }.getOrNull()
 
-                override fun onComplete(
-                    error: DatabaseError?,
-                    committed: Boolean,
-                    currentData: DataSnapshot?
-                ) {
-                    if (!cont.isActive) return
-                    when {
-                        error != null -> cont.resume(
-                            Result.failure(IllegalStateException(error.message))
-                        )
-                        !committed -> cont.resume(
-                            Result.failure(UsernameTakenException("That username is already taken"))
-                        )
-                        else -> cont.resume(Result.success(Unit))
+        if (preExistingOwner != safeUid) {
+            val txResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                reservationRef.runTransaction(object : Transaction.Handler {
+                    override fun doTransaction(currentData: MutableData): Transaction.Result {
+                        val existingOwner = currentData.value?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                        return if (existingOwner == null || existingOwner == safeUid) {
+                            currentData.value = safeUid
+                            Transaction.success(currentData)
+                        } else {
+                            Transaction.abort()
+                        }
                     }
-                }
-            })
-        }
 
-        if (txResult.isFailure) {
-            return Result.failure(txResult.exceptionOrNull() ?: UsernameTakenException())
+                    override fun onComplete(
+                        error: DatabaseError?,
+                        committed: Boolean,
+                        currentData: DataSnapshot?
+                    ) {
+                        if (!cont.isActive) return
+                        val finalOwner = currentData?.value?.toString()?.trim()
+                        when {
+                            finalOwner == safeUid -> cont.resume(Result.success(Unit))
+                            error != null -> cont.resume(
+                                Result.failure(IllegalStateException(error.message))
+                            )
+                            !committed -> cont.resume(
+                                Result.failure(UsernameTakenException("That username is already taken"))
+                            )
+                            else -> cont.resume(Result.success(Unit))
+                        }
+                    }
+                })
+            }
+
+            if (txResult.isFailure) {
+                return Result.failure(txResult.exceptionOrNull() ?: UsernameTakenException())
+            }
         }
 
         // 2. Update /users/{uid}/username

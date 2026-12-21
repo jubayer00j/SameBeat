@@ -41,11 +41,15 @@ class AuthRepository(
     private val _currentUser = MutableStateFlow(buildInitialProfile())
     val currentUser: StateFlow<UserProfile> = _currentUser.asStateFlow()
 
+    private val _isAuthInitialized = MutableStateFlow(auth == null)
+    val isAuthInitialized: StateFlow<Boolean> = _isAuthInitialized.asStateFlow()
+
     val isFirebaseConfigured: Boolean get() = firebaseManager.isAvailable && auth != null
 
     init {
         auth?.addAuthStateListener { firebaseAuth ->
             _currentUser.value = firebaseAuth.currentUser?.toUserProfile() ?: buildFallbackGuestProfile()
+            _isAuthInitialized.value = true
         }
     }
 

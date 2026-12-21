@@ -30,6 +30,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -68,12 +69,12 @@ data class PlaybackErrorInfo(
 
 /**
  * Foreground Media3 MediaSessionService — the single owner of the app's only [ExoPlayer] instance:
+ *  - Fast-start DefaultLoadControl (1.5s start, 2.5s rebuffer, 30s–60s buffer, time-prioritized)
+ *  - 150 MB SimpleCache + CacheDataSource wrapping ChunkedRangeHttpDataSource (3 MB Range chunks)
  *  - AudioAttributes(USAGE_MEDIA, AUDIO_CONTENT_TYPE_MUSIC) + handleAudioFocus = true
  *  - Explicit volume enforcement (`0f` in Remote Mode, `1f` otherwise) and guaranteed `TRACK_TYPE_AUDIO` enabled
- *  - ChunkedRangeHttpDataSource.Factory (3 MB bounded Range chunks preventing 3:30 freeze / HTTP 403)
  *  - Clean stop() + clearMediaItems() resets before every new track load
  *  - Tracks inspection detecting silent unsupported-codec audio streams immediately
- *  - Screen-off audio protection (PARTIAL_WAKE_LOCK, Android 8.1+ & 14+ foreground compliance)
  */
 @OptIn(UnstableApi::class)
 class SameBeatPlaybackService : MediaSessionService() {
@@ -96,6 +97,17 @@ class SameBeatPlaybackService : MediaSessionService() {
         val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
             userAgent = StreamSource.DEFAULT_STREAM_USER_AGENT
         )
+        val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -106,7 +118,8 @@ class SameBeatPlaybackService : MediaSessionService() {
         val initialRemoteMode = container?.preferencesRepository?.preferences?.value?.remoteMode ?: false
 
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(chunkedFactory))
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cachedFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -290,7 +303,8 @@ class SameBeatPlaybackService : MediaSessionService() {
             userAgent = userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT },
             headers = headers
         )
-        val mediaSource = ProgressiveMediaSource.Factory(chunkedFactory).createMediaSource(mediaItem)
+        val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
+        val mediaSource = ProgressiveMediaSource.Factory(cachedFactory).createMediaSource(mediaItem)
         exo.setMediaSource(mediaSource)
         exo.prepare()
         if (seekPositionMs > 0L) {

@@ -53,7 +53,8 @@ class PlaybackController(
     private val preferencesRepository: PreferencesRepository,
     private val streamExtractor: StreamExtractor,
     private val listenAgainDao: ListenAgainDao,
-    imageLoader: ImageLoader
+    imageLoader: ImageLoader,
+    private val currentUserUidProvider: () -> String = { "" }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -66,13 +67,19 @@ class PlaybackController(
     private val failedClientsForCurrentTrack = mutableSetOf<StreamClientId>()
 
     private var isResolvingStream: Boolean = false
-    private var lastSeekOrLoadWallMs: Long = 0L
+    private var trackLoadedWallMs: Long = 0L
+    private var trackReadyWallMs: Long = 0L
+    private var lastAutoResyncWallMs: Long = 0L
+    private var lastHostHeartbeatWallMs: Long = 0L
+    private var pendingRoomClockAnchorTrackId: String? = null
+    private var preResolvedNextTrackId: String? = null
     private var lastAudioTrackSelected: Boolean = false
     private var lastSelectedAudioMime: String? = null
     private var lastPlaybackErrorMsg: String? = null
 
     private var driftJob: Job? = null
     private var resolveJob: Job? = null
+    private var preResolveJob: Job? = null
     private var isAppInForeground: Boolean = true
 
     private val _playbackMode = MutableStateFlow(PlaybackMode.AUDIO_ONLY)
@@ -114,6 +121,12 @@ class PlaybackController(
         startPositionAndDriftLoop()
     }
 
+    private fun isRoomAuthority(room: RoomState): Boolean {
+        if (room.members.size <= 1) return true
+        val uid = currentUserUidProvider().trim()
+        return uid.isNotBlank() && room.hostUid == uid
+    }
+
     fun attachService(service: SameBeatPlaybackService, player: ExoPlayer) {
         this.service = service
         this.exoPlayer = player
@@ -136,8 +149,26 @@ class PlaybackController(
     }
 
     fun onExoPlayerStateChanged() {
-        publishLiveStateAndDiagnostics()
+        val player = exoPlayer
         val room = roomSyncRepository.activeRoom.value
+        val prefs = preferencesRepository.preferences.value
+        if (player != null && player.playbackState == Player.STATE_READY) {
+            if (trackReadyWallMs == 0L) {
+                trackReadyWallMs = System.currentTimeMillis()
+            }
+            // Anchor Firebase serverUpdatedAt ONLY AFTER ExoPlayer reaches STATE_READY so
+            // the room clock does not run 10–15 seconds ahead while buffering
+            val currentTrackId = room?.currentTrack?.id
+            if (room != null && !prefs.remoteMode && isRoomAuthority(room) &&
+                currentTrackId != null && pendingRoomClockAnchorTrackId == currentTrackId
+            ) {
+                pendingRoomClockAnchorTrackId = null
+                val realPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                lastHostHeartbeatWallMs = System.currentTimeMillis()
+                roomSyncRepository.updatePlaybackState(isPlaying = room.isPlaying, positionMs = realPos)
+            }
+        }
+        publishLiveStateAndDiagnostics()
         overlayManager.update(exoPlayer, room?.currentTrack, _isActuallyPlaying.value)
     }
 
@@ -244,7 +275,7 @@ class PlaybackController(
         exoPlayer?.let { player ->
             runCatching {
                 if (exactPos > 0L) {
-                    lastSeekOrLoadWallMs = System.currentTimeMillis()
+                    lastAutoResyncWallMs = System.currentTimeMillis()
                     player.seekTo(exactPos)
                 }
                 if (roomSyncRepository.activeRoom.value?.isPlaying == true && !player.isPlaying) {
@@ -273,6 +304,7 @@ class PlaybackController(
         val nextPlaying = !currentlyPlaying
         val currentPos = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value
 
+        lastHostHeartbeatWallMs = System.currentTimeMillis()
         roomSyncRepository.updatePlaybackState(isPlaying = nextPlaying, positionMs = currentPos)
         if (nextPlaying) {
             ensurePlaybackServiceStarted()
@@ -315,7 +347,8 @@ class PlaybackController(
         val room = roomSyncRepository.activeRoom.value ?: return
         if (room.currentTrack == null) return
         val clamped = positionMs.coerceAtLeast(0L)
-        lastSeekOrLoadWallMs = System.currentTimeMillis()
+        lastAutoResyncWallMs = System.currentTimeMillis()
+        lastHostHeartbeatWallMs = System.currentTimeMillis()
         _positionMs.value = clamped
         runCatching { exoPlayer?.seekTo(clamped) }
         roomSyncRepository.updatePlaybackState(isPlaying = room.isPlaying, positionMs = clamped)
@@ -415,7 +448,6 @@ class PlaybackController(
             return
         }
 
-        // Exhausted retries or non-recoverable error -> clean player reset + clear error message
         isResolvingStream = false
         service?.resetPlayerCleanly()
         publishLiveStateAndDiagnostics()
@@ -440,6 +472,7 @@ class PlaybackController(
 
     fun stopAndLeaveRoom(explicitUid: String? = null) {
         resolveJob?.cancel()
+        preResolveJob?.cancel()
         isResolvingStream = false
         overlayManager.dismiss()
         _isOverlayVisible.value = false
@@ -465,6 +498,11 @@ class PlaybackController(
         retryCountForCurrentTrack = 0
         failedClientsForCurrentTrack.clear()
         isResolvingStream = false
+        trackLoadedWallMs = 0L
+        trackReadyWallMs = 0L
+        pendingRoomClockAnchorTrackId = null
+        preResolvedNextTrackId = null
+        preResolveJob?.cancel()
         lastAudioTrackSelected = false
         lastSelectedAudioMime = null
     }
@@ -474,6 +512,7 @@ class PlaybackController(
             roomSyncRepository.activeRoom.collectLatest { room ->
                 if (room == null) {
                     resolveJob?.cancel()
+                    preResolveJob?.cancel()
                     service?.resetPlayerCleanly()
                     overlayManager.dismiss()
                     _isOverlayVisible.value = false
@@ -490,6 +529,8 @@ class PlaybackController(
                 ensurePlaybackServiceStarted()
                 if (track != null) {
                     syncPlayerToRoom(room)
+                    // Immediately pre-resolve next queued track in background when queue updates
+                    maybePreResolveNextTrack(room, forceOnQueueAdd = true)
                 } else {
                     service?.resetPlayerCleanly()
                     clearLoadedTrackState()
@@ -535,6 +576,7 @@ class PlaybackController(
         if (track.id.isBlank()) return
         val prefs = preferencesRepository.preferences.value
         val targetPos = roomSyncRepository.calculateTargetPositionMs(room)
+        val authority = isRoomAuthority(room)
 
         // Only use Firebase room clock for scrubber when local audio is intentionally off (Remote Mode)
         if (prefs.remoteMode) {
@@ -548,8 +590,9 @@ class PlaybackController(
             val isSameTrackModeSwitch = loadedTrackId == track.id
             val initialSeekPos = when {
                 isSameTrackModeSwitch -> runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
-                // If user just started a track from 0:00 (or is alone in the room), start cleanly at 0:00
-                room.positionMs == 0L && room.members.size <= 1 -> 0L
+                // Host or fresh track from 0:00 starts cleanly at 0:00 and anchors serverUpdatedAt once READY
+                authority && room.positionMs == 0L -> 0L
+                authority -> room.positionMs.coerceAtLeast(0L)
                 else -> targetPos
             }
 
@@ -559,7 +602,10 @@ class PlaybackController(
                 lastPlaybackErrorMsg = null
                 lastAudioTrackSelected = false
                 lastSelectedAudioMime = null
-                _positionMs.value = if (prefs.remoteMode) targetPos else 0L
+                trackReadyWallMs = 0L
+                trackLoadedWallMs = System.currentTimeMillis()
+                pendingRoomClockAnchorTrackId = if (authority && room.positionMs == 0L) track.id else null
+                _positionMs.value = if (prefs.remoteMode) targetPos else initialSeekPos
                 service?.resetPlayerCleanly()
             }
 
@@ -584,26 +630,70 @@ class PlaybackController(
                 if (player.playWhenReady != shouldPlayLocally) {
                     player.playWhenReady = shouldPlayLocally
                 }
-                // NEVER seek while buffering or idle! Only resync when READY & actively playing in multi-user rooms
-                val canAutoResync = prefs.autoResync &&
-                    !prefs.remoteMode &&
-                    room.isPlaying &&
-                    room.members.size > 1 &&
-                    player.playbackState == Player.STATE_READY &&
-                    player.isPlaying &&
-                    (System.currentTimeMillis() - lastSeekOrLoadWallMs > DRIFT_RESYNC_COOLDOWN_MS)
-
-                if (canAutoResync && roomSyncRepository.exceedsDriftTolerance(
-                        actualPositionMs = player.currentPosition,
-                        targetPositionMs = targetPos,
-                        toleratedGapSec = prefs.toleratedGapSec
-                    )
-                ) {
-                    val duration = player.duration.takeIf { it > 0L } ?: track.durationMs
-                    val seekTarget = if (duration > 0L) targetPos.coerceIn(0L, duration) else targetPos
-                    lastSeekOrLoadWallMs = System.currentTimeMillis()
-                    player.seekTo(seekTarget)
+                // Host / sole member NEVER auto-seeks against Firebase clock — host IS the source of truth
+                if (!authority && canGuestAutoResync(room, player, prefs.autoResync, prefs.remoteMode)) {
+                    if (roomSyncRepository.exceedsDriftTolerance(
+                            actualPositionMs = player.currentPosition,
+                            targetPositionMs = targetPos,
+                            toleratedGapSec = prefs.toleratedGapSec
+                        )
+                    ) {
+                        val duration = player.duration.takeIf { it > 0L } ?: track.durationMs
+                        val seekTarget = if (duration > 0L) targetPos.coerceIn(0L, duration) else targetPos
+                        lastAutoResyncWallMs = System.currentTimeMillis()
+                        player.seekTo(seekTarget)
+                    }
                 }
+            }
+        }
+    }
+
+    private fun canGuestAutoResync(
+        room: RoomState,
+        player: ExoPlayer,
+        autoResyncEnabled: Boolean,
+        remoteMode: Boolean
+    ): Boolean {
+        if (!autoResyncEnabled || remoteMode || !room.isPlaying) return false
+        if (isRoomAuthority(room)) return false
+        val state = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+        if (state != Player.STATE_READY || !player.isPlaying) return false
+
+        val now = System.currentTimeMillis()
+        // Pause auto-resync during the first 5 seconds of a track starting
+        val readyAnchor = if (trackReadyWallMs > 0L) trackReadyWallMs else trackLoadedWallMs
+        if (readyAnchor > 0L && (now - readyAnchor) < INITIAL_PLAYBACK_GRACE_MS) return false
+        // Enforce 8-second cooldown between auto-seeks so ExoPlayer's buffer never thrashes
+        if ((now - lastAutoResyncWallMs) < DRIFT_RESYNC_COOLDOWN_MS) return false
+        return true
+    }
+
+    private fun maybePreResolveNextTrack(room: RoomState, forceOnQueueAdd: Boolean = false) {
+        val nextTrack = room.queue.firstOrNull() ?: return
+        if (nextTrack.id.isBlank() || nextTrack.id == room.currentTrack?.id) return
+        if (preResolvedNextTrackId == nextTrack.id) return
+
+        val shouldTrigger = forceOnQueueAdd || run {
+            val dur = _durationMs.value
+            val pos = _positionMs.value
+            dur > 0L && pos >= (dur * 30L) / 100L
+        }
+        if (!shouldTrigger) return
+
+        preResolvedNextTrackId = nextTrack.id
+        val audioOnly = _playbackMode.value == PlaybackMode.AUDIO_ONLY
+        val dataSaver = preferencesRepository.preferences.value.dataSaver
+
+        preResolveJob?.cancel()
+        preResolveJob = scope.launch(Dispatchers.IO) {
+            runCatching {
+                Log.d(TAG, "[SameBeatPlayback] Pre-resolving next track=${nextTrack.id} (${nextTrack.title})")
+                streamExtractor.resolve(
+                    track = nextTrack,
+                    audioOnly = audioOnly,
+                    dataSaver = dataSaver,
+                    bypassCache = false
+                )
             }
         }
     }
@@ -672,8 +762,10 @@ class PlaybackController(
                 .setArtworkUri(artUri)
                 .build()
 
+            val cacheKey = "${track.id}_${if (desiredMode == PlaybackMode.AUDIO_ONLY) "a" else "v"}"
             val item = MediaItem.Builder()
                 .setMediaId(track.id)
+                .setCustomCacheKey(cacheKey)
                 .setUri(mediaUri)
                 .setMediaMetadata(metadata)
                 .build()
@@ -684,7 +776,10 @@ class PlaybackController(
                     "mime=${source.mimeType} probeHttp=${source.probeHttpCode} retry=$attemptNumber seekMs=$seekPositionMs mode=$desiredMode"
             )
 
-            lastSeekOrLoadWallMs = System.currentTimeMillis()
+            trackLoadedWallMs = System.currentTimeMillis()
+            trackReadyWallMs = 0L
+            lastAutoResyncWallMs = System.currentTimeMillis()
+
             runCatching {
                 liveService.loadMediaWithHeaders(
                     mediaItem = item,
@@ -750,34 +845,37 @@ class PlaybackController(
                     if (prefs.remoteMode) {
                         _positionMs.value = if (trackDur > 0L) targetPos.coerceIn(0L, trackDur) else targetPos
                     } else if (player != null) {
-                        // Drive scrubber STRICTLY from ExoPlayer's real playback position
                         val state = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
                         if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
                             val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
                             _positionMs.value = currentPos
 
-                            // Drift auto-resync ONLY when actively playing in multi-listener rooms + after cooldown
-                            val canAutoResync = prefs.autoResync &&
-                                room.isPlaying &&
-                                room.members.size > 1 &&
-                                state == Player.STATE_READY &&
-                                player.isPlaying &&
-                                actualDur != null &&
-                                (System.currentTimeMillis() - lastSeekOrLoadWallMs > DRIFT_RESYNC_COOLDOWN_MS)
+                            // Pre-resolve next queued track once playback passes 30%
+                            maybePreResolveNextTrack(room, forceOnQueueAdd = false)
 
-                            if (canAutoResync && roomSyncRepository.exceedsDriftTolerance(
-                                    actualPositionMs = currentPos,
-                                    targetPositionMs = targetPos,
-                                    toleratedGapSec = prefs.toleratedGapSec
-                                )
-                            ) {
-                                lastSeekOrLoadWallMs = System.currentTimeMillis()
-                                runCatching { player.seekTo(targetPos.coerceIn(0L, actualDur!!)) }
+                            val now = System.currentTimeMillis()
+                            if (isRoomAuthority(room)) {
+                                // Host is the source of truth: gently push position heartbeat in multi-user rooms
+                                if (room.members.size > 1 && player.isPlaying &&
+                                    (now - lastHostHeartbeatWallMs) >= HOST_HEARTBEAT_INTERVAL_MS
+                                ) {
+                                    lastHostHeartbeatWallMs = now
+                                    roomSyncRepository.updatePlaybackState(isPlaying = true, positionMs = currentPos)
+                                }
+                            } else if (actualDur != null && canGuestAutoResync(room, player, prefs.autoResync, prefs.remoteMode)) {
+                                if (roomSyncRepository.exceedsDriftTolerance(
+                                        actualPositionMs = currentPos,
+                                        targetPositionMs = targetPos,
+                                        toleratedGapSec = prefs.toleratedGapSec
+                                    )
+                                ) {
+                                    lastAutoResyncWallMs = now
+                                    runCatching { player.seekTo(targetPos.coerceIn(0L, actualDur)) }
+                                }
                             }
                         } else if (state == Player.STATE_IDLE) {
                             _positionMs.value = 0L
                         }
-                        // During STATE_BUFFERING, leave _positionMs frozen at ExoPlayer's real position (do NOT advance from wall clock!)
                     }
                 }
                 publishLiveStateAndDiagnostics()
@@ -841,6 +939,8 @@ class PlaybackController(
     companion object {
         private const val TAG = "SameBeatPlayback"
         private const val MAX_SILENT_RETRIES = 3
-        private const val DRIFT_RESYNC_COOLDOWN_MS = 4_000L
+        private const val INITIAL_PLAYBACK_GRACE_MS = 5_000L
+        private const val DRIFT_RESYNC_COOLDOWN_MS = 8_000L
+        private const val HOST_HEARTBEAT_INTERVAL_MS = 12_000L
     }
 }

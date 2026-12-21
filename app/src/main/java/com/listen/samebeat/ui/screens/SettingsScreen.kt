@@ -34,7 +34,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -56,6 +58,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,8 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -107,12 +113,33 @@ fun SettingsScreen(
     onSaveHostSettings: (HostSettings) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val usernameFocusRequester = remember { FocusRequester() }
     val currentHandle = claimedUsername.ifBlank { userProfile.displayName }
     var editableUsername by remember(claimedUsername, userProfile.displayName) {
         mutableStateOf(claimedUsername.ifBlank { userProfile.displayName.lowercase().filter { it.isLetterOrDigit() || it == '_' } })
     }
+    var isEditingUsername by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
     var showDiagnosticsExpanded by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+    }
+
+    LaunchedEffect(isEditingUsername) {
+        if (isEditingUsername) {
+            runCatching { usernameFocusRequester.requestFocus() }
+        } else {
+            focusManager.clearFocus(force = true)
+        }
+    }
+
+    LaunchedEffect(claimedUsername) {
+        if (claimedUsername.isNotBlank() && isEditingUsername && usernameError.isNullOrBlank()) {
+            isEditingUsername = false
+        }
+    }
 
     val isBatteryExempt = remember(context) {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -275,7 +302,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Globally unique editable @username field
+                    // Globally unique @username: read-only until Edit pencil is tapped (prevents auto-opening keyboard)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -283,20 +310,25 @@ fun SettingsScreen(
                             .background(SameBeatColors.ElevatedSurface)
                             .border(
                                 1.dp,
-                                if (!usernameError.isNullOrBlank()) SameBeatColors.DangerCoral else SameBeatColors.BorderSubtle,
+                                when {
+                                    !usernameError.isNullOrBlank() -> SameBeatColors.DangerCoral
+                                    isEditingUsername -> SameBeatColors.AuroraCyan
+                                    else -> SameBeatColors.BorderSubtle
+                                },
                                 RoundedCornerShape(12.dp)
                             )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Unique username (3–20 chars: a-z, 0-9, _)",
+                                text = if (isEditingUsername) "Edit username (3–20 chars: a-z, 0-9, _)" else "Unique username",
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = "@",
@@ -304,40 +336,89 @@ fun SettingsScreen(
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                BasicTextField(
-                                    value = editableUsername,
-                                    onValueChange = { next ->
-                                        if (next.length <= 20) {
-                                            editableUsername = next.lowercase().filter { it.isLetterOrDigit() || it == '_' }
-                                            if (!usernameError.isNullOrBlank()) onClearUsernameError()
-                                        }
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(
+                                if (isEditingUsername) {
+                                    BasicTextField(
+                                        value = editableUsername,
+                                        onValueChange = { next ->
+                                            if (next.length <= 20) {
+                                                editableUsername = next.lowercase().filter { it.isLetterOrDigit() || it == '_' }
+                                                if (!usernameError.isNullOrBlank()) onClearUsernameError()
+                                            }
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = SameBeatColors.PrimaryText,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(usernameFocusRequester)
+                                    )
+                                } else {
+                                    Text(
+                                        text = claimedUsername.ifBlank { editableUsername.ifBlank { "not_set" } },
                                         color = SameBeatColors.PrimaryText,
                                         fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
+
                         if (isClaimingUsername) {
                             CircularProgressIndicator(
                                 color = SameBeatColors.AuroraCyan,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(20.dp)
                             )
-                        } else if (editableUsername.isNotBlank() && editableUsername != claimedUsername) {
+                        } else if (isEditingUsername) {
                             IconButton(
-                                onClick = { onClaimUsername(editableUsername) },
+                                onClick = {
+                                    if (editableUsername.isNotBlank()) {
+                                        onClaimUsername(editableUsername)
+                                    }
+                                },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Save username",
-                                    tint = SameBeatColors.AuroraCyan
+                                    tint = SameBeatColors.AuroraEmerald
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    editableUsername = claimedUsername.ifBlank {
+                                        userProfile.displayName.lowercase().filter { it.isLetterOrDigit() || it == '_' }
+                                    }
+                                    onClearUsernameError()
+                                    isEditingUsername = false
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cancel editing username",
+                                    tint = SameBeatColors.SecondaryText
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    onClearUsernameError()
+                                    isEditingUsername = true
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit username",
+                                    tint = SameBeatColors.AuroraCyan,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }

@@ -1,9 +1,12 @@
 package com.listen.samebeat.ui.screens
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +40,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AllInclusive
@@ -44,20 +48,26 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -691,6 +702,7 @@ private fun QueueTrackRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun DiscoverTabContent(
     ytMusicStatus: YtMusicStatus,
@@ -711,7 +723,9 @@ private fun DiscoverTabContent(
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onPlayPlaylist: (PlaylistSummary) -> Unit
 ) {
+    val context = LocalContext.current
     var showAllLiked by remember { mutableStateOf(false) }
+    var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -877,7 +891,8 @@ private fun DiscoverTabContent(
                         track = track,
                         imageLoader = imageLoader,
                         onPlay = { onPlayTrackNow(track) },
-                        onAdd = { onAddTrackToQueue(track, false) }
+                        onAdd = { onAddTrackToQueue(track, false) },
+                        onMoreOptions = { optionsTrack = track }
                     )
                 }
             }
@@ -913,7 +928,8 @@ private fun DiscoverTabContent(
                             track = track,
                             imageLoader = imageLoader,
                             onPlay = { onPlayTrackNow(track) },
-                            onAdd = { onAddTrackToQueue(track, false) }
+                            onAdd = { onAddTrackToQueue(track, false) },
+                            onMoreOptions = { optionsTrack = track }
                         )
                     }
                 } else {
@@ -926,18 +942,42 @@ private fun DiscoverTabContent(
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(SameBeatColors.SurfaceCard)
                                         .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
-                                        .clickable { onAddTrackToQueue(track, false) }
+                                        .combinedClickable(
+                                            onClick = { onAddTrackToQueue(track, false) },
+                                            onLongClick = { optionsTrack = track }
+                                        )
                                         .padding(8.dp)
                                 ) {
-                                    SameBeatArtwork(
-                                        url = track.thumbUrl,
-                                        contentDescription = track.title,
-                                        imageLoader = imageLoader,
-                                        cornerRadius = 11.dp,
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
-                                    )
+                                    ) {
+                                        SameBeatArtwork(
+                                            url = track.thumbUrl,
+                                            contentDescription = track.title,
+                                            imageLoader = imageLoader,
+                                            cornerRadius = 11.dp,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .clickable { optionsTrack = track },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "Song options",
+                                                tint = SameBeatColors.PrimaryText,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.height(7.dp))
                                     Text(
                                         text = track.title,
@@ -1059,18 +1099,42 @@ private fun DiscoverTabContent(
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(SameBeatColors.SurfaceCard)
                                             .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
-                                            .clickable { onPlayTrackNow(track) }
+                                            .combinedClickable(
+                                                onClick = { onPlayTrackNow(track) },
+                                                onLongClick = { optionsTrack = track }
+                                            )
                                             .padding(6.dp)
                                     ) {
-                                        SameBeatArtwork(
-                                            url = track.thumbUrl,
-                                            contentDescription = track.title,
-                                            imageLoader = imageLoader,
-                                            cornerRadius = 10.dp,
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(1f)
-                                        )
+                                        ) {
+                                            SameBeatArtwork(
+                                                url = track.thumbUrl,
+                                                contentDescription = track.title,
+                                                imageLoader = imageLoader,
+                                                cornerRadius = 10.dp,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.62f))
+                                                    .clickable { optionsTrack = track },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "Song options",
+                                                    tint = SameBeatColors.PrimaryText,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
                                         Spacer(modifier = Modifier.height(5.dp))
                                         Text(
                                             text = track.title,
@@ -1092,14 +1156,152 @@ private fun DiscoverTabContent(
             }
         }
     }
+
+    // Midnight Aurora Song Options Bottom Sheet (Play now, Play next, Add to queue, Share song link)
+    optionsTrack?.let { selected ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { optionsTrack = null },
+            sheetState = sheetState,
+            containerColor = SameBeatColors.SurfaceCard,
+            contentColor = SameBeatColors.PrimaryText
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SameBeatArtwork(
+                        url = selected.thumbUrl,
+                        contentDescription = selected.title,
+                        imageLoader = imageLoader,
+                        cornerRadius = 12.dp,
+                        modifier = Modifier.size(50.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selected.title,
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = selected.artist.ifBlank { "Unknown Artist" },
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = SameBeatColors.BorderSubtle, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(6.dp))
+
+                SongOptionActionRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = "Play now",
+                    accent = SameBeatColors.AuroraCyan,
+                    onClick = {
+                        onPlayTrackNow(selected)
+                        optionsTrack = null
+                    }
+                )
+                SongOptionActionRow(
+                    icon = Icons.Rounded.QueuePlayNext,
+                    label = "Play next",
+                    accent = SameBeatColors.AuroraEmerald,
+                    onClick = {
+                        onAddTrackToQueue(selected, true)
+                        optionsTrack = null
+                    }
+                )
+                SongOptionActionRow(
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    label = "Add to queue",
+                    accent = SameBeatColors.AuroraLavender,
+                    onClick = {
+                        onAddTrackToQueue(selected, false)
+                        optionsTrack = null
+                    }
+                )
+                SongOptionActionRow(
+                    icon = Icons.Rounded.Share,
+                    label = "Share song link",
+                    accent = SameBeatColors.PrimaryText,
+                    onClick = {
+                        val shareUrl = if (selected.id.startsWith("http")) {
+                            selected.id
+                        } else {
+                            "https://music.youtube.com/watch?v=${selected.id}"
+                        }
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, selected.title)
+                            putExtra(Intent.EXTRA_TEXT, "${selected.title} — ${selected.artist}\n$shareUrl")
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share song"))
+                        }
+                        optionsTrack = null
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
 }
 
+@Composable
+private fun SongOptionActionRow(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = accent,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            color = SameBeatColors.PrimaryText,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DiscoverTrackListRow(
     track: Track,
     imageLoader: ImageLoader,
     onPlay: () -> Unit,
-    onAdd: () -> Unit
+    onAdd: () -> Unit,
+    onMoreOptions: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -1107,7 +1309,10 @@ private fun DiscoverTrackListRow(
             .clip(RoundedCornerShape(14.dp))
             .background(SameBeatColors.SurfaceCard)
             .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = onMoreOptions
+            )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1141,6 +1346,14 @@ private fun DiscoverTrackListRow(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = "Add to queue",
                 tint = SameBeatColors.AuroraCyan
+            )
+        }
+        IconButton(onClick = onMoreOptions, modifier = Modifier.size(34.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Song options",
+                tint = SameBeatColors.SecondaryText,
+                modifier = Modifier.size(19.dp)
             )
         }
     }

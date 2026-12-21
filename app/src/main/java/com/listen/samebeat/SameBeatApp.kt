@@ -68,7 +68,8 @@ class SameBeatContainer(context: Context) {
         preferencesRepository = preferencesRepository,
         streamExtractor = streamExtractor,
         listenAgainDao = database.listenAgainDao(),
-        imageLoader = imageLoader
+        imageLoader = imageLoader,
+        currentUserUidProvider = { authRepository.currentUser.value.uid }
     )
 }
 

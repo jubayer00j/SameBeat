@@ -149,20 +149,26 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     private fun observeUserActiveRoomAndUsername() {
         viewModelScope.launch {
-            userProfile.collect { profile ->
-                if (profile.uid.isNotBlank()) {
-                    container.roomSyncRepository.observeUserActiveRoom(profile.uid)
-                    val remoteUsername = container.usernameRepository.fetchUsernameForUser(profile.uid)
-                    if (!remoteUsername.isNullOrBlank()) {
-                        _claimedUsername.value = remoteUsername
-                        if (preferences.value.displayName != remoteUsername) {
-                            container.preferencesRepository.update { it.copy(displayName = remoteUsername) }
-                        }
-                        _showInitialUsernamePrompt.value = false
-                    } else if (!initialUsernamePromptChecked && container.firebaseManager.isAvailable) {
-                        initialUsernamePromptChecked = true
-                        _showInitialUsernamePrompt.value = true
+            kotlinx.coroutines.flow.combine(
+                container.authRepository.isAuthInitialized,
+                userProfile
+            ) { initialized, profile -> initialized to profile }.collect { (initialized, profile) ->
+                if (!initialized) return@collect
+                if (profile.uid.isBlank() || profile.provider == com.listen.samebeat.data.model.AuthProviderType.LOCAL_GUEST) {
+                    return@collect
+                }
+                container.roomSyncRepository.observeUserActiveRoom(profile.uid)
+                val remoteUsername = container.usernameRepository.fetchUsernameForUser(profile.uid)
+                if (!remoteUsername.isNullOrBlank()) {
+                    _claimedUsername.value = remoteUsername
+                    _usernameError.value = null
+                    if (preferences.value.displayName != remoteUsername) {
+                        container.preferencesRepository.update { it.copy(displayName = remoteUsername) }
                     }
+                    _showInitialUsernamePrompt.value = false
+                } else if (!initialUsernamePromptChecked && container.firebaseManager.isAvailable && !profile.isAnonymous) {
+                    initialUsernamePromptChecked = true
+                    _showInitialUsernamePrompt.value = true
                 }
             }
         }
