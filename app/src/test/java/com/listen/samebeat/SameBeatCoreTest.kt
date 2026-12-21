@@ -1,9 +1,12 @@
 package com.listen.samebeat
 
+import androidx.media3.common.C
 import com.listen.samebeat.data.local.SecureCookieStore
 import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.data.remote.RoomSecurityUtils
+import com.listen.samebeat.data.remote.RoomSyncRepository
 import com.listen.samebeat.emoji.EmojiTextUtils
+import com.listen.samebeat.playback.ChunkedRangeHttpDataSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -31,21 +34,50 @@ class SameBeatCoreTest {
     }
 
     @Test
-    fun emojiSpanStyling_targetsEmojisWithoutAffectingPlainDigits() {
+    fun emojiGraphemeDetection_handlesMultiCodepointWithoutAffectingPlainChars() {
         assertTrue(EmojiTextUtils.isEmojiGrapheme("🔥"))
         assertTrue(EmojiTextUtils.isEmojiGrapheme("👍🏽"))
         assertTrue(EmojiTextUtils.isEmojiGrapheme("1️⃣"))
+        assertTrue(EmojiTextUtils.isEmojiGrapheme("❤️"))
         assertFalse(EmojiTextUtils.isEmojiGrapheme("1"))
         assertFalse(EmojiTextUtils.isEmojiGrapheme("#"))
         assertFalse(EmojiTextUtils.isEmojiGrapheme("A"))
+    }
 
-        val styled = EmojiTextUtils.buildEmojiAnnotatedString(
-            text = "Track #1 at 2:14 🔥❤️",
-            emojiFontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+    @Test
+    fun roomCodeGenerator_createsSevenCharFormatExcludingAmbiguousCharacters() {
+        val ambiguous = setOf('0', 'O', '1', 'I')
+        repeat(50) {
+            val code = RoomSyncRepository.generateRoomCode()
+            assertTrue("Expected SB-XXXXX format, got $code", code.matches(Regex("^SB-[A-Z0-9]{5}$")))
+            val suffix = code.removePrefix("SB-")
+            assertEquals(5, suffix.length)
+            assertTrue("Suffix $suffix must not contain ambiguous chars", suffix.none { it in ambiguous })
+        }
+    }
+
+    @Test
+    fun roomCodeNormalizer_acceptsWithOrWithoutPrefixAndLinks() {
+        assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("sb-7k2m9"))
+        assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("7k2m9"))
+        assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("  SB7K2M9  "))
+        assertEquals("SB-7K2M9", RoomSyncRepository.normalizeRoomCode("samebeat://room/sb-7k2m9"))
+    }
+
+    @Test
+    fun chunkedRangeDataSource_parsesTotalLengthFromContentRange() {
+        val total = ChunkedRangeHttpDataSource.parseTotalLengthFromHeaders(
+            mapOf("Content-Range" to listOf("bytes 0-3145727/12582912"))
         )
-        assertEquals(2, styled.spanStyles.size)
-        assertEquals("🔥", styled.text.substring(styled.spanStyles[0].start, styled.spanStyles[0].end))
-        assertEquals("❤️", styled.text.substring(styled.spanStyles[1].start, styled.spanStyles[1].end))
+        assertEquals(12582912L, total)
+
+        val lowerCaseKey = ChunkedRangeHttpDataSource.parseTotalLengthFromHeaders(
+            mapOf("content-range" to listOf("bytes 3145728-6291455/9876543"))
+        )
+        assertEquals(9876543L, lowerCaseKey)
+
+        val missing = ChunkedRangeHttpDataSource.parseTotalLengthFromHeaders(emptyMap())
+        assertEquals(C.LENGTH_UNSET.toLong(), missing)
     }
 
     @Test

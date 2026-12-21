@@ -377,7 +377,7 @@ fun HomeScreen(
                         ) {
                             if (codeInput.isEmpty()) {
                                 Text(
-                                    text = "Enter 6-char room code (SB-7K2)",
+                                    text = "Enter room code (e.g. SB-7K2M9)",
                                     color = SameBeatColors.SecondaryText,
                                     fontSize = 13.5.sp,
                                     maxLines = 1,
@@ -387,7 +387,16 @@ fun HomeScreen(
                             BasicTextField(
                                 value = codeInput,
                                 onValueChange = { next ->
-                                    if (next.length <= 8) codeInput = next.uppercase()
+                                    val upper = next.uppercase()
+                                    val embedded = Regex("SB-?[A-Z0-9]{5}").find(upper)?.value
+                                    val filtered = (embedded ?: upper).filter { it.isLetterOrDigit() || it == '-' }
+                                    val alnum = filtered.filter { it.isLetterOrDigit() }
+                                    codeInput = when {
+                                        alnum.length == 7 && alnum.startsWith("SB") && !filtered.contains('-') ->
+                                            "SB-${alnum.drop(2)}"
+                                        filtered.startsWith("SB-") -> filtered.take(8)
+                                        else -> filtered.take(8)
+                                    }
                                 },
                                 singleLine = true,
                                 textStyle = TextStyle(

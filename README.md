@@ -6,19 +6,19 @@
 
 ## Highlights
 
-- **Midnight Aurora (OLED) Theme**: Pitch-black `#000000` background, `#0E1015` frosted glass cards with `1px` `#1F242E` borders, `#F8FAFC` / `#94A3B8` crisp typography, and `#22D3EE → #10B981 → #A78BFA` aurora accents.
-- **Single-Room Guard & Auto-Cleanup**: Tracks each user's active room at `/users/{uid}/activeRoomCode` (blocking multiple concurrent rooms until they leave), and automatically deletes `/rooms/{code}` when the last listener leaves or disconnects.
-- **Live Server-Synced Timer & Drift Correction**: Displays `SB-7K2 • LIVE • MM:SS` in the top pill synced via Firebase `.info/serverTimeOffset` and auto-resyncs playback drift within the user's `0.5s – 5.0s` gap tolerance.
-- **True Screen-Off Background Audio & Pop-up Handoff**: Foreground Media3 `MediaSessionService` (`foregroundServiceType="mediaPlayback"`), `PARTIAL_WAKE_LOCK`, `AudioFocus`, draggable `SYSTEM_ALERT_WINDOW` floating video pop-up (with PiP fallback), glowing cyan circular **Music Note ("Audio-Only")** handoff into a Palette-colorized `MediaStyle` notification, and one-tap **Battery Optimization Exemption** in Settings.
+- **Midnight Aurora (OLED) Theme & Splash**: Pitch-black `#000000` background, Android 12+ SplashScreen + smooth Compose opening transition, crisp white system bar icons, `#0E1015` frosted glass cards with `1px` `#1F242E` borders, and `#22D3EE → #10B981 → #A78BFA` aurora accents.
+- **Single-Room Guard, 7-Char Room Codes & Auto-Cleanup**: Generates 7-character `SB-XXXXX` codes (excluding ambiguous `0/O/1/I`), tracks each user's active room at `/users/{uid}/activeRoomCode`, supports optional salted SHA-256 room passwords, and automatically deletes `/rooms/{code}` when the last listener leaves or disconnects.
+- **Live Server-Synced Timer & Drift Correction**: Displays `SB-7K2M9 • LIVE • MM:SS` in the top pill synced via Firebase `.info/serverTimeOffset` and auto-resyncs playback drift within the user's `0.5s – 5.0s` gap tolerance.
+- **Sustainable Full-Length Streaming & Background Audio**: Bounded 3 MB chunked HTTP `Range` DataSource (`ChunkedRangeHttpDataSource`), ordered multi-client fallback resolver (`ANDROID_VR` → `IOS` → `TVHTML5_SIMPLY_EMBEDDED_PLAYER` → `NewPipeExtractor`), automatic silent HTTP 403/IO retry preserving exact playback position, foreground Media3 `MediaSessionService` (`foregroundServiceType="mediaPlayback"`), `PARTIAL_WAKE_LOCK`, `AudioFocus`, draggable `SYSTEM_ALERT_WINDOW` floating video pop-up (with PiP fallback), and glowing cyan circular **Music Note ("Audio-Only")** handoff into a Palette-colorized `MediaStyle` notification.
 - **Private In-App YouTube Music Connector**: Captures `music.youtube.com` cookies via WebView into on-device Android Keystore `EncryptedSharedPreferences` (never uploaded to Firebase) and loads Liked songs (`FEmusic_liked_videos`), playlists (`FEmusic_library_playlists`), and history (`FEmusic_history`) via `SAPISIDHASH` InnerTube requests.
-- **Bundled WhatsApp Emojis**: Ships with `app/src/main/res/font/whatsapp_emoji.ttf` (CBDT/CBLC color emoji font) rendered via grapheme-safe spans across chat bubbles, composer input, reactions, and the in-app emoji picker.
+- **Native System Emojis & Live Room Chat**: Grapheme-safe native Android system emoji rendering across chat bubbles, composer input, reactions, and the in-app emoji picker — keeping the release APK compact and lightweight.
 
 ---
 
 ## Setup & Configuration
 
 ### (a) Firebase Realtime Database Rules
-Paste [`database.rules.json`](./database.rules.json) into **Firebase Console → Realtime Database → Rules** and click **Publish**. It secures both `/users/$uid/activeRoomCode` (private per user) and `/rooms/$roomCode` (room-scoped with empty-room auto-cleanup).
+Paste [`database.rules.json`](./database.rules.json) into **Firebase Console → Realtime Database → Rules** and click **Publish**. It secures `/usernames/$username` (globally unique reservation index), `/users/$uid` (private active room & username), and `/rooms/$roomCode` (`SB-XXXXX` rooms with empty-room auto-cleanup).
 
 ### (b) Versioning & Signed Release Builds (R8)
 - Edit [`version.properties`](./version.properties) (`VERSION_NAME` and `VERSION_CODE`) before cutting an update.

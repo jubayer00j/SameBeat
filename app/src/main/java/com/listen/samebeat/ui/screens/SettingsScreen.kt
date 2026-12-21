@@ -82,7 +82,6 @@ fun SettingsScreen(
     preferences: UserPreferences,
     ytMusicStatus: YtMusicStatus,
     activeRoom: RoomState?,
-    isCustomEmojiFontLoaded: Boolean,
     imageLoader: ImageLoader,
     onBack: () -> Unit,
     onInviteFriends: (String) -> Unit,
@@ -614,18 +613,6 @@ fun SettingsScreen(
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = if (isCustomEmojiFontLoaded) {
-                            "Chat Emoji Pack: Bundled WhatsApp Emoji Font active"
-                        } else {
-                            "Chat Emoji Pack: System fallback active"
-                        },
-                        color = SameBeatColors.SecondaryText,
-                        fontSize = 11.5.sp
-                    )
                 }
             }
 

@@ -15,7 +15,6 @@ import com.listen.samebeat.data.remote.RoomSyncRepository
 import com.listen.samebeat.data.remote.UsernameRepository
 import com.listen.samebeat.data.stream.StreamExtractor
 import com.listen.samebeat.data.stream.YouTubeStreamExtractor
-import com.listen.samebeat.emoji.EmojiFontProvider
 import com.listen.samebeat.playback.PlaybackController
 
 /**
@@ -27,7 +26,6 @@ class SameBeatContainer(context: Context) {
     val database: SameBeatDatabase = SameBeatDatabase.getInstance(appContext)
     val preferencesRepository: PreferencesRepository = PreferencesRepository(appContext)
     val secureCookieStore: SecureCookieStore = SecureCookieStore(appContext)
-    val emojiFontProvider: EmojiFontProvider = EmojiFontProvider(appContext)
 
     val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
         .crossfade(true)

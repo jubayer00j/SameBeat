@@ -15,6 +15,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -27,7 +28,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -56,12 +57,21 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
+data class PlaybackErrorInfo(
+    val errorCode: Int,
+    val httpStatusCode: Int?,
+    val isRecoverableIo: Boolean,
+    val savedPositionMs: Long,
+    val message: String
+)
+
 /**
  * Foreground Media3 MediaSessionService with:
- *  - DefaultHttpDataSource.Factory (matching User-Agent, cross-protocol redirects, Range seeking)
+ *  - ChunkedRangeHttpDataSource.Factory (3 MB bounded Range chunks preventing 3:30 freeze / HTTP 403)
+ *  - Clean stop() + clearMediaItems() resets before every new track load
+ *  - Structured HTTP 403/410/416/IO error reporting for silent automatic recovery
  *  - Screen-off audio protection (PARTIAL_WAKE_LOCK, AudioFocus, Android 8.1+ & 14+ foreground compliance)
- *  - Palette-colorized MediaStyle notification
- *  - Real-time "Room Activity" notifications when new members join the room
+ *  - Palette-colorized MediaStyle notification + real-time Room Activity join alerts
  */
 @OptIn(UnstableApi::class)
 class SameBeatPlaybackService : MediaSessionService() {
@@ -81,11 +91,9 @@ class SameBeatPlaybackService : MediaSessionService() {
         super.onCreate()
         ensureNotificationChannels()
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(StreamSource.DEFAULT_STREAM_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(25_000)
+        val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
+            userAgent = StreamSource.DEFAULT_STREAM_USER_AGENT
+        )
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -93,7 +101,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             .build()
 
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(chunkedFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -130,9 +138,27 @@ class SameBeatPlaybackService : MediaSessionService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 releasePartialWakeLock()
+                val savedPos = runCatching { exoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                val httpStatus = extractHttpStatusCode(error)
+                val isRecoverable = isRecoverableStreamError(error, httpStatus)
+                val readableMsg = buildString {
+                    append(error.errorCodeName)
+                    if (httpStatus != null) append(" (HTTP $httpStatus)")
+                    error.cause?.localizedMessage?.takeIf { it.isNotBlank() }?.let { append(": $it") }
+                }
+                Log.w(
+                    TAG,
+                    "[SameBeatPlayback] onPlayerError code=${error.errorCodeName} http=$httpStatus recoverable=$isRecoverable posMs=$savedPos"
+                )
                 val controller = (application as? SameBeatApp)?.container?.playbackController
                 controller?.onPlayerError(
-                    error.errorCodeName + (error.cause?.localizedMessage?.let { ": $it" }.orEmpty())
+                    PlaybackErrorInfo(
+                        errorCode = error.errorCode,
+                        httpStatusCode = httpStatus,
+                        isRecoverableIo = isRecoverable,
+                        savedPositionMs = savedPos,
+                        message = readableMsg
+                    )
                 )
             }
         })
@@ -177,7 +203,6 @@ class SameBeatPlaybackService : MediaSessionService() {
         val container = (application as? SameBeatApp)?.container
         container?.playbackController?.attachService(this, exoPlayer)
 
-        // Real-time "User Joined" notifications even while minimized / screen-off (Spark plan, no Cloud Functions)
         container?.roomSyncRepository?.let { repo ->
             serviceScope.launch {
                 repo.memberJoinedEvents.collect { event ->
@@ -188,8 +213,9 @@ class SameBeatPlaybackService : MediaSessionService() {
     }
 
     /**
-     * Loads a resolved StreamSource into ExoPlayer using a DefaultHttpDataSource.Factory
-     * configured with the exact matching User-Agent, headers, cross-protocol redirects, and Range support.
+     * Safely resets ExoPlayer (stop + clearMediaItems) and loads a resolved stream through
+     * [ChunkedRangeHttpDataSource.Factory] with matching User-Agent and headers so one failed
+     * song can NEVER poison subsequent tracks and long tracks never freeze past ~3:30.
      */
     fun loadMediaWithHeaders(
         mediaItem: MediaItem,
@@ -199,21 +225,55 @@ class SameBeatPlaybackService : MediaSessionService() {
         playWhenReady: Boolean
     ) {
         val exo = player ?: return
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT })
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(25_000)
-        if (headers.isNotEmpty()) {
-            httpFactory.setDefaultRequestProperties(headers)
+        // Clean reset so any prior error state is completely cleared before loading the next stream
+        runCatching {
+            exo.stop()
+            exo.clearMediaItems()
         }
-        val mediaSource = ProgressiveMediaSource.Factory(httpFactory).createMediaSource(mediaItem)
+        val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
+            userAgent = userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT },
+            headers = headers
+        )
+        val mediaSource = ProgressiveMediaSource.Factory(chunkedFactory).createMediaSource(mediaItem)
         exo.setMediaSource(mediaSource)
         exo.prepare()
         if (seekPositionMs > 0L) {
             exo.seekTo(seekPositionMs)
         }
         exo.playWhenReady = playWhenReady
+    }
+
+    fun resetPlayerCleanly() {
+        val exo = player ?: return
+        runCatching {
+            exo.stop()
+            exo.clearMediaItems()
+        }
+    }
+
+    private fun extractHttpStatusCode(error: PlaybackException): Int? {
+        var cursor: Throwable? = error.cause
+        while (cursor != null) {
+            if (cursor is HttpDataSource.InvalidResponseCodeException) {
+                return cursor.responseCode
+            }
+            cursor = cursor.cause
+        }
+        return null
+    }
+
+    private fun isRecoverableStreamError(error: PlaybackException, httpStatus: Int?): Boolean {
+        if (httpStatus in setOf(403, 410, 416, 429, 500, 502, 503, 504)) return true
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> true
+            else -> false
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -546,6 +606,7 @@ class SameBeatPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val TAG = "SameBeatPlaybackService"
         const val CHANNEL_ID = "samebeat_playback_channel"
         const val CHANNEL_ROOM_ACTIVITY = "samebeat_room_activity_channel"
         const val NOTIFICATION_ID = 7001

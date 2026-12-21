@@ -14,7 +14,7 @@
         "activeRoomCode": {
           ".read": "auth != null && auth.uid === $uid",
           ".write": "auth != null && auth.uid === $uid",
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^SB-[A-Z0-9]{3}$/))"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^SB-[A-Z0-9]{5}$/))"
         },
         "username": {
           ".read": "auth != null && auth.uid === $uid",
@@ -27,7 +27,7 @@
       "$roomCode": {
         ".read": "auth != null",
         ".write": "auth != null && (!data.exists() || !data.child('members').exists() || data.child('hostUid').val() === auth.uid || data.child('members').child(auth.uid).exists())",
-        ".validate": "$roomCode.matches(/^SB-[A-Z0-9]{3}$/) && newData.hasChildren(['code', 'title', 'hostUid'])",
+        ".validate": "$roomCode.matches(/^SB-[A-Z0-9]{5}$/) && newData.hasChildren(['code', 'title', 'hostUid'])",
         "meta": {
           ".read": "auth != null",
           ".write": "auth != null && (!data.exists() || root.child('rooms').child($roomCode).child('hostUid').val() === auth.uid)"

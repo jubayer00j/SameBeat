@@ -4,12 +4,15 @@ import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Rational
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,13 +25,18 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
@@ -39,6 +47,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.ui.SameBeatViewModel
+import com.listen.samebeat.ui.components.SameBeatSplashOverlay
 import com.listen.samebeat.ui.screens.ActiveRoomScreen
 import com.listen.samebeat.ui.screens.AuthModalSheet
 import com.listen.samebeat.ui.screens.HomeScreen
@@ -58,13 +67,25 @@ class MainActivity : ComponentActivity() {
     ) { /* Notification preference handled gracefully even if denied */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { provider -> provider.remove() }
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        enforceDarkSystemBars()
         requestNotificationPermissionIfNeeded()
 
         val deepLinkRoomCode = extractDeepLinkRoomCode(intent)
 
         setContent {
+            val view = LocalView.current
+            SideEffect {
+                enforceDarkSystemBars(view)
+            }
+
             SameBeatTheme {
                 val navController = rememberNavController()
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -102,6 +123,7 @@ class MainActivity : ComponentActivity() {
                 val authInfo by viewModel.authInfo.collectAsState()
 
                 var showAuthModal by remember { mutableStateOf(false) }
+                var showOpeningSplash by rememberSaveable { mutableStateOf(true) }
 
                 LaunchedEffect(deepLinkRoomCode) {
                     if (!deepLinkRoomCode.isNullOrBlank()) {
@@ -117,28 +139,29 @@ class MainActivity : ComponentActivity() {
                     viewModel.clearSnackbar()
                 }
 
-                Scaffold(
-                    containerColor = SameBeatColors.Background,
-                    snackbarHost = {
-                        SnackbarHost(hostState = snackbarHostState) { data ->
-                            Snackbar(
-                                snackbarData = data,
-                                containerColor = SameBeatColors.SurfaceCard,
-                                contentColor = SameBeatColors.PrimaryText,
-                                actionColor = SameBeatColors.AuroraCyan
-                            )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        containerColor = SameBeatColors.Background,
+                        snackbarHost = {
+                            SnackbarHost(hostState = snackbarHostState) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = SameBeatColors.SurfaceCard,
+                                    contentColor = SameBeatColors.PrimaryText,
+                                    actionColor = SameBeatColors.AuroraCyan
+                                )
+                            }
                         }
-                    }
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = innerPadding.calculateBottomPadding())
-                    ) {
-                        NavHost(
-                            navController = navController,
-                            startDestination = ROUTE_HOME
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = innerPadding.calculateBottomPadding())
                         ) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = ROUTE_HOME
+                            ) {
                             composable(ROUTE_HOME) {
                                 HomeScreen(
                                     userProfile = userProfile,
@@ -215,7 +238,6 @@ class MainActivity : ComponentActivity() {
                                         searchError = searchError,
                                         isSearching = isSearching,
                                         recentEmojis = recentEmojis,
-                                        emojiFontFamily = container.emojiFontProvider.composeFontFamily,
                                         imageLoader = container.imageLoader,
                                         onBack = { navController.popBackStack() },
                                         onOpenSettings = {
@@ -267,7 +289,6 @@ class MainActivity : ComponentActivity() {
                                     preferences = preferences,
                                     ytMusicStatus = ytMusicStatus,
                                     activeRoom = activeRoom,
-                                    isCustomEmojiFontLoaded = container.emojiFontProvider.isCustomWhatsAppFontLoaded,
                                     imageLoader = container.imageLoader,
                                     onBack = { navController.popBackStack() },
                                     onInviteFriends = ::shareRoomInvite,
@@ -320,6 +341,13 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                    }
+
+                    if (showOpeningSplash) {
+                        SameBeatSplashOverlay(
+                            onFinished = { showOpeningSplash = false }
+                        )
+                    }
                 }
             }
         }
@@ -328,6 +356,17 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         container.playbackController.onAppForegrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enforceDarkSystemBars()
+    }
+
+    private fun enforceDarkSystemBars(targetView: View = window.decorView) {
+        val controller = WindowInsetsControllerCompat(window, targetView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
     }
 
     override fun onNewIntent(intent: Intent) {

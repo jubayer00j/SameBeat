@@ -89,7 +89,6 @@ import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.YtMusicStatus
 import com.listen.samebeat.emoji.EmojiCategory
 import com.listen.samebeat.emoji.EmojiTextUtils
-import com.listen.samebeat.emoji.EmojiVisualTransformation
 import com.listen.samebeat.ui.components.AuroraNowPlayingCard
 import com.listen.samebeat.ui.components.FloatingRoomBottomDock
 import com.listen.samebeat.ui.components.InAppVideoPopupCard
@@ -121,7 +120,6 @@ fun ActiveRoomScreen(
     searchError: String?,
     isSearching: Boolean,
     recentEmojis: List<String>,
-    emojiFontFamily: FontFamily,
     imageLoader: ImageLoader,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -175,7 +173,7 @@ fun ActiveRoomScreen(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Centered Live Pill Top Bar: Back | [● 🔒 SB-7K2 • LIVE • 04:12] | Settings
+            // Centered Live Pill Top Bar: Back | [● 🔒 SB-7K2M9 • LIVE • 04:12] | Settings
             RoomTopBar(
                 roomCode = room.code,
                 elapsedSec = elapsedSec,
@@ -241,7 +239,6 @@ fun ActiveRoomScreen(
                         currentTrack = room.currentTrack,
                         showPopupPreview = playbackMode == PlaybackMode.VIDEO_POPUP && showInAppPopupPreview,
                         recentEmojis = recentEmojis,
-                        emojiFontFamily = emojiFontFamily,
                         imageLoader = imageLoader,
                         onSwitchToAudioOnlyFromPopup = {
                             showInAppPopupPreview = false
@@ -1151,7 +1148,6 @@ private fun ChatTabContent(
     currentTrack: Track?,
     showPopupPreview: Boolean,
     recentEmojis: List<String>,
-    emojiFontFamily: FontFamily,
     imageLoader: ImageLoader,
     onSwitchToAudioOnlyFromPopup: () -> Unit,
     onDismissPopupPreview: () -> Unit,
@@ -1165,10 +1161,6 @@ private fun ChatTabContent(
     var activeReactionTargetId by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
-    val emojiVisualTransformation = remember(emojiFontFamily) {
-        EmojiVisualTransformation(emojiFontFamily)
-    }
-
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
@@ -1180,7 +1172,7 @@ private fun ChatTabContent(
             .fillMaxSize()
             .imePadding()
     ) {
-        // Live Chat header bar with real member avatars + count (Option B Screen 3)
+        // Live Chat header bar with real member avatars + count
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1237,7 +1229,7 @@ private fun ChatTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Say hello to the room — messages and WhatsApp emojis sync live.",
+                    text = "Say hello to the room — messages and reactions sync live.",
                     color = SameBeatColors.SecondaryText,
                     fontSize = 13.sp
                 )
@@ -1256,7 +1248,6 @@ private fun ChatTabContent(
                         message = msg,
                         currentUserUid = currentUserUid,
                         showQuickReactBar = activeReactionTargetId == msg.id,
-                        emojiFontFamily = emojiFontFamily,
                         imageLoader = imageLoader,
                         onToggleQuickReactBar = {
                             activeReactionTargetId = if (activeReactionTargetId == msg.id) null else msg.id
@@ -1270,7 +1261,7 @@ private fun ChatTabContent(
             }
         }
 
-        // Compact floating Video Pop-up card with circular cyan Music Note "Audio-Only" toggle (Option B Screen 3)
+        // Compact floating Video Pop-up card with circular cyan Music Note "Audio-Only" toggle
         if (showPopupPreview && currentTrack != null) {
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 InAppVideoPopupCard(
@@ -1282,7 +1273,7 @@ private fun ChatTabContent(
             }
         }
 
-        // Composer Pill Bar
+        // Composer Pill Bar (native Android system emojis)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1308,9 +1299,8 @@ private fun ChatTabContent(
                     textStyle = TextStyle(
                         color = SameBeatColors.PrimaryText,
                         fontSize = 15.sp,
-                        fontFamily = FontFamily.SansSerif
+                        fontFamily = FontFamily.Default
                     ),
-                    visualTransformation = emojiVisualTransformation,
                     cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
@@ -1332,7 +1322,7 @@ private fun ChatTabContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Mood,
-                    contentDescription = "WhatsApp Emoji Picker",
+                    contentDescription = "Emoji Picker",
                     tint = if (showEmojiDrawer) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     modifier = Modifier.size(22.dp)
                 )
@@ -1356,7 +1346,7 @@ private fun ChatTabContent(
             }
         }
 
-        // Collapsible WhatsApp Emoji Picker Drawer
+        // Collapsible In-App System Emoji Picker Drawer
         AnimatedVisibility(visible = showEmojiDrawer) {
             Column(
                 modifier = Modifier
@@ -1385,13 +1375,9 @@ private fun ChatTabContent(
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Text(
-                                    text = EmojiTextUtils.buildEmojiAnnotatedString(
-                                        "${cat.icon} ${cat.label}",
-                                        emojiFontFamily
-                                    ),
+                                    text = "${cat.icon} ${cat.label}",
                                     color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                                     fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.SansSerif,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1439,8 +1425,7 @@ private fun ChatTabContent(
                         ) {
                             Text(
                                 text = emoji,
-                                fontSize = 23.sp,
-                                fontFamily = emojiFontFamily
+                                fontSize = 23.sp
                             )
                         }
                     }
@@ -1455,7 +1440,6 @@ private fun ChatMessageRow(
     message: ChatMessage,
     currentUserUid: String,
     showQuickReactBar: Boolean,
-    emojiFontFamily: FontFamily,
     imageLoader: ImageLoader,
     onToggleQuickReactBar: () -> Unit,
     onReact: (String) -> Unit
@@ -1483,9 +1467,6 @@ private fun ChatMessageRow(
     }
 
     val isJumboEmoji = remember(message.text) { EmojiTextUtils.isJumboEmojiMessage(message.text) }
-    val styledMessage = remember(message.text, emojiFontFamily) {
-        EmojiTextUtils.buildEmojiAnnotatedString(message.text, emojiFontFamily)
-    }
     val isMine = message.senderUid == currentUserUid
 
     Row(
@@ -1515,7 +1496,6 @@ private fun ChatMessageRow(
                 Text(
                     text = message.text,
                     fontSize = 30.sp,
-                    fontFamily = emojiFontFamily,
                     color = SameBeatColors.PrimaryText
                 )
             } else {
@@ -1540,10 +1520,9 @@ private fun ChatMessageRow(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = styledMessage,
+                        text = message.text,
                         color = SameBeatColors.PrimaryText,
-                        fontSize = 14.5.sp,
-                        fontFamily = FontFamily.SansSerif
+                        fontSize = 14.5.sp
                     )
                 }
             }
@@ -1570,7 +1549,7 @@ private fun ChatMessageRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(text = emoji, fontSize = 13.sp, fontFamily = emojiFontFamily)
+                            Text(text = emoji, fontSize = 13.sp)
                             Text(
                                 text = "${uids.size}",
                                 color = SameBeatColors.PrimaryText,
@@ -1596,7 +1575,6 @@ private fun ChatMessageRow(
                         Text(
                             text = emoji,
                             fontSize = 20.sp,
-                            fontFamily = emojiFontFamily,
                             modifier = Modifier.clickable { onReact(emoji) }
                         )
                     }

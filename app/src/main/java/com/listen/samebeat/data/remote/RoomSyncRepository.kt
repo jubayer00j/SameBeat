@@ -123,24 +123,9 @@ class RoomSyncRepository(
         ref.addValueEventListener(listener)
     }
 
-    fun generateRoomCode(): String {
-        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        val suffix = buildString {
-            repeat(3) { append(chars[Random.nextInt(chars.length)]) }
-        }
-        return "SB-$suffix"
-    }
+    fun generateRoomCode(): String = Companion.generateRoomCode()
 
-    fun normalizeRoomCode(raw: String): String {
-        val cleaned = raw.trim().uppercase().replace(" ", "")
-        if (cleaned.startsWith("SB-") && cleaned.length == 6) return cleaned
-        val alnum = cleaned.filter { it.isLetterOrDigit() }
-        return when {
-            alnum.length == 5 && alnum.startsWith("SB") -> "SB-${alnum.drop(2)}"
-            alnum.length == 3 -> "SB-$alnum"
-            else -> cleaned
-        }
-    }
+    fun normalizeRoomCode(raw: String): String = Companion.normalizeRoomCode(raw)
 
     fun calculateTargetPositionMs(room: RoomState, localNowMs: Long = System.currentTimeMillis()): Long {
         if (!room.isPlaying) return room.positionMs.coerceAtLeast(0L)
@@ -263,8 +248,8 @@ class RoomSyncRepository(
         providedPassword: String? = null
     ): Result<RoomState> {
         val code = normalizeRoomCode(rawCode)
-        if (!code.matches(Regex("^SB-[A-Z0-9]{3}$"))) {
-            return Result.failure(IllegalArgumentException("Enter a valid room code (e.g. SB-7K2)."))
+        if (!code.matches(Regex("^SB-[A-Z0-9]{5}$"))) {
+            return Result.failure(IllegalArgumentException("Enter a valid room code (e.g. SB-7K2M9)."))
         }
 
         val safeUid = sanitizeKey(user.uid)
@@ -923,4 +908,33 @@ class RoomSyncRepository(
                 else -> default
             }
         }.getOrDefault(default)
+
+    companion object {
+        private const val ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private val EMBEDDED_ROOM_CODE_REGEX = Regex("SB-?[A-Z0-9]{5}")
+
+        fun generateRoomCode(): String {
+            val suffix = buildString(5) {
+                repeat(5) { append(ROOM_CODE_ALPHABET[Random.nextInt(ROOM_CODE_ALPHABET.length)]) }
+            }
+            return "SB-$suffix"
+        }
+
+        fun normalizeRoomCode(raw: String): String {
+            val trimmed = raw.trim().uppercase()
+            val embeddedMatch = EMBEDDED_ROOM_CODE_REGEX.find(trimmed)?.value
+            val candidate = (embeddedMatch ?: trimmed).replace(" ", "")
+            if (candidate.startsWith("SB-") && candidate.length == 8 &&
+                candidate.substring(3).all { it.isLetterOrDigit() }
+            ) {
+                return candidate
+            }
+            val alnum = candidate.filter { it.isLetterOrDigit() }
+            return when {
+                alnum.length == 7 && alnum.startsWith("SB") -> "SB-${alnum.drop(2)}"
+                alnum.length == 5 -> "SB-$alnum"
+                else -> candidate
+            }
+        }
+    }
 }

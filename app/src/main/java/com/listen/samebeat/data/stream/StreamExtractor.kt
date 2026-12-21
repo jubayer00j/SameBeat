@@ -21,7 +21,16 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+enum class StreamClientId(val label: String) {
+    ANDROID_VR("ANDROID_VR"),
+    IOS("IOS"),
+    TVHTML5_EMBED("TVHTML5_SIMPLY_EMBEDDED_PLAYER"),
+    NEWPIPE_WEB("NewPipeExtractor"),
+    DIRECT_URL("DIRECT_URL")
+}
 
 data class StreamSource(
     val trackId: String,
@@ -30,11 +39,15 @@ data class StreamSource(
     val userAgent: String = DEFAULT_STREAM_USER_AGENT,
     val headers: Map<String, String> = emptyMap(),
     val durationMs: Long = 0L,
-    val expiresAtMs: Long = Long.MAX_VALUE
+    val clientId: StreamClientId = StreamClientId.ANDROID_VR,
+    val expiresAtMs: Long = System.currentTimeMillis() + DEFAULT_TTL_MS
 ) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs >= expiresAtMs
+
     companion object {
+        const val DEFAULT_TTL_MS = 25L * 60L * 1000L // Conservative 25-minute cache TTL
         const val DEFAULT_STREAM_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     }
 }
 
@@ -42,16 +55,24 @@ interface StreamExtractor {
     suspend fun resolve(
         track: Track,
         audioOnly: Boolean,
-        dataSaver: Boolean
+        dataSaver: Boolean,
+        excludedClients: Set<StreamClientId> = emptySet(),
+        bypassCache: Boolean = false
     ): Result<StreamSource>
+
+    fun invalidateCache(trackId: String)
 }
 
 /**
- * Real YouTube / YouTube Music stream extractor powered by:
- *  1) NewPipeExtractor (handles signature & n-parameter deobfuscation for full-length unthrottled audio/video)
- *  2) Direct InnerTube /youtubei/v1/player multi-client fallback (ANDROID_VR -> IOS -> TVHTML5_SIMPLY_EMBEDDED_PLAYER)
+ * Sustainable multi-client YouTube / YouTube Music stream resolver:
+ * Ordered fallback chain:
+ *   1) ANDROID_VR (direct unencrypted adaptive audio/video, fast & unthrottled)
+ *   2) IOS (direct adaptive & HLS/MP4 fallback)
+ *   3) TVHTML5_SIMPLY_EMBEDDED_PLAYER (embed fallback)
+ *   4) NewPipeExtractor v0.26.5 (full web JS cipher & n-parameter deobfuscation fallback)
  *
- * NEVER generates synthetic/fake audio when stream resolution fails — surfaces real errors cleanly.
+ * Includes conservative 25-minute TTL cache with instant invalidation on HTTP 403/410/416/IO errors.
+ * NEVER plays synthetic/placeholder audio when stream resolution fails.
  */
 class YouTubeStreamExtractor : StreamExtractor {
 
@@ -63,9 +84,19 @@ class YouTubeStreamExtractor : StreamExtractor {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val streamCache = ConcurrentHashMap<String, StreamSource>()
 
     @Volatile
     private var newPipeInitialized = false
+
+    private fun cacheKey(trackId: String, audioOnly: Boolean, dataSaver: Boolean): String =
+        "$trackId|${if (audioOnly) "A" else "V"}|${if (dataSaver) "DS" else "HQ"}"
+
+    override fun invalidateCache(trackId: String) {
+        val prefix = "$trackId|"
+        streamCache.keys.filter { it.startsWith(prefix) }.forEach { streamCache.remove(it) }
+        Log.d(TAG, "Invalidated stream cache for track=$trackId")
+    }
 
     private fun ensureNewPipeInitialized() {
         if (newPipeInitialized) return
@@ -80,7 +111,9 @@ class YouTubeStreamExtractor : StreamExtractor {
     override suspend fun resolve(
         track: Track,
         audioOnly: Boolean,
-        dataSaver: Boolean
+        dataSaver: Boolean,
+        excludedClients: Set<StreamClientId>,
+        bypassCache: Boolean
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
         val rawId = track.id.trim()
         if (rawId.isBlank()) {
@@ -95,26 +128,27 @@ class YouTubeStreamExtractor : StreamExtractor {
                     trackId = rawId,
                     audioUri = uri,
                     videoUri = if (audioOnly) null else uri,
-                    durationMs = track.durationMs
+                    durationMs = track.durationMs,
+                    clientId = StreamClientId.DIRECT_URL
                 )
             )
         }
 
-        val errors = mutableListOf<String>()
-
-        // Strategy 1: NewPipeExtractor (handles JS cipher & n-param deobfuscation natively)
-        val npResult = resolveViaNewPipe(rawId, audioOnly, dataSaver)
-        if (npResult.isSuccess) {
-            return@withContext npResult
-        } else {
-            val err = npResult.exceptionOrNull()?.message ?: "NewPipe extraction failed"
-            Log.w(TAG, "NewPipeExtractor failed for $rawId: $err")
-            errors.add("NewPipe: $err")
+        val key = cacheKey(rawId, audioOnly, dataSaver)
+        if (!bypassCache) {
+            val cached = streamCache[key]
+            if (cached != null && !cached.isExpired() && cached.clientId !in excludedClients) {
+                Log.i(TAG, "[SameBeatPlayback] Cache hit track=$rawId client=${cached.clientId.label} audioOnly=$audioOnly")
+                return@withContext Result.success(cached)
+            }
         }
 
-        // Strategy 2: Direct InnerTube /youtubei/v1/player fallbacks (ANDROID_VR -> IOS -> TVHTML5_SIMPLY_EMBEDDED_PLAYER)
-        val clients = listOf(
+        val errors = mutableListOf<String>()
+
+        // Ordered multi-client chain: ANDROID_VR -> IOS -> TVHTML5_SIMPLY_EMBEDDED_PLAYER -> NewPipeExtractor
+        val innerTubeClients = listOf(
             PlayerClientConfig(
+                id = StreamClientId.ANDROID_VR,
                 name = "ANDROID_VR",
                 version = "1.61.48",
                 userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
@@ -128,6 +162,7 @@ class YouTubeStreamExtractor : StreamExtractor {
                 )
             ),
             PlayerClientConfig(
+                id = StreamClientId.IOS,
                 name = "IOS",
                 version = "20.10.4",
                 userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
@@ -140,6 +175,7 @@ class YouTubeStreamExtractor : StreamExtractor {
                 )
             ),
             PlayerClientConfig(
+                id = StreamClientId.TVHTML5_EMBED,
                 name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
                 version = "2.0",
                 userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
@@ -149,73 +185,47 @@ class YouTubeStreamExtractor : StreamExtractor {
             )
         )
 
-        for (cfg in clients) {
+        for (cfg in innerTubeClients) {
+            if (cfg.id in excludedClients) continue
             val res = resolveViaInnerTubePlayer(rawId, cfg, audioOnly, dataSaver)
             if (res.isSuccess) {
-                return@withContext res
+                val source = res.getOrThrow()
+                streamCache[key] = source
+                Log.i(
+                    TAG,
+                    "[SameBeatPlayback] Resolved track=$rawId client=${cfg.id.label} audioOnly=$audioOnly durMs=${source.durationMs}"
+                )
+                return@withContext Result.success(source)
             } else {
                 val msg = res.exceptionOrNull()?.message ?: "failed"
-                Log.w(TAG, "InnerTube ${cfg.name} failed for $rawId: $msg")
-                errors.add("${cfg.name}: $msg")
+                Log.w(TAG, "[SameBeatPlayback] Client ${cfg.id.label} failed for $rawId: $msg")
+                errors.add("${cfg.id.label}: $msg")
+            }
+        }
+
+        // Final fallback: NewPipeExtractor (web JS cipher & n-parameter deobfuscation)
+        if (StreamClientId.NEWPIPE_WEB !in excludedClients) {
+            val npResult = resolveViaNewPipe(rawId, audioOnly, dataSaver)
+            if (npResult.isSuccess) {
+                val source = npResult.getOrThrow()
+                streamCache[key] = source
+                Log.i(
+                    TAG,
+                    "[SameBeatPlayback] Resolved track=$rawId client=${StreamClientId.NEWPIPE_WEB.label} audioOnly=$audioOnly durMs=${source.durationMs}"
+                )
+                return@withContext Result.success(source)
+            } else {
+                val err = npResult.exceptionOrNull()?.message ?: "NewPipe extraction failed"
+                Log.w(TAG, "[SameBeatPlayback] Client NewPipeExtractor failed for $rawId: $err")
+                errors.add("NewPipe: $err")
             }
         }
 
         Result.failure(
-            IllegalStateException("Could not load stream for \"${track.title}\". ${errors.lastOrNull().orEmpty()}")
+            IllegalStateException(
+                "Could not load stream for \"${track.title}\". ${errors.lastOrNull() ?: "No playable source found"}"
+            )
         )
-    }
-
-    private fun resolveViaNewPipe(
-        videoId: String,
-        audioOnly: Boolean,
-        dataSaver: Boolean
-    ): Result<StreamSource> = runCatching {
-        ensureNewPipeInitialized()
-        val url = "https://www.youtube.com/watch?v=$videoId"
-        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
-
-        val audioStreams = info.audioStreams
-            .filter { !it.content.isNullOrBlank() }
-        val selectedAudio = pickBestNewPipeAudio(audioStreams, dataSaver)
-            ?: throw IllegalStateException("No playable audio streams returned")
-
-        val selectedVideo: VideoStream? = if (!audioOnly) {
-            // Prefer muxed MP4 stream (audio+video in one URL) for reliable Video Pop-up on Android 8.1+
-            val muxed = info.videoStreams
-                .filter { !it.content.isNullOrBlank() && it.format?.mimeType?.contains("mp4", true) == true }
-                .sortedBy { it.height }
-            muxed.lastOrNull { it.height <= if (dataSaver) 480 else 720 } ?: muxed.firstOrNull()
-        } else null
-
-        val durationMs = if (info.duration > 0L) info.duration * 1000L else 0L
-        StreamSource(
-            trackId = videoId,
-            audioUri = Uri.parse(selectedAudio.content),
-            videoUri = selectedVideo?.content?.let { Uri.parse(it) },
-            userAgent = OkHttpNewPipeDownloader.USER_AGENT,
-            headers = mapOf(
-                "Origin" to "https://www.youtube.com",
-                "Referer" to "https://www.youtube.com/"
-            ),
-            durationMs = durationMs
-        )
-    }
-
-    private fun pickBestNewPipeAudio(streams: List<AudioStream>, dataSaver: Boolean): AudioStream? {
-        if (streams.isEmpty()) return null
-        // Prefer M4A (AAC) or WebM (Opus) cleanly supported by Media3 ExoPlayer on API 26+
-        val preferred = streams.filter {
-            val mime = it.format?.mimeType.orEmpty().lowercase()
-            mime.contains("mp4") || mime.contains("m4a") || mime.contains("webm") || mime.contains("opus")
-        }.ifEmpty { streams }
-
-        return if (dataSaver) {
-            preferred.sortedBy { it.averageBitrate.takeIf { b -> b > 0 } ?: 128 }
-                .firstOrNull { (it.averageBitrate.takeIf { b -> b > 0 } ?: 128) >= 48 }
-                ?: preferred.first()
-        } else {
-            preferred.maxByOrNull { it.averageBitrate } ?: preferred.first()
-        }
     }
 
     private fun resolveViaInnerTubePlayer(
@@ -260,6 +270,7 @@ class YouTubeStreamExtractor : StreamExtractor {
             .header("X-YouTube-Client-Name", cfg.clientNameHeader)
             .header("X-YouTube-Client-Version", cfg.version)
             .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
             .build()
 
         httpClient.newCall(req).execute().use { resp ->
@@ -282,21 +293,26 @@ class YouTubeStreamExtractor : StreamExtractor {
             val muxedCandidates = mutableListOf<InnerTubeFormat>()
 
             streamingData.getAsJsonArray("adaptiveFormats")?.forEach { el ->
-                val f = parseFormat(el.asJsonObject) ?: return@forEach
+                val f = parseDirectFormat(el.asJsonObject) ?: return@forEach
                 if (f.mimeType.startsWith("audio/")) audioCandidates.add(f)
             }
             streamingData.getAsJsonArray("formats")?.forEach { el ->
-                val f = parseFormat(el.asJsonObject) ?: return@forEach
+                val f = parseDirectFormat(el.asJsonObject) ?: return@forEach
                 if (f.mimeType.startsWith("video/")) muxedCandidates.add(f)
             }
 
+            val preferredAudio = audioCandidates.filter {
+                val m = it.mimeType.lowercase()
+                m.contains("mp4") || m.contains("m4a") || m.contains("webm") || m.contains("opus")
+            }.ifEmpty { audioCandidates }
+
             val bestAudio = if (dataSaver) {
-                audioCandidates.sortedBy { it.bitrate }
-                    .firstOrNull { it.bitrate >= 48_000 } ?: audioCandidates.firstOrNull()
+                preferredAudio.sortedBy { it.bitrate }
+                    .firstOrNull { it.bitrate >= 48_000 } ?: preferredAudio.firstOrNull()
             } else {
-                audioCandidates.maxByOrNull { it.bitrate }
+                preferredAudio.maxByOrNull { it.bitrate }
             } ?: muxedCandidates.firstOrNull()
-                ?: throw IllegalStateException("No direct adaptive audio URL returned")
+                ?: throw IllegalStateException("Only ciphered or empty formats returned")
 
             val bestVideo = if (!audioOnly) {
                 muxedCandidates
@@ -314,13 +330,74 @@ class YouTubeStreamExtractor : StreamExtractor {
                 audioUri = Uri.parse(bestAudio.url),
                 videoUri = bestVideo?.url?.let { Uri.parse(it) },
                 userAgent = cfg.userAgent,
-                headers = mapOf("Origin" to "https://www.youtube.com"),
-                durationMs = durationSec * 1000L
+                headers = mapOf(
+                    "Origin" to "https://www.youtube.com",
+                    "Referer" to "https://www.youtube.com/"
+                ),
+                durationMs = durationSec * 1000L,
+                clientId = cfg.id,
+                expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
             )
         }
     }
 
-    private fun parseFormat(obj: JsonObject): InnerTubeFormat? {
+    private fun resolveViaNewPipe(
+        videoId: String,
+        audioOnly: Boolean,
+        dataSaver: Boolean
+    ): Result<StreamSource> = runCatching {
+        ensureNewPipeInitialized()
+        val url = "https://www.youtube.com/watch?v=$videoId"
+        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+
+        val audioStreams = info.audioStreams.filter { !it.content.isNullOrBlank() }
+        val selectedAudio = pickBestNewPipeAudio(audioStreams, dataSaver)
+            ?: throw IllegalStateException("No playable audio streams returned")
+
+        val selectedVideo: VideoStream? = if (!audioOnly) {
+            val muxed = info.videoStreams
+                .filter { !it.content.isNullOrBlank() && it.format?.mimeType?.contains("mp4", true) == true }
+                .sortedBy { it.height }
+            muxed.lastOrNull { it.height <= if (dataSaver) 480 else 720 } ?: muxed.firstOrNull()
+        } else null
+
+        val durationMs = if (info.duration > 0L) info.duration * 1000L else 0L
+        StreamSource(
+            trackId = videoId,
+            audioUri = Uri.parse(selectedAudio.content),
+            videoUri = selectedVideo?.content?.let { Uri.parse(it) },
+            userAgent = OkHttpNewPipeDownloader.USER_AGENT,
+            headers = mapOf(
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            ),
+            durationMs = durationMs,
+            clientId = StreamClientId.NEWPIPE_WEB,
+            expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+        )
+    }
+
+    private fun pickBestNewPipeAudio(streams: List<AudioStream>, dataSaver: Boolean): AudioStream? {
+        if (streams.isEmpty()) return null
+        val preferred = streams.filter {
+            val mime = it.format?.mimeType.orEmpty().lowercase()
+            mime.contains("mp4") || mime.contains("m4a") || mime.contains("webm") || mime.contains("opus")
+        }.ifEmpty { streams }
+
+        return if (dataSaver) {
+            preferred.sortedBy { it.averageBitrate.takeIf { b -> b > 0 } ?: 128 }
+                .firstOrNull { (it.averageBitrate.takeIf { b -> b > 0 } ?: 128) >= 48 }
+                ?: preferred.first()
+        } else {
+            preferred.maxByOrNull { it.averageBitrate } ?: preferred.first()
+        }
+    }
+
+    /**
+     * Parses only direct unencrypted format URLs (skips signatureCipher/cipher formats cleanly).
+     */
+    private fun parseDirectFormat(obj: JsonObject): InnerTubeFormat? {
+        if (obj.has("signatureCipher") || obj.has("cipher")) return null
         val url = obj.get("url")?.asString?.takeIf { it.startsWith("http") } ?: return null
         val mime = obj.get("mimeType")?.asString.orEmpty()
         val bitrate = obj.get("bitrate")?.asInt ?: 0
@@ -336,6 +413,7 @@ class YouTubeStreamExtractor : StreamExtractor {
     )
 
     private data class PlayerClientConfig(
+        val id: StreamClientId,
         val name: String,
         val version: String,
         val userAgent: String,

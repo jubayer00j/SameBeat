@@ -5,11 +5,16 @@
 # Preserve generic signatures, annotations, and inner classes for reflection/serialization
 -keepattributes Signature,EnclosingMethod,InnerClasses,*Annotation*,SourceFile,LineNumberTable
 
-# --- SameBeat App Models, Local Room DB & Remote DTOs ---
+# --- SameBeat App Models, Local Room DB, Playback & Remote DTOs ---
 -keep class com.listen.samebeat.data.model.** { *; }
 -keep class com.listen.samebeat.data.remote.** { *; }
 -keep class com.listen.samebeat.data.local.** { *; }
 -keep class com.listen.samebeat.data.stream.** { *; }
+-keep class com.listen.samebeat.playback.** { *; }
+
+# --- AndroidX Core SplashScreen ---
+-keep class androidx.core.splashscreen.** { *; }
+-dontwarn androidx.core.splashscreen.**
 
 # --- NewPipeExtractor + Mozilla Rhino JS Engine + NanoJson + Jsoup ---
 -keep class org.schabi.newpipe.extractor.** { *; }
@@ -40,10 +45,12 @@
 -keep class com.google.android.gms.common.** { *; }
 -dontwarn com.google.android.gms.**
 
-# --- Media3 / ExoPlayer ---
+# --- Media3 / ExoPlayer & DataSources ---
 -keep class androidx.media3.** { *; }
 -keep interface androidx.media3.** { *; }
+-keep class androidx.media3.datasource.** { *; }
 -keepclassmembers class * implements androidx.media3.common.Player { *; }
+-keepclassmembers class * implements androidx.media3.datasource.DataSource { *; }
 -dontwarn androidx.media3.**
 
 # --- Room Database ---
