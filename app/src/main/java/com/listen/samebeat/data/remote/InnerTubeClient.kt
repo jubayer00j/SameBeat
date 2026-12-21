@@ -477,7 +477,7 @@ class InnerTubeClient(
             title = title,
             artist = artist,
             thumbUrl = thumbUrl,
-            durationMs = if (durationMs > 0L) durationMs else 210_000L
+            durationMs = durationMs.coerceAtLeast(0L)
         )
     }
 
@@ -494,7 +494,7 @@ class InnerTubeClient(
             title = title,
             artist = artist,
             thumbUrl = thumbUrl,
-            durationMs = 210_000L
+            durationMs = 0L
         )
     }
 

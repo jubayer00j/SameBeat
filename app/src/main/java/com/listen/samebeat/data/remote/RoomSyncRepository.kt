@@ -127,12 +127,18 @@ class RoomSyncRepository(
 
     fun normalizeRoomCode(raw: String): String = Companion.normalizeRoomCode(raw)
 
-    fun calculateTargetPositionMs(room: RoomState, localNowMs: Long = System.currentTimeMillis()): Long {
+    fun calculateTargetPositionMs(
+        room: RoomState,
+        localNowMs: Long = System.currentTimeMillis(),
+        overrideDurationMs: Long = 0L
+    ): Long {
         if (!room.isPlaying) return room.positionMs.coerceAtLeast(0L)
         val estimatedServerNow = localNowMs + _serverTimeOffsetMs.value
         val elapsedSinceUpdate = (estimatedServerNow - room.serverUpdatedAt).coerceAtLeast(0L)
         val rawPos = room.positionMs + elapsedSinceUpdate
-        val maxDur = room.currentTrack?.durationMs ?: 0L
+        val maxDur = overrideDurationMs.takeIf { it > 0L }
+            ?: room.currentTrack?.durationMs?.takeIf { it > 0L }
+            ?: 0L
         return if (maxDur > 0L) rawPos.coerceIn(0L, maxDur) else rawPos.coerceAtLeast(0L)
     }
 
@@ -392,23 +398,30 @@ class RoomSyncRepository(
     fun updatePlaybackState(
         isPlaying: Boolean,
         positionMs: Long,
-        currentTrack: Track? = _activeRoom.value?.currentTrack
+        currentTrack: Track? = _activeRoom.value?.currentTrack,
+        durationMs: Long = 0L
     ) {
         val room = _activeRoom.value ?: return
-        val now = System.currentTimeMillis()
+        val effectiveTrack = if (currentTrack != null && durationMs > 0L && currentTrack.durationMs != durationMs) {
+            currentTrack.copy(durationMs = durationMs)
+        } else {
+            currentTrack
+        }
+        val estimatedServerNow = System.currentTimeMillis() + _serverTimeOffsetMs.value
+        val safePos = positionMs.coerceAtLeast(0L)
         val updated = room.copy(
-            currentTrack = currentTrack,
+            currentTrack = effectiveTrack,
             isPlaying = isPlaying,
-            positionMs = positionMs.coerceAtLeast(0L),
-            serverUpdatedAt = now
+            positionMs = safePos,
+            serverUpdatedAt = estimatedServerNow
         )
         _activeRoom.value = updated
         activeRoomRef?.updateChildren(
             mapOf(
                 "isPlaying" to isPlaying,
-                "positionMs" to positionMs.coerceAtLeast(0L),
+                "positionMs" to safePos,
                 "serverUpdatedAt" to ServerValue.TIMESTAMP,
-                "currentTrack" to currentTrack?.toFirebaseMap()
+                "currentTrack" to effectiveTrack?.toFirebaseMap()
             )
         )
     }

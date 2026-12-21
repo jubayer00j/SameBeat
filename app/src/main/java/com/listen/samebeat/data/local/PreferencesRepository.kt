@@ -22,7 +22,7 @@ class PreferencesRepository(context: Context) {
         displayName = prefs.getString(KEY_DISPLAY_NAME, "Midnight Listener") ?: "Midnight Listener",
         remoteMode = prefs.getBoolean(KEY_REMOTE_MODE, false),
         autoResync = prefs.getBoolean(KEY_AUTO_RESYNC, true),
-        toleratedGapSec = prefs.getFloat(KEY_TOLERATED_GAP, 1.5f).coerceIn(0.5f, 5.0f),
+        toleratedGapSec = prefs.getFloat(KEY_TOLERATED_GAP, 2.5f).coerceIn(0.5f, 5.0f),
         dataSaver = prefs.getBoolean(KEY_DATA_SAVER, false),
         language = prefs.getString(KEY_LANGUAGE, "English") ?: "English",
         playbackNotification = prefs.getBoolean(KEY_PLAYBACK_NOTIFICATION, true),

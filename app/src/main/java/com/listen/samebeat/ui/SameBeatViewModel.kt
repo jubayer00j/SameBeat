@@ -8,7 +8,6 @@ import com.listen.samebeat.data.local.RecentEmojiEntity
 import com.listen.samebeat.data.local.toRecentRoomItem
 import com.listen.samebeat.data.local.toTrack
 import com.listen.samebeat.data.model.HostSettings
-import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.RecentRoomItem
 import com.listen.samebeat.data.model.RoomState
@@ -45,7 +44,6 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val activeRoom: StateFlow<RoomState?> = container.roomSyncRepository.activeRoom
     val userActiveRoomCode: StateFlow<String?> = container.roomSyncRepository.userActiveRoomCode
     val serverTimeOffsetMs: StateFlow<Long> = container.roomSyncRepository.serverTimeOffsetMs
-    val playbackMode: StateFlow<PlaybackMode> = container.playbackController.playbackMode
     val positionMs: StateFlow<Long> = container.playbackController.positionMs
     val durationMs: StateFlow<Long> = container.playbackController.durationMs
     val isActuallyPlaying: StateFlow<Boolean> = container.playbackController.isActuallyPlaying
@@ -366,8 +364,6 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun seekTo(ms: Long) = container.playbackController.seekTo(ms)
     fun skipNext() = container.playbackController.skipNext()
     fun skipPrevious() = container.playbackController.skipPrevious()
-    fun selectPlaybackMode(mode: PlaybackMode) = container.playbackController.switchPlaybackMode(mode)
-    fun switchToAudioOnlyFromOverlay() = container.playbackController.switchToAudioOnlyFromOverlay()
     fun toggleAutoplay() = container.roomSyncRepository.toggleAutoplay()
     fun cycleRepeatMode() = container.roomSyncRepository.cycleRepeatMode()
     fun shuffleQueue() = container.roomSyncRepository.shuffleQueue()

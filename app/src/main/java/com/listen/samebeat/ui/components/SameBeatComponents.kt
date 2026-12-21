@@ -22,14 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,9 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -62,7 +58,6 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlin.math.abs
@@ -542,88 +537,6 @@ fun CyanLineScrubber(
     }
 }
 
-/**
- * Segmented "Video | Audio-Only" frosted toggle pill matching Option B Screen 2.
- */
-@Composable
-fun PlaybackModeSegmentedSwitch(
-    mode: PlaybackMode,
-    onSelect: (PlaybackMode) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(999.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ModePillOption(
-            icon = Icons.Rounded.Videocam,
-            label = "Video",
-            selected = mode == PlaybackMode.VIDEO_POPUP,
-            onClick = { onSelect(PlaybackMode.VIDEO_POPUP) },
-            modifier = Modifier.weight(1f)
-        )
-        ModePillOption(
-            icon = Icons.Rounded.MusicNote,
-            label = "Audio-Only",
-            selected = mode == PlaybackMode.AUDIO_ONLY,
-            onClick = { onSelect(PlaybackMode.AUDIO_ONLY) },
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun ModePillOption(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (selected) Brush.horizontalGradient(
-                    listOf(
-                        SameBeatColors.AuroraCyan.copy(alpha = 0.22f),
-                        SameBeatColors.AuroraEmerald.copy(alpha = 0.22f)
-                    )
-                ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-            )
-            .then(
-                if (selected) Modifier.border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(999.dp))
-                else Modifier
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 9.dp, horizontal = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = label,
-            color = if (selected) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            fontSize = 13.5.sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
 enum class RoomTab(val label: String, val icon: ImageVector) {
     QUEUE("Queue", Icons.AutoMirrored.Rounded.QueueMusic),
     DISCOVER("Discover", Icons.Rounded.Search),
@@ -683,128 +596,6 @@ fun FloatingRoomBottomDock(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        }
-    }
-}
-
-/**
- * In-app compact floating video pop-up card matching Option B Screen 3:
- * Aurora glass card with glowing circular cyan Music Note button, waveform accents, and "Audio-Only".
- */
-@Composable
-fun InAppVideoPopupCard(
-    track: Track,
-    imageLoader: ImageLoader,
-    onSwitchToAudioOnly: () -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(142.dp)
-            .shadow(16.dp, RoundedCornerShape(22.dp), ambientColor = SameBeatColors.AuroraCyan, spotColor = SameBeatColors.AuroraCyan)
-            .clip(RoundedCornerShape(22.dp))
-            .background(SameBeatColors.AuroraMeshCard)
-            .border(1.dp, SameBeatColors.AuroraBorderGradient, RoundedCornerShape(22.dp))
-    ) {
-        if (track.thumbUrl.isNotBlank()) {
-            SameBeatArtwork(
-                url = track.thumbUrl,
-                contentDescription = track.title,
-                imageLoader = imageLoader,
-                cornerRadius = 0.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(12.dp)
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0x550E1015), Color(0xBB0E1015))
-                    )
-                )
-        )
-
-        // Close X button top-right
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp)
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(Color(0x66000000))
-                .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                .clickable(onClick = onClose),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close pop-up",
-                tint = SameBeatColors.PrimaryText,
-                modifier = Modifier.size(15.dp)
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .clickable(onClick = onSwitchToAudioOnly)
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(SameBeatColors.AuroraCyan.copy(alpha = 0.20f))
-                    .border(2.dp, SameBeatColors.AuroraCyan, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = "Audio-Only",
-                    tint = SameBeatColors.PrimaryText,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MiniWaveformAccent(color = SameBeatColors.AuroraLavender)
-                Text(
-                    text = "Audio-Only",
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                MiniWaveformAccent(color = SameBeatColors.AuroraCyan)
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniWaveformAccent(color: Color) {
-    val heights = remember { listOf(0.3f, 0.7f, 0.45f, 1.0f, 0.6f, 0.85f, 0.35f, 0.55f) }
-    Canvas(modifier = Modifier.width(46.dp).height(16.dp)) {
-        val gap = 2.5.dp.toPx()
-        val barW = ((size.width - gap * (heights.size - 1)) / heights.size).coerceAtLeast(2f)
-        heights.forEachIndexed { idx, ratio ->
-            val h = size.height * ratio
-            drawRoundRect(
-                color = color.copy(alpha = 0.85f),
-                topLeft = Offset(idx * (barW + gap), (size.height - h) / 2f),
-                size = Size(barW, h),
-                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
-            )
         }
     }
 }

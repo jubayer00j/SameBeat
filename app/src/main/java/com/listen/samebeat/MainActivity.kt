@@ -1,15 +1,11 @@
 package com.listen.samebeat
 
 import android.Manifest
-import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
-import android.util.Rational
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -48,7 +44,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.ui.SameBeatViewModel
 import com.listen.samebeat.ui.components.SameBeatSplashOverlay
 import com.listen.samebeat.ui.screens.ActiveRoomScreen
@@ -116,7 +111,6 @@ class MainActivity : ComponentActivity() {
                 val searchError by viewModel.searchError.collectAsState()
                 val isSearching by viewModel.isSearching.collectAsState()
                 val recentEmojis by viewModel.recentEmojis.collectAsState()
-                val playbackMode by viewModel.playbackMode.collectAsState()
                 val positionMs by viewModel.positionMs.collectAsState()
                 val durationMs by viewModel.durationMs.collectAsState()
                 val isActuallyPlaying by viewModel.isActuallyPlaying.collectAsState()
@@ -238,7 +232,6 @@ class MainActivity : ComponentActivity() {
                                         room = room,
                                         currentUserUid = userProfile.uid,
                                         serverTimeOffsetMs = serverTimeOffsetMs,
-                                        playbackMode = playbackMode,
                                         positionMs = positionMs,
                                         durationMs = durationMs,
                                         isActuallyPlaying = isActuallyPlaying,
@@ -264,16 +257,6 @@ class MainActivity : ComponentActivity() {
                                         onSeek = viewModel::seekTo,
                                         onSkipNext = viewModel::skipNext,
                                         onSkipPrevious = viewModel::skipPrevious,
-                                        onSelectPlaybackMode = { mode ->
-                                            viewModel.selectPlaybackMode(mode)
-                                            if (mode == PlaybackMode.VIDEO_POPUP && !Settings.canDrawOverlays(this@MainActivity)) {
-                                                viewModel.showMessage(
-                                                    "Grant overlay permission for floating pop-up, or Picture-in-Picture will be used."
-                                                )
-                                                promptOverlayPermission()
-                                            }
-                                        },
-                                        onSwitchToAudioOnlyFromPopup = viewModel::switchToAudioOnlyFromOverlay,
                                         onToggleAutoplay = viewModel::toggleAutoplay,
                                         onCycleRepeat = viewModel::cycleRepeatMode,
                                         onShuffleQueue = viewModel::shuffleQueue,
@@ -370,11 +353,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        container.playbackController.onAppForegrounded()
-    }
-
     override fun onResume() {
         super.onResume()
         enforceDarkSystemBars()
@@ -390,22 +368,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         extractDeepLinkRoomCode(intent)?.let { code ->
             viewModel.joinRoomByCode(code) { }
-        }
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        val room = container.roomSyncRepository.activeRoom.value ?: return
-        if (container.playbackController.playbackMode.value == PlaybackMode.VIDEO_POPUP && room.isPlaying) {
-            val overlayShown = container.playbackController.onAppBackgrounded()
-            if (!overlayShown && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                runCatching {
-                    val params = PictureInPictureParams.Builder()
-                        .setAspectRatio(Rational(16, 10))
-                        .build()
-                    enterPictureInPictureMode(params)
-                }
-            }
         }
     }
 
@@ -445,18 +407,6 @@ class MainActivity : ComponentActivity() {
             putExtra(Intent.EXTRA_TEXT, shareText)
         }
         startActivity(Intent.createChooser(intent, "Invite friends to SameBeat"))
-    }
-
-    private fun promptOverlayPermission() {
-        if (!Settings.canDrawOverlays(this)) {
-            runCatching {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
-            }
-        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

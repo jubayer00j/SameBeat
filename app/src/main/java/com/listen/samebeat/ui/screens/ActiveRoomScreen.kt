@@ -91,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.listen.samebeat.data.model.ChatMessage
-import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.RoomMember
@@ -102,9 +101,7 @@ import com.listen.samebeat.emoji.EmojiCategory
 import com.listen.samebeat.emoji.EmojiTextUtils
 import com.listen.samebeat.ui.components.AuroraNowPlayingCard
 import com.listen.samebeat.ui.components.FloatingRoomBottomDock
-import com.listen.samebeat.ui.components.InAppVideoPopupCard
 import com.listen.samebeat.ui.components.MemberAvatar
-import com.listen.samebeat.ui.components.PlaybackModeSegmentedSwitch
 import com.listen.samebeat.ui.components.RoomTab
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatElapsedTimer
@@ -117,7 +114,6 @@ fun ActiveRoomScreen(
     room: RoomState,
     currentUserUid: String,
     serverTimeOffsetMs: Long,
-    playbackMode: PlaybackMode,
     positionMs: Long,
     durationMs: Long,
     isActuallyPlaying: Boolean,
@@ -141,8 +137,6 @@ fun ActiveRoomScreen(
     onSeek: (Long) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
-    onSelectPlaybackMode: (PlaybackMode) -> Unit,
-    onSwitchToAudioOnlyFromPopup: () -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -165,9 +159,6 @@ fun ActiveRoomScreen(
         mutableLongStateOf(
             (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L).coerceAtLeast(0L)
         )
-    }
-    var showInAppPopupPreview by remember(playbackMode) {
-        mutableStateOf(playbackMode == PlaybackMode.VIDEO_POPUP)
     }
 
     LaunchedEffect(room.createdAtMs, serverTimeOffsetMs) {
@@ -200,7 +191,6 @@ fun ActiveRoomScreen(
                 when (selectedTab) {
                     RoomTab.QUEUE -> QueueTabContent(
                         room = room,
-                        playbackMode = playbackMode,
                         positionMs = positionMs,
                         durationMs = durationMs,
                         isActuallyPlaying = isActuallyPlaying,
@@ -211,10 +201,6 @@ fun ActiveRoomScreen(
                         onSkipNext = onSkipNext,
                         onSkipPrevious = onSkipPrevious,
                         onOpenDiscover = { selectedTab = RoomTab.DISCOVER },
-                        onSelectPlaybackMode = { mode ->
-                            onSelectPlaybackMode(mode)
-                            showInAppPopupPreview = (mode == PlaybackMode.VIDEO_POPUP)
-                        },
                         onToggleAutoplay = onToggleAutoplay,
                         onCycleRepeat = onCycleRepeat,
                         onShuffleQueue = onShuffleQueue,
@@ -251,15 +237,8 @@ fun ActiveRoomScreen(
                         members = room.members,
                         messages = room.chatMessages,
                         currentUserUid = currentUserUid,
-                        currentTrack = room.currentTrack,
-                        showPopupPreview = playbackMode == PlaybackMode.VIDEO_POPUP && showInAppPopupPreview,
                         recentEmojis = recentEmojis,
                         imageLoader = imageLoader,
-                        onSwitchToAudioOnlyFromPopup = {
-                            showInAppPopupPreview = false
-                            onSwitchToAudioOnlyFromPopup()
-                        },
-                        onDismissPopupPreview = { showInAppPopupPreview = false },
                         onSend = onSendChat,
                         onToggleReaction = onToggleReaction,
                         onRecordEmoji = onRecordEmoji
@@ -368,7 +347,6 @@ private fun RoomTopBar(
 @Composable
 private fun QueueTabContent(
     room: RoomState,
-    playbackMode: PlaybackMode,
     positionMs: Long,
     durationMs: Long,
     isActuallyPlaying: Boolean,
@@ -379,7 +357,6 @@ private fun QueueTabContent(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onOpenDiscover: () -> Unit,
-    onSelectPlaybackMode: (PlaybackMode) -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -395,7 +372,7 @@ private fun QueueTabContent(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Large Rounded Midnight Aurora Now Playing Card (Option B Screen 2)
+        // Large Rounded Midnight Aurora Now Playing Card (Audio-Only)
         item {
             AuroraNowPlayingCard(
                 track = room.currentTrack,
@@ -409,14 +386,6 @@ private fun QueueTabContent(
                 onSkipPrevious = onSkipPrevious,
                 onSkipNext = onSkipNext,
                 onOpenDiscover = onOpenDiscover
-            )
-        }
-
-        // Segmented "Video | Audio-Only" Pill Switch
-        item {
-            PlaybackModeSegmentedSwitch(
-                mode = playbackMode,
-                onSelect = onSelectPlaybackMode
             )
         }
 
@@ -1365,12 +1334,8 @@ private fun ChatTabContent(
     members: List<RoomMember>,
     messages: List<ChatMessage>,
     currentUserUid: String,
-    currentTrack: Track?,
-    showPopupPreview: Boolean,
     recentEmojis: List<String>,
     imageLoader: ImageLoader,
-    onSwitchToAudioOnlyFromPopup: () -> Unit,
-    onDismissPopupPreview: () -> Unit,
     onSend: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onRecordEmoji: (String) -> Unit
@@ -1478,18 +1443,6 @@ private fun ChatTabContent(
                         }
                     )
                 }
-            }
-        }
-
-        // Compact floating Video Pop-up card with circular cyan Music Note "Audio-Only" toggle
-        if (showPopupPreview && currentTrack != null) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                InAppVideoPopupCard(
-                    track = currentTrack,
-                    imageLoader = imageLoader,
-                    onSwitchToAudioOnly = onSwitchToAudioOnlyFromPopup,
-                    onClose = onDismissPopupPreview
-                )
             }
         }
 

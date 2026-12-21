@@ -1,10 +1,5 @@
 package com.listen.samebeat.data.model
 
-enum class PlaybackMode {
-    AUDIO_ONLY,
-    VIDEO_POPUP
-}
-
 enum class RepeatMode {
     OFF,
     TRACK,
@@ -123,7 +118,7 @@ data class UserPreferences(
     val displayName: String = "Midnight Listener",
     val remoteMode: Boolean = false,
     val autoResync: Boolean = true,
-    val toleratedGapSec: Float = 1.5f,
+    val toleratedGapSec: Float = 2.5f,
     val dataSaver: Boolean = false,
     val language: String = "English",
     val playbackNotification: Boolean = true,

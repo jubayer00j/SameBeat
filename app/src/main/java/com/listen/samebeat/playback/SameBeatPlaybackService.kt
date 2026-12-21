@@ -51,7 +51,6 @@ import com.listen.samebeat.MainActivity
 import com.listen.samebeat.R
 import com.listen.samebeat.SameBeatApp
 import com.listen.samebeat.data.model.MemberJoinedEvent
-import com.listen.samebeat.data.model.PlaybackMode
 import com.listen.samebeat.data.stream.StreamSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,11 +67,11 @@ data class PlaybackErrorInfo(
 )
 
 /**
- * Foreground Media3 MediaSessionService — the single owner of the app's only [ExoPlayer] instance:
+ * Foreground Media3 MediaSessionService — the single owner of the app's pure Audio-Only [ExoPlayer]:
  *  - Fast-start DefaultLoadControl (1.5s start, 2.5s rebuffer, 30s–60s buffer, time-prioritized)
  *  - 150 MB SimpleCache + CacheDataSource wrapping ChunkedRangeHttpDataSource (3 MB Range chunks)
  *  - AudioAttributes(USAGE_MEDIA, AUDIO_CONTENT_TYPE_MUSIC) + handleAudioFocus = true
- *  - Explicit volume enforcement (`0f` in Remote Mode, `1f` otherwise) and guaranteed `TRACK_TYPE_AUDIO` enabled
+ *  - Explicit volume enforcement (`0f` in Remote Mode, `1f` otherwise), `TRACK_TYPE_VIDEO` disabled, `TRACK_TYPE_AUDIO` enabled
  *  - Clean stop() + clearMediaItems() resets before every new track load
  *  - Tracks inspection detecting silent unsupported-codec audio streams immediately
  */
@@ -128,6 +127,7 @@ class SameBeatPlaybackService : MediaSessionService() {
         exoPlayer.volume = if (initialRemoteMode) 0f else 1f
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
 
@@ -273,14 +273,15 @@ class SameBeatPlaybackService : MediaSessionService() {
             exo.volume = if (remoteMode) 0f else 1f
             exo.trackSelectionParameters = exo.trackSelectionParameters
                 .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                 .build()
         }
     }
 
     /**
-     * Safely resets ExoPlayer (stop + clearMediaItems), locks audio volume & track selection,
-     * and loads a verified stream through [ChunkedRangeHttpDataSource.Factory].
+     * Safely resets ExoPlayer (stop + clearMediaItems), locks audio volume & audio-only tracks,
+     * and loads a verified stream through 150 MB SimpleCache + [ChunkedRangeHttpDataSource.Factory].
      */
     fun loadMediaWithHeaders(
         mediaItem: MediaItem,
@@ -288,7 +289,6 @@ class SameBeatPlaybackService : MediaSessionService() {
         headers: Map<String, String>,
         seekPositionMs: Long,
         playWhenReady: Boolean,
-        audioOnly: Boolean,
         remoteMode: Boolean
     ) {
         val exo = player ?: return
@@ -296,7 +296,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             exo.stop()
             exo.clearMediaItems()
         }
-        setAudioOnlyTrackSelection(audioOnly)
         applyRemoteModeVolume(remoteMode)
 
         val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
@@ -376,22 +375,6 @@ class SameBeatPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    fun setAudioOnlyTrackSelection(audioOnly: Boolean) {
-        val exo = player ?: return
-        runCatching {
-            val params = exo.trackSelectionParameters
-                .buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                .build()
-            exo.trackSelectionParameters = params
-            if (audioOnly) {
-                exo.clearVideoSurface()
-            }
-        }
-        updatePlaybackNotification()
-    }
-
     fun promoteToForegroundSafely() {
         val session = mediaSession ?: return
         runCatching {
@@ -468,12 +451,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             ACTION_PREVIOUS -> controller.skipPrevious()
             ACTION_PLAY_PAUSE -> controller.togglePlayPause()
             ACTION_NEXT -> controller.skipNext()
-            ACTION_SHOW_VIDEO_POPUP -> {
-                controller.switchPlaybackMode(PlaybackMode.VIDEO_POPUP, showOverlayIfBackgrounded = true)
-            }
-            ACTION_SWITCH_AUDIO_ONLY -> {
-                controller.switchToAudioOnlyFromOverlay()
-            }
             ACTION_CLOSE_ROOM -> {
                 controller.stopAndLeaveRoom()
                 stopForegroundSafely()
@@ -523,11 +500,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             "Next",
             servicePendingIntent(ACTION_NEXT, 203)
         )
-        val showVideoPopupAction = NotificationCompat.Action(
-            R.drawable.ic_notif_video_popup,
-            getString(R.string.action_show_video_popup),
-            servicePendingIntent(ACTION_SHOW_VIDEO_POPUP, 204)
-        )
         val closeAction = NotificationCompat.Action(
             R.drawable.ic_notif_close,
             getString(R.string.action_close_room),
@@ -555,7 +527,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             .addAction(prevAction)
             .addAction(playPauseAction)
             .addAction(nextAction)
-            .addAction(showVideoPopupAction)
             .addAction(closeAction)
             .setStyle(mediaStyle)
             .build()
@@ -657,8 +628,6 @@ class SameBeatPlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                .add(SessionCommand(ACTION_SHOW_VIDEO_POPUP, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_SWITCH_AUDIO_ONLY, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_CLOSE_ROOM, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -687,8 +656,6 @@ class SameBeatPlaybackService : MediaSessionService() {
         const val ACTION_PREVIOUS = "com.listen.samebeat.action.PREVIOUS"
         const val ACTION_PLAY_PAUSE = "com.listen.samebeat.action.PLAY_PAUSE"
         const val ACTION_NEXT = "com.listen.samebeat.action.NEXT"
-        const val ACTION_SHOW_VIDEO_POPUP = "com.listen.samebeat.action.SHOW_VIDEO_POPUP"
-        const val ACTION_SWITCH_AUDIO_ONLY = "com.listen.samebeat.action.SWITCH_AUDIO_ONLY"
         const val ACTION_CLOSE_ROOM = "com.listen.samebeat.action.CLOSE_ROOM"
 
         private val DEFAULT_NOTIFICATION_BG = Color.parseColor("#0E1015")
