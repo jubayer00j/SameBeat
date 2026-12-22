@@ -522,4 +522,42 @@ class SameBeatCoreTest {
         assertNotNull(fallback.fallbackNotice)
         assertTrue(fallback.fallbackNotice!!.contains("NetEase"))
     }
+
+    @Test
+    fun playbackController_rethrowsCancellationExceptionInsteadOfTurningIntoError() = kotlinx.coroutines.runBlocking {
+        // 1. Direct CancellationException thrown during resolution must be rethrown, NOT converted to Result.failure
+        var caughtDirectCancellation = false
+        try {
+            com.listen.samebeat.playback.PlaybackController.resolveStreamRethrowingCancellation {
+                throw kotlinx.coroutines.CancellationException("x1 was cancelled")
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            caughtDirectCancellation = true
+            assertEquals("x1 was cancelled", ce.message)
+        }
+        assertTrue("Direct CancellationException must be rethrown", caughtDirectCancellation)
+
+        // 2. CancellationException wrapped inside Result.failure(...) must also be rethrown
+        var caughtWrappedCancellation = false
+        try {
+            com.listen.samebeat.playback.PlaybackController.resolveStreamRethrowingCancellation {
+                Result.failure(kotlinx.coroutines.CancellationException("x1 was cancelled"))
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            caughtWrappedCancellation = true
+        }
+        assertTrue("Wrapped CancellationException must be rethrown", caughtWrappedCancellation)
+
+        // 3. Normal non-cancellation failures return Result.failure cleanly
+        val normalFailure = com.listen.samebeat.playback.PlaybackController.resolveStreamRethrowingCancellation {
+            throw java.io.IOException("HTTP 403 Forbidden")
+        }
+        assertTrue(normalFailure.isFailure)
+        assertEquals("HTTP 403 Forbidden", normalFailure.exceptionOrNull()?.message)
+
+        // 4. Cancelled coroutine message must never trigger transient retry heuristics
+        assertFalse(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("x1 was cancelled")
+        )
+    }
 }

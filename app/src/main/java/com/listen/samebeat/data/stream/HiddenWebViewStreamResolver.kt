@@ -178,6 +178,8 @@ class HiddenWebViewStreamResolver(
                         }
 
                         wv.loadUrl("https://music.youtube.com/watch?v=$videoId")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         runCatching {
                             Log.w(TAG, "[SameBeatPlayback] HiddenWebView setup failed: ${e.message}")

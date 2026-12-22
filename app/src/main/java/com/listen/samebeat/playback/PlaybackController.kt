@@ -19,6 +19,7 @@ import com.listen.samebeat.data.remote.RoomSyncRepository
 import com.listen.samebeat.data.stream.StreamClientId
 import com.listen.samebeat.data.stream.StreamExtractor
 import com.listen.samebeat.data.stream.StreamSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Pure Audio-Only playback controller connecting the UI to the single [ExoPlayer]
@@ -63,6 +65,10 @@ class PlaybackController(
     private var consecutiveFailedTracks: Int = 0
     private val failedClientsForCurrentTrack = mutableSetOf<StreamClientId>()
 
+    private val loadGenerationCounter = AtomicLong(0L)
+    @Volatile
+    private var activeLoadGeneration: Long = 0L
+
     private var isResolvingStream: Boolean = false
     private var trackLoadedWallMs: Long = 0L
     private var trackReadyWallMs: Long = 0L
@@ -75,6 +81,9 @@ class PlaybackController(
     private var lastPlaybackErrorMsg: String? = null
     private var lastKnownGoodPositionMs: Long = 0L
     private var lastKnownGoodPositionTrackId: String? = null
+
+    private fun nextLoadGeneration(): Long =
+        loadGenerationCounter.incrementAndGet().also { activeLoadGeneration = it }
 
     private var driftJob: Job? = null
     private var resolveJob: Job? = null
@@ -284,6 +293,7 @@ class PlaybackController(
                 if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
                     retryCountForCurrentTrack = 0
                     failedClientsForCurrentTrack.clear()
+                    val gen = nextLoadGeneration()
                     resolveJob?.cancel()
                     resolveJob = scope.launch {
                         loadTrackStream(
@@ -291,7 +301,8 @@ class PlaybackController(
                             seekPositionMs = if (player.playbackState == Player.STATE_ENDED) 0L else currentPos,
                             shouldPlayLocally = true,
                             bypassCache = true,
-                            attemptNumber = 0
+                            attemptNumber = 0,
+                            requestGeneration = gen
                         )
                     }
                 } else {
@@ -418,13 +429,16 @@ class PlaybackController(
             )
             publishLiveStateAndDiagnostics()
 
+            val gen = nextLoadGeneration()
             resolveJob?.cancel()
             resolveJob = scope.launch {
                 try {
+                    if (gen != activeLoadGeneration) return@launch
                     isResolvingStream = true
                     publishLiveStateAndDiagnostics()
                     // Fast switch on HTTP 403/410 (150ms), brief backoff on transient IO
                     delay(if (isHttpAccessDenied) 150L else 300L * currentRetry)
+                    if (gen != activeLoadGeneration) return@launch
                     val latestRoom = roomSyncRepository.activeRoom.value ?: return@launch
                     val latestTrack = latestRoom.currentTrack ?: return@launch
                     if (latestTrack.id != track.id) return@launch
@@ -440,17 +454,21 @@ class PlaybackController(
                         seekPositionMs = latestResumePos,
                         shouldPlayLocally = shouldPlayLocally,
                         bypassCache = true,
-                        attemptNumber = currentRetry
+                        attemptNumber = currentRetry,
+                        requestGeneration = gen
                     )
                 } finally {
-                    isResolvingStream = false
-                    publishLiveStateAndDiagnostics()
+                    if (gen == activeLoadGeneration) {
+                        isResolvingStream = false
+                        publishLiveStateAndDiagnostics()
+                    }
                 }
             }
             return
         }
 
         isResolvingStream = false
+        _isBuffering.value = false
         service?.resetPlayerCleanly()
         publishLiveStateAndDiagnostics()
         handleTerminalPlaybackFailure(room, track, errorInfo.message)
@@ -458,6 +476,7 @@ class PlaybackController(
 
     private fun handleTerminalPlaybackFailure(room: RoomState?, track: Track?, reason: String) {
         isResolvingStream = false
+        _isBuffering.value = false
         lastPlaybackErrorMsg = reason
         consecutiveFailedTracks += 1
         val trackTitle = track?.title ?: "Track"
@@ -488,9 +507,11 @@ class PlaybackController(
     }
 
     fun stopAndLeaveRoom(explicitUid: String? = null) {
+        nextLoadGeneration()
         resolveJob?.cancel()
         preResolveJob?.cancel()
         isResolvingStream = false
+        _isBuffering.value = false
         service?.resetPlayerCleanly()
         clearLoadedTrackState()
         _positionMs.value = 0L
@@ -507,11 +528,13 @@ class PlaybackController(
     }
 
     private fun clearLoadedTrackState() {
+        nextLoadGeneration()
         loadedTrackId = null
         cachedSource = null
         retryCountForCurrentTrack = 0
         failedClientsForCurrentTrack.clear()
         isResolvingStream = false
+        _isBuffering.value = false
         trackLoadedWallMs = 0L
         trackReadyWallMs = 0L
         pendingRoomClockAnchorTrackId = null
@@ -636,6 +659,7 @@ class PlaybackController(
 
             loadedTrackId = track.id
 
+            val gen = nextLoadGeneration()
             resolveJob?.cancel()
             resolveJob = scope.launch {
                 loadTrackStream(
@@ -643,7 +667,8 @@ class PlaybackController(
                     seekPositionMs = initialSeekPos,
                     shouldPlayLocally = room.isPlaying && !prefs.remoteMode,
                     bypassCache = false,
-                    attemptNumber = 0
+                    attemptNumber = 0,
+                    requestGeneration = gen
                 )
             }
         } else {
@@ -704,13 +729,19 @@ class PlaybackController(
 
         preResolveJob?.cancel()
         preResolveJob = scope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 Log.d(TAG, "[SameBeatPlayback] Pre-resolving next track=${nextTrack.id} (${nextTrack.title})")
-                streamExtractor.resolve(
-                    track = nextTrack,
-                    dataSaver = dataSaver,
-                    bypassCache = false
-                )
+                resolveStreamRethrowingCancellation {
+                    streamExtractor.resolve(
+                        track = nextTrack,
+                        dataSaver = dataSaver,
+                        bypassCache = false
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Pre-resolve is best-effort
             }
         }
     }
@@ -720,8 +751,10 @@ class PlaybackController(
         seekPositionMs: Long,
         shouldPlayLocally: Boolean,
         bypassCache: Boolean,
-        attemptNumber: Int
+        attemptNumber: Int,
+        requestGeneration: Long
     ) {
+        if (requestGeneration != activeLoadGeneration) return
         val liveService = service ?: return
         val prefs = preferencesRepository.preferences.value
 
@@ -734,20 +767,24 @@ class PlaybackController(
                 streamExtractor.resetDiagnostics()
             }
             publishLiveStateAndDiagnostics()
-            runCatching {
+            resolveStreamRethrowingCancellation {
                 streamExtractor.resolve(
                     track = track,
                     dataSaver = prefs.dataSaver,
                     excludedClients = failedClientsForCurrentTrack.toSet(),
                     bypassCache = bypassCache
                 )
-            }.getOrElse { Result.failure(it) }
+            }
         } finally {
-            isResolvingStream = false
+            if (requestGeneration == activeLoadGeneration) {
+                isResolvingStream = false
+            }
         }
 
-        if (roomSyncRepository.activeRoom.value?.currentTrack?.id != track.id) {
-            publishLiveStateAndDiagnostics()
+        // Guard: superseded or cancelled generation must NEVER overwrite active track state/diagnostics
+        if (requestGeneration != activeLoadGeneration ||
+            roomSyncRepository.activeRoom.value?.currentTrack?.id != track.id
+        ) {
             return
         }
 
@@ -806,6 +843,8 @@ class PlaybackController(
                     remoteMode = prefs.remoteMode
                 )
             }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (requestGeneration != activeLoadGeneration) return@onFailure
                 loadedTrackId = null
                 handleTerminalPlaybackFailure(
                     roomSyncRepository.activeRoom.value,
@@ -829,6 +868,9 @@ class PlaybackController(
                 }
             }
         }.onFailure { err ->
+            if (err is CancellationException) throw err
+            if (requestGeneration != activeLoadGeneration) return@onFailure
+
             val errMsg = err.localizedMessage ?: "Could not resolve audio stream"
             if (attemptNumber == 0 && isTransientResolutionError(errMsg)) {
                 val latestRoom = roomSyncRepository.activeRoom.value
@@ -844,15 +886,18 @@ class PlaybackController(
                 isResolvingStream = true
                 publishLiveStateAndDiagnostics()
                 delay(250L)
-                if (roomSyncRepository.activeRoom.value?.currentTrack?.id == track.id) {
+                if (requestGeneration == activeLoadGeneration &&
+                    roomSyncRepository.activeRoom.value?.currentTrack?.id == track.id
+                ) {
                     loadTrackStream(
                         track = track,
                         seekPositionMs = resumePos,
                         shouldPlayLocally = shouldPlayLocally,
                         bypassCache = true,
-                        attemptNumber = 1
+                        attemptNumber = 1,
+                        requestGeneration = requestGeneration
                     )
-                } else {
+                } else if (requestGeneration == activeLoadGeneration) {
                     isResolvingStream = false
                     publishLiveStateAndDiagnostics()
                 }
@@ -860,6 +905,8 @@ class PlaybackController(
             }
 
             loadedTrackId = null
+            isResolvingStream = false
+            _isBuffering.value = false
             service?.resetPlayerCleanly()
             handleTerminalPlaybackFailure(
                 roomSyncRepository.activeRoom.value,
@@ -993,6 +1040,23 @@ class PlaybackController(
         private const val INITIAL_PLAYBACK_GRACE_MS = 5_000L
         private const val DRIFT_RESYNC_COOLDOWN_MS = 8_000L
         private const val HOST_HEARTBEAT_INTERVAL_MS = 5_000L
+
+        internal suspend fun resolveStreamRethrowingCancellation(
+            block: suspend () -> Result<StreamSource>
+        ): Result<StreamSource> {
+            return try {
+                val res = block()
+                val failure = res.exceptionOrNull()
+                if (failure is CancellationException) {
+                    throw failure
+                }
+                res
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
         internal fun isTransientResolutionError(message: String?): Boolean {
             val lower = message?.lowercase().orEmpty()

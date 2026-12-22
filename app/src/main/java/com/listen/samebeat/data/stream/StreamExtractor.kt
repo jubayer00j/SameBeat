@@ -7,7 +7,9 @@ import com.google.gson.JsonParser
 import com.listen.samebeat.data.local.SecureCookieStore
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.remote.InnerTubeClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -332,6 +334,7 @@ class YouTubeStreamExtractor(
         )
 
         for (clientId in clientPlan) {
+            ensureActive()
             val res = when (clientId) {
                 StreamClientId.NEWPIPE_WEB -> resolveViaNewPipe(rawId, dataSaver)
                 StreamClientId.WEBVIEW_INTERCEPT -> resolveViaHiddenWebView(rawId, track.durationMs)
@@ -339,6 +342,10 @@ class YouTubeStreamExtractor(
                     val cfg = innerTubeConfigs[clientId] ?: continue
                     resolveViaInnerTubePlayer(rawId, cfg, dataSaver, ytmCreds)
                 }
+            }
+            val failure = res.exceptionOrNull()
+            if (failure is CancellationException) {
+                throw failure
             }
             if (res.isSuccess) {
                 val source = res.getOrThrow()
@@ -353,12 +360,13 @@ class YouTubeStreamExtractor(
                 }
                 return@withContext Result.success(source)
             } else {
-                val msg = res.exceptionOrNull()?.message ?: "failed"
+                val msg = failure?.message ?: "failed"
                 runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId: $msg") }
                 errors.add("${clientId.label}: $msg")
             }
         }
 
+        ensureActive()
         val combinedErrors = formatAllClientErrors(errors)
         lastProbeError = combinedErrors
         Result.failure(IllegalStateException(combinedErrors))
@@ -370,7 +378,7 @@ class YouTubeStreamExtractor(
     ): Result<StreamSource> {
         val resolver = webViewResolver
             ?: return Result.failure(IllegalStateException("HiddenWebView unavailable"))
-        return runCatching {
+        return try {
             val intercepted = resolver.interceptAudioStream(videoId)
                 ?: throw IllegalStateException("Timed out intercepting audio stream")
             val probe = probeStreamUrl(
@@ -381,17 +389,23 @@ class YouTubeStreamExtractor(
             if (!probe.isPlayable) {
                 throw IllegalStateException("Intercepted URL probe rejected (${probe.failureReason})")
             }
-            StreamSource(
-                trackId = videoId,
-                audioUri = Uri.parse(intercepted.cleanUrl),
-                userAgent = intercepted.userAgent,
-                headers = intercepted.headers,
-                durationMs = fallbackDurationMs,
-                clientId = StreamClientId.WEBVIEW_INTERCEPT,
-                mimeType = intercepted.mimeType.ifBlank { probe.contentType.orEmpty() },
-                probeHttpCode = probe.httpCode,
-                expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+            Result.success(
+                StreamSource(
+                    trackId = videoId,
+                    audioUri = Uri.parse(intercepted.cleanUrl),
+                    userAgent = intercepted.userAgent,
+                    headers = intercepted.headers,
+                    durationMs = fallbackDurationMs,
+                    clientId = StreamClientId.WEBVIEW_INTERCEPT,
+                    mimeType = intercepted.mimeType.ifBlank { probe.contentType.orEmpty() },
+                    probeHttpCode = probe.httpCode,
+                    expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+                )
             )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -788,6 +802,8 @@ class YouTubeStreamExtractor(
                     failureReason = reason
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: e.javaClass.simpleName
             lastProbeHttpCode = null
