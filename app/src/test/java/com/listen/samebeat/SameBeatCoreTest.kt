@@ -398,4 +398,128 @@ class SameBeatCoreTest {
         assertTrue(com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("HTTP 403 Forbidden"))
         assertFalse(com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("Invalid video ID"))
     }
+
+    private class InMemoryLyricsDao : com.listen.samebeat.data.local.LyricsDao {
+        val store = mutableMapOf<String, com.listen.samebeat.data.local.CachedLyricsEntity>()
+
+        override suspend fun getByVideoId(videoId: String): com.listen.samebeat.data.local.CachedLyricsEntity? =
+            store[videoId]
+
+        override suspend fun upsert(entity: com.listen.samebeat.data.local.CachedLyricsEntity) {
+            store[entity.videoId] = entity
+        }
+
+        override suspend fun updateSyncOffset(videoId: String, offsetMs: Long) {
+            store[videoId]?.let { store[videoId] = it.copy(syncOffsetMs = offsetMs) }
+        }
+
+        override suspend fun updatePreferredProvider(videoId: String, provider: String) {
+            store[videoId]?.let { store[videoId] = it.copy(preferredProvider = provider) }
+        }
+
+        override suspend fun deleteByVideoId(videoId: String) {
+            store.remove(videoId)
+        }
+    }
+
+    @Test
+    fun lyricsRepository_doesNotSilentlyOverwriteManualLyricsOnRefreshOrProviderSwitch() = kotlinx.coroutines.runBlocking {
+        val dao = InMemoryLyricsDao()
+        val track = com.listen.samebeat.data.model.Track(
+            id = "manual_vid_1",
+            title = "Test Song",
+            artist = "Test Artist",
+            durationMs = 200_000L
+        )
+        val providerResult = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = track.id,
+            syncedLines = listOf(LyricLine(5_000L, "Provider synced line")),
+            plainText = "Provider synced line",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB
+        )
+        val repo = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = dao,
+            providerFetcher = { provider, _, _, _ ->
+                if (provider == com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB) providerResult else null
+            }
+        )
+
+        // Save user's manual lyrics
+        val savedManual = repo.saveManualLyrics(track.id, "[00:02.00] My custom lyric line")
+        assertNotNull(savedManual)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.MANUAL, savedManual!!.source)
+
+        // 1. Force-refresh without explicit provider must keep manual lyrics untouched
+        val afterForceRefresh = repo.getLyricsResult(track = track, forceRefresh = true)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.MANUAL, afterForceRefresh.lyrics?.source)
+        assertEquals("My custom lyric line", afterForceRefresh.lyrics?.plainText)
+        assertFalse(afterForceRefresh.isPreviewingOverManual)
+        assertTrue(afterForceRefresh.hasSavedManualLyrics)
+
+        // 2. Tapping a provider chip previews provider lyrics WITHOUT overwriting Room manual cache
+        val preview = repo.getLyricsResult(
+            track = track,
+            requestedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB,
+            forceRefresh = true
+        )
+        assertTrue(preview.isPreviewingOverManual)
+        assertTrue(preview.hasSavedManualLyrics)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB, preview.lyrics?.source)
+        assertEquals("Custom", dao.store[track.id]?.sourceLabel)
+        assertEquals("My custom lyric line", dao.store[track.id]?.plainLyrics)
+
+        // 3. Restoring saved lyrics brings back the intact manual entry
+        val restored = repo.restoreSavedLyrics(track.id)
+        assertNotNull(restored)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.MANUAL, restored!!.source)
+        assertEquals("My custom lyric line", restored.plainText)
+    }
+
+    @Test
+    fun lyricsRepository_failedProviderFetchFallsBackToExistingCachedLyrics() = kotlinx.coroutines.runBlocking {
+        val dao = InMemoryLyricsDao()
+        val track = com.listen.samebeat.data.model.Track(
+            id = "cached_vid_2",
+            title = "Cached Song",
+            artist = "Artist",
+            durationMs = 180_000L
+        )
+        val lrclibLyrics = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = track.id,
+            syncedLines = listOf(LyricLine(3_000L, "Cached LRCLIB line")),
+            plainText = "Cached LRCLIB line",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB
+        )
+        val repo = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = dao,
+            providerFetcher = { provider, _, _, _ ->
+                when (provider) {
+                    com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB -> lrclibLyrics
+                    com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE -> null // Simulate no match / failure
+                    else -> null
+                }
+            }
+        )
+
+        // Populate cache from LRCLIB
+        val initial = repo.getLyricsResult(
+            track = track,
+            requestedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB,
+            forceRefresh = true
+        )
+        assertEquals("Cached LRCLIB line", initial.lyrics?.plainText)
+        assertNull(initial.fallbackNotice)
+
+        // Switch to NetEase which returns no match — must fall back to cached LRCLIB lyrics with notice
+        val fallback = repo.getLyricsResult(
+            track = track,
+            requestedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE,
+            forceRefresh = true
+        )
+        assertNotNull(fallback.lyrics)
+        assertEquals("Cached LRCLIB line", fallback.lyrics?.plainText)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB, fallback.lyrics?.source)
+        assertNotNull(fallback.fallbackNotice)
+        assertTrue(fallback.fallbackNotice!!.contains("NetEase"))
+    }
 }

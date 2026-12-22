@@ -75,13 +75,25 @@ data class TrackLyrics(
     val hasContent: Boolean get() = syncedLines.isNotEmpty() || plainText.isNotBlank()
 }
 
+data class LyricsFetchResult(
+    val lyrics: TrackLyrics?,
+    val isPreviewingOverManual: Boolean = false,
+    val hasSavedManualLyrics: Boolean = false,
+    val fallbackNotice: String? = null
+)
+
 sealed class LyricsUiState {
     data object Idle : LyricsUiState()
     data class Loading(
         val videoId: String,
         val provider: LyricsProvider = LyricsProvider.AUTO
     ) : LyricsUiState()
-    data class Found(val lyrics: TrackLyrics) : LyricsUiState()
+    data class Found(
+        val lyrics: TrackLyrics,
+        val isPreviewingOverManual: Boolean = false,
+        val hasSavedManualLyrics: Boolean = false,
+        val notice: String? = null
+    ) : LyricsUiState()
     data class NotFound(
         val videoId: String,
         val provider: LyricsProvider = LyricsProvider.AUTO
@@ -327,7 +339,8 @@ object LyricsParser {
  *   4) YouTube Closed Captions / Subtitles via `NewPipeExtractor` (catches Bengali & indie YouTube songs)
  */
 class LyricsRepository(
-    private val lyricsDao: LyricsDao
+    private val lyricsDao: LyricsDao,
+    private val providerFetcher: ((LyricsProvider, String, CleanedTrackQuery, Long) -> TrackLyrics?)? = null
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -342,35 +355,137 @@ class LyricsRepository(
         track: Track,
         knownDurationMs: Long = 0L,
         requestedProvider: LyricsProvider? = null,
-        forceRefresh: Boolean = false
-    ): TrackLyrics? = withContext(Dispatchers.IO) {
+        forceRefresh: Boolean = false,
+        allowOverwriteManual: Boolean = false
+    ): TrackLyrics? = getLyricsResult(
+        track = track,
+        knownDurationMs = knownDurationMs,
+        requestedProvider = requestedProvider,
+        forceRefresh = forceRefresh,
+        allowOverwriteManual = allowOverwriteManual
+    ).lyrics
+
+    suspend fun getLyricsResult(
+        track: Track,
+        knownDurationMs: Long = 0L,
+        requestedProvider: LyricsProvider? = null,
+        forceRefresh: Boolean = false,
+        allowOverwriteManual: Boolean = false
+    ): LyricsFetchResult = withContext(Dispatchers.IO) {
         val videoId = track.id.trim()
-        if (videoId.isBlank()) return@withContext null
+        if (videoId.isBlank()) return@withContext LyricsFetchResult(lyrics = null)
 
         val cached = runCatching { lyricsDao.getByVideoId(videoId) }.getOrNull()
+        val cachedLyrics = cached?.toTrackLyrics()?.takeIf { it.hasContent }
+        val isCachedManual = cachedLyrics?.source == LyricsSource.MANUAL
         val savedOffsetMs = cached?.syncOffsetMs ?: 0L
         val savedProvider = LyricsProvider.fromName(cached?.preferredProvider)
         val effectiveProvider = requestedProvider ?: savedProvider
 
-        // 0. Instant Room DB cache hit when not forcing a fresh provider fetch
-        if (!forceRefresh && cached != null) {
-            val parsed = cached.toTrackLyrics()
+        // 1. Protect manual/custom lyrics from automatic fetches and force-refreshes
+        if (isCachedManual && cachedLyrics != null) {
+            if (requestedProvider == null) {
+                return@withContext LyricsFetchResult(
+                    lyrics = cachedLyrics,
+                    isPreviewingOverManual = false,
+                    hasSavedManualLyrics = true
+                )
+            }
+            // User explicitly tapped a provider chip while manual lyrics exist:
+            // fetch as a non-destructive preview unless allowOverwriteManual == true.
+            val cleaned = LyricsParser.cleanTrackQuery(track.title, track.artist)
+            val durationSec = ((knownDurationMs.takeIf { it > 0L } ?: track.durationMs) / 1000L).coerceAtLeast(0L)
+            val resolved = fetchByProvider(requestedProvider, videoId, cleaned, durationSec)
+
+            if (resolved != null && resolved.hasContent) {
+                val enriched = resolved.copy(
+                    preferredProvider = requestedProvider,
+                    syncOffsetMs = savedOffsetMs
+                )
+                if (allowOverwriteManual) {
+                    cacheLyrics(enriched)
+                    return@withContext LyricsFetchResult(
+                        lyrics = enriched,
+                        isPreviewingOverManual = false,
+                        hasSavedManualLyrics = false
+                    )
+                }
+                return@withContext LyricsFetchResult(
+                    lyrics = enriched,
+                    isPreviewingOverManual = true,
+                    hasSavedManualLyrics = true
+                )
+            }
+
+            // Provider fetch failed — fall back to saved manual lyrics with inline notice
+            return@withContext LyricsFetchResult(
+                lyrics = cachedLyrics,
+                isPreviewingOverManual = false,
+                hasSavedManualLyrics = true,
+                fallbackNotice = "No lyrics on ${requestedProvider.label} — showing your custom lyrics"
+            )
+        }
+
+        // 2. Instant Room DB cache hit when not forcing a fresh provider fetch
+        if (!forceRefresh && cachedLyrics != null) {
             val providerMatches = requestedProvider == null ||
                 requestedProvider == savedProvider ||
-                (requestedProvider != LyricsProvider.AUTO && parsed.source.matchesProvider(requestedProvider))
-            if (parsed.hasContent && providerMatches) {
+                (requestedProvider != LyricsProvider.AUTO && cachedLyrics.source.matchesProvider(requestedProvider))
+            if (providerMatches) {
                 if (requestedProvider != null && requestedProvider != savedProvider) {
                     runCatching { lyricsDao.updatePreferredProvider(videoId, requestedProvider.name) }
-                    return@withContext parsed.copy(preferredProvider = requestedProvider)
+                    return@withContext LyricsFetchResult(lyrics = cachedLyrics.copy(preferredProvider = requestedProvider))
                 }
-                return@withContext parsed
+                return@withContext LyricsFetchResult(lyrics = cachedLyrics)
             }
         }
 
         val cleaned = LyricsParser.cleanTrackQuery(track.title, track.artist)
         val durationSec = ((knownDurationMs.takeIf { it > 0L } ?: track.durationMs) / 1000L).coerceAtLeast(0L)
+        val resolved = fetchByProvider(effectiveProvider, videoId, cleaned, durationSec)
 
-        val resolved: TrackLyrics? = when (effectiveProvider) {
+        if (resolved != null && resolved.hasContent) {
+            val enriched = resolved.copy(
+                preferredProvider = effectiveProvider,
+                syncOffsetMs = savedOffsetMs
+            )
+            cacheLyrics(enriched)
+            return@withContext LyricsFetchResult(lyrics = enriched)
+        }
+
+        // 3. Fallback: if fetch failed/timed out/no match, keep displaying existing cached lyrics
+        if (cachedLyrics != null) {
+            val providerLabel = (requestedProvider ?: effectiveProvider).label
+            return@withContext LyricsFetchResult(
+                lyrics = cachedLyrics,
+                fallbackNotice = "No lyrics on $providerLabel — showing saved lyrics"
+            )
+        }
+
+        LyricsFetchResult(lyrics = null)
+    }
+
+    suspend fun restoreSavedLyrics(videoId: String): TrackLyrics? = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return@withContext null
+        runCatching { lyricsDao.getByVideoId(cleanId)?.toTrackLyrics()?.takeIf { it.hasContent } }.getOrNull()
+    }
+
+    suspend fun replaceSavedLyrics(lyrics: TrackLyrics): TrackLyrics = withContext(Dispatchers.IO) {
+        cacheLyrics(lyrics)
+        lyrics
+    }
+
+    private fun fetchByProvider(
+        provider: LyricsProvider,
+        videoId: String,
+        cleaned: CleanedTrackQuery,
+        durationSec: Long
+    ): TrackLyrics? {
+        providerFetcher?.let { custom ->
+            return runCatching { custom(provider, videoId, cleaned, durationSec) }.getOrNull()
+        }
+        return when (provider) {
             LyricsProvider.AUTO -> resolveAuto(videoId, cleaned, durationSec)
             LyricsProvider.LRCLIB -> runCatching { fetchFromLrcLib(videoId, cleaned, durationSec) }.getOrNull()
             LyricsProvider.NETEASE -> runCatching { fetchFromNetEase(videoId, cleaned, durationSec) }.getOrNull()
@@ -381,18 +496,6 @@ class LyricsRepository(
                 runCatching { fetchFromYouTubeCaptions(videoId) }.getOrNull()
             } else null
         }
-
-        if (resolved != null && resolved.hasContent) {
-            val enriched = resolved.copy(
-                preferredProvider = effectiveProvider,
-                syncOffsetMs = savedOffsetMs
-            )
-            cacheLyrics(enriched)
-            return@withContext enriched
-        }
-
-        // Preserve existing Room cache untouched when an explicit provider returns no match
-        null
     }
 
     private fun resolveAuto(

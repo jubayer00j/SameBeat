@@ -217,8 +217,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _lyricsState.value = LyricsUiState.Loading(videoId, activeProvider)
-            val resolved = runCatching {
-                container.lyricsRepository.getLyrics(
+            val result = runCatching {
+                container.lyricsRepository.getLyricsResult(
                     track = track,
                     knownDurationMs = durationMs.value,
                     requestedProvider = provider,
@@ -228,8 +228,14 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
             // Guard against track having changed while fetching
             if (activeRoom.value?.currentTrack?.id?.trim() != videoId) return@launch
+            val resolved = result?.lyrics
             _lyricsState.value = if (resolved != null && resolved.hasContent) {
-                LyricsUiState.Found(resolved)
+                LyricsUiState.Found(
+                    lyrics = resolved,
+                    isPreviewingOverManual = result.isPreviewingOverManual,
+                    hasSavedManualLyrics = result.hasSavedManualLyrics,
+                    notice = result.fallbackNotice
+                )
             } else {
                 LyricsUiState.NotFound(videoId, activeProvider)
             }
@@ -240,13 +246,49 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         loadLyricsForCurrentTrack(forceRefresh = true, provider = provider)
     }
 
+    fun restoreManualLyrics() {
+        val track = activeRoom.value?.currentTrack ?: return
+        val videoId = track.id.trim()
+        if (videoId.isBlank()) return
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            val saved = container.lyricsRepository.restoreSavedLyrics(videoId)
+            if (activeRoom.value?.currentTrack?.id?.trim() != videoId) return@launch
+            if (saved != null && saved.hasContent) {
+                _lyricsState.value = LyricsUiState.Found(
+                    lyrics = saved,
+                    isPreviewingOverManual = false,
+                    hasSavedManualLyrics = saved.source == com.listen.samebeat.data.lyrics.LyricsSource.MANUAL,
+                    notice = null
+                )
+            }
+        }
+    }
+
+    fun replaceManualWithPreviewedLyrics() {
+        val current = _lyricsState.value as? LyricsUiState.Found ?: return
+        if (!current.isPreviewingOverManual) return
+        val previewed = current.lyrics
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            val saved = container.lyricsRepository.replaceSavedLyrics(previewed)
+            if (activeRoom.value?.currentTrack?.id?.trim() != saved.videoId) return@launch
+            _lyricsState.value = LyricsUiState.Found(
+                lyrics = saved,
+                isPreviewingOverManual = false,
+                hasSavedManualLyrics = false,
+                notice = "Saved ${saved.source.label} lyrics for this track"
+            )
+        }
+    }
+
     fun adjustLyricsSyncOffset(deltaMs: Long) {
         val current = _lyricsState.value as? LyricsUiState.Found ?: return
         val nextOffset = (current.lyrics.syncOffsetMs + deltaMs).coerceIn(
             com.listen.samebeat.data.lyrics.LyricsRepository.MIN_SYNC_OFFSET_MS,
             com.listen.samebeat.data.lyrics.LyricsRepository.MAX_SYNC_OFFSET_MS
         )
-        _lyricsState.value = LyricsUiState.Found(current.lyrics.copy(syncOffsetMs = nextOffset))
+        _lyricsState.value = current.copy(lyrics = current.lyrics.copy(syncOffsetMs = nextOffset))
         viewModelScope.launch {
             container.lyricsRepository.updateSyncOffset(current.lyrics.videoId, nextOffset)
         }
@@ -255,7 +297,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun resetLyricsSyncOffset() {
         val current = _lyricsState.value as? LyricsUiState.Found ?: return
         if (current.lyrics.syncOffsetMs == 0L) return
-        _lyricsState.value = LyricsUiState.Found(current.lyrics.copy(syncOffsetMs = 0L))
+        _lyricsState.value = current.copy(lyrics = current.lyrics.copy(syncOffsetMs = 0L))
         viewModelScope.launch {
             container.lyricsRepository.updateSyncOffset(current.lyrics.videoId, 0L)
         }
@@ -274,7 +316,12 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
             if (saved != null && saved.hasContent) {
                 if (activeRoom.value?.currentTrack?.id?.trim() == videoId) {
-                    _lyricsState.value = LyricsUiState.Found(saved)
+                    _lyricsState.value = LyricsUiState.Found(
+                        lyrics = saved,
+                        isPreviewingOverManual = false,
+                        hasSavedManualLyrics = true,
+                        notice = null
+                    )
                 }
                 _snackbarMessage.value = "Lyrics saved for ${track.title}"
             } else {

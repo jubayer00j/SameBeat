@@ -147,6 +147,8 @@ fun ActiveRoomScreen(
     onSelectLyricsProvider: (com.listen.samebeat.data.lyrics.LyricsProvider) -> Unit,
     onAdjustLyricsOffset: (Long) -> Unit,
     onResetLyricsOffset: () -> Unit,
+    onRestoreManualLyrics: () -> Unit,
+    onReplaceManualWithPreview: () -> Unit,
     onSaveManualLyrics: (String) -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -316,6 +318,8 @@ fun ActiveRoomScreen(
                 onSelectProvider = onSelectLyricsProvider,
                 onAdjustSyncOffset = onAdjustLyricsOffset,
                 onResetSyncOffset = onResetLyricsOffset,
+                onRestoreManualLyrics = onRestoreManualLyrics,
+                onReplaceManualWithPreview = onReplaceManualWithPreview,
                 onSaveManualLyrics = onSaveManualLyrics,
                 onDismiss = { showLyricsSheet = false }
             )

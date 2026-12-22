@@ -94,6 +94,8 @@ fun LyricsBottomSheet(
     onSelectProvider: (LyricsProvider) -> Unit,
     onAdjustSyncOffset: (Long) -> Unit,
     onResetSyncOffset: () -> Unit,
+    onRestoreManualLyrics: () -> Unit,
+    onReplaceManualWithPreview: () -> Unit,
     onSaveManualLyrics: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -291,6 +293,83 @@ fun LyricsBottomSheet(
                         onReset = onResetSyncOffset,
                         onStepForward = { onAdjustSyncOffset(500L) }
                     )
+                }
+
+                if (lyricsState is LyricsUiState.Found && lyricsState.isPreviewingOverManual) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SameBeatColors.AuroraCyan.copy(alpha = 0.10f))
+                            .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Previewing ${lyricsState.lyrics.source.label} • Custom lyrics saved",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SameBeatColors.AuroraCyan.copy(alpha = 0.22f))
+                                .border(1.dp, SameBeatColors.AuroraCyan, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRestoreManualLyrics)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Restore",
+                                color = SameBeatColors.AuroraCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onReplaceManualWithPreview)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Replace",
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                } else if (lyricsState is LyricsUiState.Found && !lyricsState.notice.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SameBeatColors.ElevatedSurface)
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = lyricsState.notice,
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

@@ -285,6 +285,8 @@ class MainActivity : ComponentActivity() {
                                         onSelectLyricsProvider = viewModel::selectLyricsProvider,
                                         onAdjustLyricsOffset = viewModel::adjustLyricsSyncOffset,
                                         onResetLyricsOffset = viewModel::resetLyricsSyncOffset,
+                                        onRestoreManualLyrics = viewModel::restoreManualLyrics,
+                                        onReplaceManualWithPreview = viewModel::replaceManualWithPreviewedLyrics,
                                         onSaveManualLyrics = viewModel::saveManualLyrics,
                                         onToggleAutoplay = viewModel::toggleAutoplay,
                                         onCycleRepeat = viewModel::cycleRepeatMode,
