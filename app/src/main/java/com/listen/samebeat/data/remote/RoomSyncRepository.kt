@@ -40,9 +40,14 @@ class PasswordRequiredException(val roomCode: String, val roomTitle: String) :
 class InvalidRoomPasswordException(message: String = "Incorrect room password") :
     IllegalArgumentException(message)
 
+data class LiveRoomPresence(
+    val memberCount: Int,
+    val isHost: Boolean
+)
+
 /**
  * Synchronizes room playback state, queue, members, password metadata, host settings,
- * real-time member join alerts (ChildEventListener), and live chat via Firebase RTDB.
+ * real-time member join alerts (ChildEventListener), live Recent Rooms presence, and chat via Firebase RTDB.
  */
 class RoomSyncRepository(
     private val firebaseManager: FirebaseManager,
@@ -62,6 +67,9 @@ class RoomSyncRepository(
     private val _memberJoinedEvents = MutableSharedFlow<MemberJoinedEvent>(extraBufferCapacity = 16)
     val memberJoinedEvents: SharedFlow<MemberJoinedEvent> = _memberJoinedEvents.asSharedFlow()
 
+    private val _recentRoomsLivePresence = MutableStateFlow<Map<String, LiveRoomPresence>>(emptyMap())
+    val recentRoomsLivePresence: StateFlow<Map<String, LiveRoomPresence>> = _recentRoomsLivePresence.asStateFlow()
+
     private var activeRoomRef: DatabaseReference? = null
     private var activeRoomListener: ValueEventListener? = null
     private var membersChildRef: DatabaseReference? = null
@@ -70,6 +78,9 @@ class RoomSyncRepository(
     private var userActiveRoomListener: ValueEventListener? = null
     private var currentMemberUid: String? = null
 
+    private val recentRoomListeners = Collections.synchronizedMap(
+        mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    )
     private val localSystemMessages = Collections.synchronizedList(mutableListOf<ChatMessage>())
 
     init {
@@ -102,14 +113,23 @@ class RoomSyncRepository(
                     return
                 }
                 scope.launch {
-                    val exists = runCatching {
-                        val roomSnap = db.getReference("rooms").child(code).get().await()
-                        roomSnap.exists() && roomSnap.child("members").childrenCount > 0L
-                    }.getOrDefault(false)
-                    if (exists) {
+                    val roomRef = db.getReference("rooms").child(code)
+                    val roomSnap = runCatching { roomRef.get().await() }.getOrNull()
+                    val membersSnap = roomSnap?.child("members")
+                    val memberCount = membersSnap?.childrenCount ?: 0L
+                    val isSoleStaleMember = _activeRoom.value == null &&
+                        memberCount == 1L &&
+                        membersSnap?.hasChild(safeUid) == true
+
+                    if (roomSnap != null && roomSnap.exists() && memberCount > 0L && !isSoleStaleMember) {
                         _userActiveRoomCode.value = code
                     } else {
-                        runCatching { ref.removeValue() }
+                        // Room is missing, empty, or contains only our stale leftover after an app kill
+                        if (roomSnap != null && roomSnap.exists() && (memberCount == 0L || isSoleStaleMember)) {
+                            runCatching { roomRef.removeValue().await() }
+                        }
+                        runCatching { ref.removeValue().await() }
+                        runCatching { recentRoomDao.deleteByCode(code) }
                         if (_activeRoom.value?.code == code) _activeRoom.value = null
                         _userActiveRoomCode.value = null
                     }
@@ -121,6 +141,130 @@ class RoomSyncRepository(
         userActiveRoomRef = ref
         userActiveRoomListener = listener
         ref.addValueEventListener(listener)
+    }
+
+    /**
+     * Lightweight Home/startup check: if the user's `activeRoomCode` points to a room that no
+     * longer exists, has 0 members, or only contains the user's own stale leftover after a sudden kill,
+     * clean it up from both Firebase and local Room DB automatically.
+     */
+    fun cleanupStaleActiveRoomOnHome(uid: String) {
+        val safeUid = sanitizeKey(uid)
+        if (safeUid.isBlank()) return
+        val db = firebaseManager.database ?: return
+        if (_activeRoom.value != null) return
+
+        scope.launch {
+            val userRoomRef = db.getReference("users").child(safeUid).child("activeRoomCode")
+            val code = runCatching { userRoomRef.get().await().safeString() }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: _userActiveRoomCode.value
+                ?: return@launch
+
+            val roomRef = db.getReference("rooms").child(code)
+            val roomSnap = runCatching { roomRef.get().await() }.getOrNull() ?: return@launch
+            val membersSnap = roomSnap.child("members")
+            val memberCount = membersSnap.childrenCount
+            val isSoleStaleMember = memberCount == 1L && membersSnap.hasChild(safeUid)
+
+            if (!roomSnap.exists() || memberCount == 0L || isSoleStaleMember) {
+                if (roomSnap.exists()) {
+                    runCatching { roomRef.removeValue().await() }
+                }
+                runCatching { userRoomRef.removeValue().await() }
+                runCatching { recentRoomDao.deleteByCode(code) }
+                if (_userActiveRoomCode.value == code) {
+                    _userActiveRoomCode.value = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Attaches lightweight Firebase `ValueEventListener`s to `/rooms/{code}/members` for each
+     * room shown in Home's Recent Rooms. Live member counts update in real time, and dead/empty
+     * rooms are automatically pruned from local Room DB (and empty ghost nodes removed in Firebase).
+     */
+    fun startObservingRecentRooms(codes: List<String>, currentUid: String) {
+        val db = firebaseManager.database ?: return
+        val safeUid = sanitizeKey(currentUid)
+        val desired = codes.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+
+        synchronized(recentRoomListeners) {
+            // Detach any rooms no longer in Recent Rooms
+            val toRemove = recentRoomListeners.keys.filterNot { it in desired }
+            toRemove.forEach { code ->
+                recentRoomListeners.remove(code)?.let { (ref, listener) ->
+                    runCatching { ref.removeEventListener(listener) }
+                }
+            }
+            if (toRemove.isNotEmpty()) {
+                _recentRoomsLivePresence.value = _recentRoomsLivePresence.value - toRemove.toSet()
+            }
+
+            // Attach listeners for newly visible recent rooms
+            desired.forEach { code ->
+                if (code in recentRoomListeners) return@forEach
+                val membersRef = db.getReference("rooms").child(code).child("members")
+                val listener = object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        val count = snapshot.childrenCount.toInt()
+                        if (!snapshot.exists() || count == 0) {
+                            // Room no longer exists or has 0 active listeners -> auto-prune ghost room
+                            detachSingleRecentRoomListener(code)
+                            scope.launch {
+                                runCatching {
+                                    val roomRef = db.getReference("rooms").child(code)
+                                    val roomSnap = roomRef.get().await()
+                                    if (roomSnap.exists() && roomSnap.child("members").childrenCount == 0L) {
+                                        roomRef.removeValue().await()
+                                    }
+                                }
+                                runCatching { recentRoomDao.deleteByCode(code) }
+                                if (_userActiveRoomCode.value == code && _activeRoom.value == null) {
+                                    if (safeUid.isNotBlank()) {
+                                        runCatching {
+                                            db.getReference("users").child(safeUid).child("activeRoomCode")
+                                                .removeValue().await()
+                                        }
+                                    }
+                                    _userActiveRoomCode.value = null
+                                }
+                            }
+                            return
+                        }
+
+                        val isHost = safeUid.isNotBlank() &&
+                            snapshot.child(safeUid).child("isHost").safeBoolean(false)
+                        _recentRoomsLivePresence.value = _recentRoomsLivePresence.value + (
+                            code to LiveRoomPresence(memberCount = count, isHost = isHost)
+                        )
+                    }
+
+                    override fun onCancelled(error: DatabaseError) = Unit
+                }
+                recentRoomListeners[code] = membersRef to listener
+                membersRef.addValueEventListener(listener)
+            }
+        }
+    }
+
+    fun stopObservingRecentRooms() {
+        synchronized(recentRoomListeners) {
+            recentRoomListeners.values.forEach { (ref, listener) ->
+                runCatching { ref.removeEventListener(listener) }
+            }
+            recentRoomListeners.clear()
+        }
+    }
+
+    private fun detachSingleRecentRoomListener(code: String) {
+        synchronized(recentRoomListeners) {
+            recentRoomListeners.remove(code)?.let { (ref, listener) ->
+                runCatching { ref.removeEventListener(listener) }
+            }
+        }
+        _recentRoomsLivePresence.value = _recentRoomsLivePresence.value - code
     }
 
     fun generateRoomCode(): String = Companion.generateRoomCode()
@@ -360,7 +504,14 @@ class RoomSyncRepository(
         _userActiveRoomCode.value = null
         currentMemberUid = null
 
-        val db = firebaseManager.database ?: return
+        val db = firebaseManager.database
+        if (db == null) {
+            if (!code.isNullOrBlank()) {
+                runCatching { recentRoomDao.deleteByCode(code) }
+            }
+            return
+        }
+
         if (uid.isNotBlank()) {
             val userRoomRef = db.getReference("users").child(uid).child("activeRoomCode")
             runCatching {
@@ -380,8 +531,48 @@ class RoomSyncRepository(
                 val remainingSnap = roomRef.child("members").get().await()
                 if (!remainingSnap.exists() || remainingSnap.childrenCount == 0L) {
                     roomRef.removeValue().await()
+                    recentRoomDao.deleteByCode(code)
+                    detachSingleRecentRoomListener(code)
                 }
             }
+        }
+    }
+
+    /**
+     * Permanently deletes a room from local Room DB AND Firebase Realtime Database (`/rooms/{code}`),
+     * clearing `/users/{uid}/activeRoomCode` if it matches.
+     */
+    suspend fun permanentlyDeleteRoom(code: String, explicitUid: String? = null) {
+        val cleanCode = code.trim()
+        if (cleanCode.isBlank()) return
+        val uid = sanitizeKey(explicitUid ?: currentMemberUid.orEmpty())
+
+        detachSingleRecentRoomListener(cleanCode)
+        runCatching { recentRoomDao.deleteByCode(cleanCode) }
+
+        if (_activeRoom.value?.code == cleanCode) {
+            detachRoomListener()
+            localSystemMessages.clear()
+            _activeRoom.value = null
+            currentMemberUid = null
+        }
+        if (_userActiveRoomCode.value == cleanCode) {
+            _userActiveRoomCode.value = null
+        }
+
+        val db = firebaseManager.database ?: return
+        runCatching {
+            val roomRef = db.getReference("rooms").child(cleanCode)
+            if (uid.isNotBlank()) {
+                runCatching { roomRef.child("members").child(uid).onDisconnect().cancel().await() }
+                val userRoomRef = db.getReference("users").child(uid).child("activeRoomCode")
+                val currentActive = runCatching { userRoomRef.get().await().safeString() }.getOrNull()
+                if (currentActive == cleanCode) {
+                    runCatching { userRoomRef.onDisconnect().cancel().await() }
+                    runCatching { userRoomRef.removeValue().await() }
+                }
+            }
+            roomRef.removeValue().await()
         }
     }
 
@@ -620,8 +811,20 @@ class RoomSyncRepository(
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (!snapshot.exists()) {
+                    val uid = currentMemberUid
+                    detachRoomListener()
                     _activeRoom.value = null
                     _userActiveRoomCode.value = null
+                    currentMemberUid = null
+                    scope.launch {
+                        runCatching { recentRoomDao.deleteByCode(code) }
+                        if (!uid.isNullOrBlank()) {
+                            runCatching {
+                                firebaseManager.database?.getReference("users")
+                                    ?.child(uid)?.child("activeRoomCode")?.removeValue()?.await()
+                            }
+                        }
+                    }
                     return
                 }
                 runCatching { parseRoomSnapshot(code, snapshot) }

@@ -81,11 +81,13 @@ import com.listen.samebeat.data.model.RecentRoomItem
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.UserPreferences
 import com.listen.samebeat.data.model.UserProfile
+import com.listen.samebeat.data.remote.LiveRoomPresence
 import com.listen.samebeat.ui.PendingPasswordJoin
 import com.listen.samebeat.ui.components.MemberAvatar
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatRelativeTime
 import com.listen.samebeat.ui.theme.SameBeatColors
+import androidx.compose.runtime.DisposableEffect
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,8 +103,12 @@ fun HomeScreen(
     usernameError: String?,
     isClaimingUsername: Boolean,
     recentRooms: List<RecentRoomItem>,
+    recentRoomsLivePresence: Map<String, LiveRoomPresence>,
     isBusy: Boolean,
     imageLoader: ImageLoader,
+    onHomeEntered: () -> Unit,
+    onStartObservingRecentRooms: (List<String>) -> Unit,
+    onStopObservingRecentRooms: () -> Unit,
     onStartRoom: () -> Unit,
     onJoinRoom: (String) -> Unit,
     onSubmitRoomPassword: (String, String) -> Unit,
@@ -120,8 +126,21 @@ fun HomeScreen(
         focusManager.clearFocus(force = true)
     }
 
+    LaunchedEffect(userProfile.uid) {
+        onHomeEntered()
+    }
+
+    val recentCodes = remember(recentRooms) { recentRooms.map { it.code } }
+    DisposableEffect(recentCodes, userProfile.uid) {
+        onStartObservingRecentRooms(recentCodes)
+        onDispose {
+            onStopObservingRecentRooms()
+        }
+    }
+
     var codeInput by remember { mutableStateOf("") }
     var showDefaultsSheet by remember { mutableStateOf(false) }
+    var roomPendingDelete by remember { mutableStateOf<RecentRoomItem?>(null) }
 
     val blockingRoomCode = activeRoom?.code ?: userActiveRoomCode
     val avatarLabel = claimedUsername.ifBlank { userProfile.displayName }
@@ -505,17 +524,78 @@ fun HomeScreen(
                 }
             } else {
                 items(recentRooms, key = { it.code }) { room ->
+                    val livePresence = recentRoomsLivePresence[room.code]
+                    val liveCount = livePresence?.memberCount ?: room.memberCount
+                    val isHostOrActive = (livePresence?.isHost == true) ||
+                        (activeRoom?.code == room.code) ||
+                        (userActiveRoomCode == room.code)
                     RecentRoomRowCard(
                         room = room,
+                        liveMemberCount = liveCount,
                         imageLoader = imageLoader,
                         onClick = { onJoinRoom(room.code) },
-                        onRemove = { onDeleteRecentRoom(room.code) }
+                        onRemove = {
+                            if (liveCount > 0 || isHostOrActive) {
+                                roomPendingDelete = room
+                            } else {
+                                onDeleteRecentRoom(room.code)
+                            }
+                        }
                     )
                 }
             }
 
             item { Spacer(modifier = Modifier.height(20.dp)) }
         }
+    }
+
+    roomPendingDelete?.let { target ->
+        val liveCount = recentRoomsLivePresence[target.code]?.memberCount ?: target.memberCount
+        val detailMessage = if (liveCount > 1) {
+            "$liveCount listeners are currently inside \"${target.title}\". Deleting it will permanently end the room for everyone."
+        } else {
+            "This will permanently delete \"${target.title}\" (${target.code}) from Firebase and remove it from Recent Rooms."
+        }
+        AlertDialog(
+            onDismissRequest = { roomPendingDelete = null },
+            containerColor = SameBeatColors.SurfaceCard,
+            title = {
+                Text(
+                    text = "Delete room ${target.code}?",
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = detailMessage,
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val codeToDelete = target.code
+                        roomPendingDelete = null
+                        onDeleteRecentRoom(codeToDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SameBeatColors.DangerCoral,
+                        contentColor = SameBeatColors.PrimaryText
+                    ),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text("Delete permanently", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { roomPendingDelete = null }) {
+                    Text("Cancel", color = SameBeatColors.SecondaryText)
+                }
+            }
+        )
     }
 
     if (showDefaultsSheet) {
@@ -750,6 +830,7 @@ private fun ChooseUsernameDialog(
 @Composable
 private fun RecentRoomRowCard(
     room: RecentRoomItem,
+    liveMemberCount: Int,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
     onRemove: () -> Unit
@@ -782,18 +863,31 @@ private fun RecentRoomRowCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "${room.code} • ${room.memberCount} listening • ${formatRelativeTime(room.lastActiveMs)}",
-                color = SameBeatColors.SecondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (liveMemberCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(SameBeatColors.AuroraEmerald)
+                    )
+                }
+                Text(
+                    text = "${room.code} • $liveMemberCount listening • ${formatRelativeTime(room.lastActiveMs)}",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
             Icon(
                 imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "Remove recent room",
+                contentDescription = "Delete room permanently",
                 tint = SameBeatColors.SecondaryText,
                 modifier = Modifier.size(18.dp)
             )

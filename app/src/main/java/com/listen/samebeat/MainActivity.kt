@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                 val pendingPasswordJoin by viewModel.pendingPasswordJoin.collectAsState()
                 val serverTimeOffsetMs by viewModel.serverTimeOffsetMs.collectAsState()
                 val recentRooms by viewModel.recentRooms.collectAsState()
+                val recentRoomsLivePresence by viewModel.recentRoomsLivePresence.collectAsState()
                 val likedSongs by viewModel.likedSongs.collectAsState()
                 val playlists by viewModel.playlists.collectAsState()
                 val listenAgain by viewModel.listenAgain.collectAsState()
@@ -185,8 +186,12 @@ class MainActivity : ComponentActivity() {
                                     usernameError = usernameError,
                                     isClaimingUsername = isClaimingUsername,
                                     recentRooms = recentRooms,
+                                    recentRoomsLivePresence = recentRoomsLivePresence,
                                     isBusy = isBusy,
                                     imageLoader = container.imageLoader,
+                                    onHomeEntered = viewModel::onHomeScreenEntered,
+                                    onStartObservingRecentRooms = viewModel::startObservingRecentRooms,
+                                    onStopObservingRecentRooms = viewModel::stopObservingRecentRooms,
                                     onStartRoom = {
                                         viewModel.startNewRoom {
                                             navController.navigate(ROUTE_ROOM) { launchSingleTop = true }

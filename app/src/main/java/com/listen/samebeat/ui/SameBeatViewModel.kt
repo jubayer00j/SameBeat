@@ -52,6 +52,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val ytMusicStatus: StateFlow<YtMusicStatus> = container.secureCookieStore.status
     val activeRoom: StateFlow<RoomState?> = container.roomSyncRepository.activeRoom
     val userActiveRoomCode: StateFlow<String?> = container.roomSyncRepository.userActiveRoomCode
+    val recentRoomsLivePresence: StateFlow<Map<String, com.listen.samebeat.data.remote.LiveRoomPresence>> =
+        container.roomSyncRepository.recentRoomsLivePresence
     val serverTimeOffsetMs: StateFlow<Long> = container.roomSyncRepository.serverTimeOffsetMs
     val positionMs: StateFlow<Long> = container.playbackController.positionMs
     val durationMs: StateFlow<Long> = container.playbackController.durationMs
@@ -431,9 +433,31 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         _snackbarMessage.value = "Left room"
     }
 
+    fun onHomeScreenEntered() {
+        val uid = userProfile.value.uid
+        if (uid.isNotBlank()) {
+            container.roomSyncRepository.cleanupStaleActiveRoomOnHome(uid)
+        }
+    }
+
+    fun startObservingRecentRooms(codes: List<String>) {
+        container.roomSyncRepository.startObservingRecentRooms(
+            codes = codes,
+            currentUid = userProfile.value.uid
+        )
+    }
+
+    fun stopObservingRecentRooms() {
+        container.roomSyncRepository.stopObservingRecentRooms()
+    }
+
     fun deleteRecentRoom(code: String) {
         viewModelScope.launch {
-            container.database.recentRoomDao().deleteByCode(code)
+            if (activeRoom.value?.code == code) {
+                container.playbackController.stopAndLeaveRoom(userProfile.value.uid)
+            }
+            container.roomSyncRepository.permanentlyDeleteRoom(code, userProfile.value.uid)
+            _snackbarMessage.value = "Room $code permanently deleted"
         }
     }
 
