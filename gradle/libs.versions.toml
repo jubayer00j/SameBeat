@@ -1,7 +1,7 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.0.21"
-ksp = "2.0.21-1.0.28"
+agp = "8.13.2"
+kotlin = "2.5.0"
+ksp = "2.3.16"
 googleServices = "4.4.2"
 
 coreKtx = "1.15.0"
@@ -13,7 +13,7 @@ navigationCompose = "2.8.5"
 material = "1.12.0"
 
 coroutines = "1.9.0"
-room = "2.6.1"
+room = "2.7.2"
 media3 = "1.5.1"
 palette = "1.0.0"
 coil = "2.7.0"
@@ -24,7 +24,7 @@ playServicesAuth = "21.3.0"
 securityCrypto = "1.1.0-alpha06"
 okhttp = "4.12.0"
 gson = "2.11.0"
-newpipeExtractor = "v0.27.1"
+newpipeExtractor = "v0.27.2"
 desugarJdkLibsNio = "2.1.4"
 junit = "4.13.2"
 
