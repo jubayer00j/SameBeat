@@ -550,15 +550,18 @@ class PlaybackController(
 
             retryCountForCurrentTrack = 0
             failedClientsForCurrentTrack.clear()
+            cachedSource = null
             lastPlaybackErrorMsg = null
             lastAudioTrackSelected = false
             lastSelectedAudioMime = null
+            streamExtractor.resetDiagnostics()
             trackReadyWallMs = 0L
             trackLoadedWallMs = System.currentTimeMillis()
             pendingRoomClockAnchorTrackId = if (authority) track.id else null
             _durationMs.value = track.durationMs.coerceAtLeast(0L)
             _positionMs.value = if (prefs.remoteMode) targetPos else initialSeekPos
             service?.resetPlayerCleanly()
+            publishLiveStateAndDiagnostics()
 
             loadedTrackId = track.id
 
@@ -653,6 +656,12 @@ class PlaybackController(
 
         val resolved = try {
             isResolvingStream = true
+            if (attemptNumber == 0) {
+                cachedSource = null
+                lastSelectedAudioMime = null
+                lastPlaybackErrorMsg = null
+                streamExtractor.resetDiagnostics()
+            }
             publishLiveStateAndDiagnostics()
             runCatching {
                 streamExtractor.resolve(

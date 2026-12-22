@@ -61,7 +61,10 @@ class SameBeatContainer(context: Context) {
         listenAgainDao = database.listenAgainDao()
     )
 
-    val streamExtractor: StreamExtractor = YouTubeStreamExtractor(cookieStore = secureCookieStore)
+    val streamExtractor: StreamExtractor = YouTubeStreamExtractor(
+        cookieStore = secureCookieStore,
+        webViewResolver = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver(appContext)
+    )
     val lyricsRepository: LyricsRepository = LyricsRepository(database.lyricsDao())
 
     val playbackController: PlaybackController = PlaybackController(

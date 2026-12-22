@@ -226,9 +226,10 @@ class SameBeatCoreTest {
         val defaultPlan = YouTubeStreamExtractor.buildOrderedClientPlan(preferredClient = null)
         assertEquals(
             listOf(
-                StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
-                StreamClientId.WEB_REMIX
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.WEBVIEW_INTERCEPT
             ),
             defaultPlan
         )
@@ -236,18 +237,31 @@ class SameBeatCoreTest {
         assertFalse(StreamClientId.TVHTML5_EMBED in defaultPlan)
 
         val promoted = YouTubeStreamExtractor.buildOrderedClientPlan(
-            preferredClient = StreamClientId.NEWPIPE_WEB,
-            excludedClients = setOf(StreamClientId.ANDROID_VR)
+            preferredClient = StreamClientId.ANDROID_VR,
+            excludedClients = setOf(StreamClientId.NEWPIPE_WEB)
         )
         assertEquals(
-            listOf(StreamClientId.NEWPIPE_WEB, StreamClientId.WEB_REMIX),
+            listOf(StreamClientId.ANDROID_VR, StreamClientId.WEB_REMIX, StreamClientId.WEBVIEW_INTERCEPT),
             promoted
         )
 
         val combined = YouTubeStreamExtractor.formatAllClientErrors(
-            listOf("ANDROID_VR: LOGIN_REQUIRED", "NewPipeExtractor: HTTP 403", "WEB_REMIX: ciphered")
+            listOf("NewPipeExtractor: HTTP 403", "ANDROID_VR: LOGIN_REQUIRED", "WEB_REMIX: ciphered")
         )
-        assertEquals("ANDROID_VR: LOGIN_REQUIRED | NewPipeExtractor: HTTP 403 | WEB_REMIX: ciphered", combined)
+        assertEquals("NewPipeExtractor: HTTP 403 | ANDROID_VR: LOGIN_REQUIRED | WEB_REMIX: ciphered", combined)
+
+        val rawAudioUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&range=0-65535&rn=2&pot=TOKEN123&n=DECIPHERED"
+        assertTrue(com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.isAudioGoogleVideoUrl(rawAudioUrl))
+        assertFalse(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.isAudioGoogleVideoUrl(
+                "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=137&mime=video%2Fmp4"
+            )
+        )
+        val cleaned = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.cleanInterceptedGoogleVideoUrl(rawAudioUrl)
+        assertEquals(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&pot=TOKEN123&n=DECIPHERED",
+            cleaned
+        )
     }
 
     @Test

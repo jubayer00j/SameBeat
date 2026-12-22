@@ -32,6 +32,7 @@ enum class StreamClientId(val label: String) {
     TVHTML5_EMBED("TVHTML5_SIMPLY_EMBEDDED_PLAYER"),
     NEWPIPE_WEB("NewPipeExtractor"),
     WEB_REMIX("WEB_REMIX"),
+    WEBVIEW_INTERCEPT("HiddenWebView"),
     DIRECT_URL("DIRECT_URL")
 }
 
@@ -41,7 +42,7 @@ data class StreamSource(
     val userAgent: String = DEFAULT_STREAM_USER_AGENT,
     val headers: Map<String, String> = emptyMap(),
     val durationMs: Long = 0L,
-    val clientId: StreamClientId = StreamClientId.ANDROID_VR,
+    val clientId: StreamClientId = StreamClientId.NEWPIPE_WEB,
     val mimeType: String = "",
     val probeHttpCode: Int? = null,
     val expiresAtMs: Long = System.currentTimeMillis() + DEFAULT_TTL_MS
@@ -84,6 +85,8 @@ interface StreamExtractor {
 
     fun invalidateCache(trackId: String)
 
+    fun resetDiagnostics()
+
     fun blacklistClientForTrack(trackId: String, clientId: StreamClientId)
 
     fun recordPlaybackSuccess(clientId: StreamClientId)
@@ -92,21 +95,24 @@ interface StreamExtractor {
 /**
  * Pure Audio-Only multi-client YouTube / YouTube Music stream resolver:
  * Ordered fallback chain (dead TVHTML5_SIMPLY_EMBEDDED_PLAYER & bare IOS removed):
- *   1) ANDROID_VR (direct unencrypted adaptive audio with fresh visitorData)
- *   2) NewPipeExtractor v0.27.1 (full web JS cipher & n-parameter deobfuscation)
- *   3) WEB_REMIX (authenticated YouTube Music player using local cookies + SAPISIDHASH + visitorData)
+ *   1) NewPipeExtractor v0.27.1 (full web JS cipher & n-parameter deobfuscation)
+ *   2) ANDROID_VR (direct unencrypted adaptive audio with fresh visitorData)
+ *   3) WEB_REMIX (authenticated YouTube Music player with dynamic signatureTimestamp + local cookies)
+ *   4) HiddenWebView (off-screen muted music.youtube.com WebView intercepting real googlevideo audio URL)
  *
  * Adaptive fast-start & 403 immunity:
- *  - Promotes whichever client succeeds during real ExoPlayer playback (`recordPlaybackSuccess`) to
- *    run first on subsequent tracks for instant start.
+ *  - Promotes whichever API client succeeds during real ExoPlayer playback (`recordPlaybackSuccess`)
+ *    to run first on subsequent tracks for instant start.
  *  - Immediately blacklists any `(videoId, clientId)` pair that hits HTTP 403/410 during playback
  *    for the session (`blacklistClientForTrack`) and demotes that client from preferred status.
+ *  - Resets probe diagnostics on every new track resolution so stale HTTP 206 values never linger.
  *  - Preserves exact per-stream `User-Agent`, `Origin`, `Referer`, `Accept` headers between
  *    extraction, probe, and ExoPlayer's pooled HTTP/2 `OkHttpDataSource`.
  *  - Surfaces failure reasons from EVERY attempted client so Diagnostics never masks real causes.
  */
 class YouTubeStreamExtractor(
-    private val cookieStore: SecureCookieStore? = null
+    private val cookieStore: SecureCookieStore? = null,
+    private val webViewResolver: HiddenWebViewStreamResolver? = null
 ) : StreamExtractor {
 
     private val httpClient = OkHttpClient.Builder()
@@ -137,6 +143,9 @@ class YouTubeStreamExtractor(
     private var cachedWebRemixVersion: String = FALLBACK_WEB_REMIX_VERSION
 
     @Volatile
+    private var cachedSignatureTimestamp: Int? = null
+
+    @Volatile
     private var lastVisitorBootstrapMs: Long = 0L
 
     @Volatile
@@ -149,6 +158,11 @@ class YouTubeStreamExtractor(
     @Volatile
     override var lastProbeError: String? = null
         private set
+
+    override fun resetDiagnostics() {
+        lastProbeHttpCode = null
+        lastProbeError = null
+    }
 
     private fun cacheKey(trackId: String, dataSaver: Boolean): String =
         "$trackId|${if (dataSaver) "DS" else "HQ"}"
@@ -175,7 +189,10 @@ class YouTubeStreamExtractor(
     }
 
     override fun recordPlaybackSuccess(clientId: StreamClientId) {
-        if (clientId == StreamClientId.DIRECT_URL || clientId == StreamClientId.IOS) return
+        if (clientId == StreamClientId.DIRECT_URL ||
+            clientId == StreamClientId.IOS ||
+            clientId == StreamClientId.WEBVIEW_INTERCEPT
+        ) return
         if (preferredClient != clientId) {
             preferredClient = clientId
             runCatching {
@@ -200,6 +217,7 @@ class YouTubeStreamExtractor(
         excludedClients: Set<StreamClientId>,
         bypassCache: Boolean
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
+        resetDiagnostics()
         val rawId = track.id.trim()
         if (rawId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Track has an empty ID."))
@@ -307,7 +325,7 @@ class YouTubeStreamExtractor(
             )
         )
 
-        // Adaptive order: preferred working client first, then ANDROID_VR -> NewPipeExtractor -> WEB_REMIX
+        // Adaptive order: preferred working API client first, then NewPipeExtractor -> ANDROID_VR -> WEB_REMIX -> HiddenWebView
         val clientPlan = buildOrderedClientPlan(
             preferredClient = preferredClient,
             excludedClients = effectiveExcluded
@@ -316,6 +334,7 @@ class YouTubeStreamExtractor(
         for (clientId in clientPlan) {
             val res = when (clientId) {
                 StreamClientId.NEWPIPE_WEB -> resolveViaNewPipe(rawId, dataSaver)
+                StreamClientId.WEBVIEW_INTERCEPT -> resolveViaHiddenWebView(rawId, track.durationMs)
                 else -> {
                     val cfg = innerTubeConfigs[clientId] ?: continue
                     resolveViaInnerTubePlayer(rawId, cfg, dataSaver, ytmCreds)
@@ -345,15 +364,52 @@ class YouTubeStreamExtractor(
         Result.failure(IllegalStateException(combinedErrors))
     }
 
+    private suspend fun resolveViaHiddenWebView(
+        videoId: String,
+        fallbackDurationMs: Long
+    ): Result<StreamSource> {
+        val resolver = webViewResolver
+            ?: return Result.failure(IllegalStateException("HiddenWebView unavailable"))
+        return runCatching {
+            val intercepted = resolver.interceptAudioStream(videoId)
+                ?: throw IllegalStateException("Timed out intercepting audio stream")
+            val probe = probeStreamUrl(
+                url = intercepted.cleanUrl,
+                userAgent = intercepted.userAgent,
+                headers = intercepted.headers
+            )
+            if (!probe.isPlayable) {
+                throw IllegalStateException("Intercepted URL probe rejected (${probe.failureReason})")
+            }
+            StreamSource(
+                trackId = videoId,
+                audioUri = Uri.parse(intercepted.cleanUrl),
+                userAgent = intercepted.userAgent,
+                headers = intercepted.headers,
+                durationMs = fallbackDurationMs,
+                clientId = StreamClientId.WEBVIEW_INTERCEPT,
+                mimeType = intercepted.mimeType.ifBlank { probe.contentType.orEmpty() },
+                probeHttpCode = probe.httpCode,
+                expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+            )
+        }
+    }
+
     /**
-     * Fetches and caches a valid `visitorData` token (and current `WEB_REMIX` client version) from
-     * `music.youtube.com` HTML, falling back to `/youtubei/v1/visitor_id` so InnerTube `/player`
-     * calls include `X-Goog-Visitor-Id` and avoid anonymous-bot HTTP 403 blocks.
+     * Fetches and caches a valid `visitorData` token, active `WEB_REMIX` client version, and active
+     * player JS `signatureTimestamp` (`sts`) from `music.youtube.com` HTML + `base.js` (falling back
+     * to `/youtubei/v1/visitor_id`), preventing "The page needs to be reloaded" and bot 403 blocks.
      */
     private fun ensureVisitorDataBootstrap(cookieHeader: String?) {
         val now = System.currentTimeMillis()
-        if (now - lastVisitorBootstrapMs < 45L * 60L * 1000L && !cachedVisitorData.isNullOrBlank()) return
+        if (now - lastVisitorBootstrapMs < 45L * 60L * 1000L &&
+            !cachedVisitorData.isNullOrBlank() &&
+            cachedSignatureTimestamp != null
+        ) {
+            return
+        }
 
+        var discoveredPlayerJsPath: String? = null
         runCatching {
             val reqBuilder = Request.Builder()
                 .url("https://music.youtube.com/")
@@ -371,6 +427,32 @@ class YouTubeStreamExtractor(
                     }
                     VISITOR_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
                         cachedVisitorData = it
+                    }
+                    STS_HTML_REGEX.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                        cachedSignatureTimestamp = it
+                    }
+                    discoveredPlayerJsPath = PLAYER_JS_URL_REGEX.find(html)?.groupValues?.getOrNull(1)
+                }
+            }
+        }
+
+        // Extract signatureTimestamp from active base.js if not directly embedded in HTML
+        if (cachedSignatureTimestamp == null && !discoveredPlayerJsPath.isNullOrBlank()) {
+            runCatching {
+                val jsUrl = if (discoveredPlayerJsPath!!.startsWith("http")) {
+                    discoveredPlayerJsPath!!
+                } else {
+                    "https://music.youtube.com$discoveredPlayerJsPath"
+                }
+                val jsReq = Request.Builder()
+                    .url(jsUrl)
+                    .get()
+                    .header("User-Agent", WEB_REMIX_USER_AGENT)
+                    .build()
+                httpClient.newCall(jsReq).execute().use { resp ->
+                    val jsBody = resp.body?.string().orEmpty()
+                    STS_JS_REGEX.find(jsBody)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                        cachedSignatureTimestamp = it
                     }
                 }
             }
@@ -443,6 +525,14 @@ class YouTubeStreamExtractor(
             addProperty("videoId", videoId)
             addProperty("contentCheckOk", true)
             addProperty("racyCheckOk", true)
+            val sts = cachedSignatureTimestamp
+            if (cfg.useYouTubeMusicAuth && sts != null) {
+                add("playbackContext", JsonObject().apply {
+                    add("contentPlaybackContext", JsonObject().apply {
+                        addProperty("signatureTimestamp", sts)
+                    })
+                })
+            }
         }
 
         val reqBuilder = Request.Builder()
@@ -806,11 +896,15 @@ class YouTubeStreamExtractor(
 
         private val WEB_REMIX_VERSION_REGEX = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
         private val VISITOR_DATA_REGEX = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
+        private val STS_HTML_REGEX = Regex(""""STS"\s*:\s*(\d+)""")
+        private val STS_JS_REGEX = Regex("""signatureTimestamp\s*:\s*(\d+)""")
+        private val PLAYER_JS_URL_REGEX = Regex(""""(?:jsUrl|PLAYER_JS_URL)"\s*:\s*"([^"]+)"""")
 
         val DEFAULT_CLIENT_ORDER: List<StreamClientId> = listOf(
-            StreamClientId.ANDROID_VR,
             StreamClientId.NEWPIPE_WEB,
-            StreamClientId.WEB_REMIX
+            StreamClientId.ANDROID_VR,
+            StreamClientId.WEB_REMIX,
+            StreamClientId.WEBVIEW_INTERCEPT
         )
 
         fun formatAllClientErrors(errors: List<String>): String {
@@ -820,8 +914,8 @@ class YouTubeStreamExtractor(
 
         /**
          * Builds the ordered client plan for a track:
-         *  - Default: ANDROID_VR -> NewPipeExtractor -> WEB_REMIX (no dead TVHTML5 or bare IOS)
-         *  - If a previously working [preferredClient] is cached and not excluded, tries it first
+         *  - Default: NewPipeExtractor -> ANDROID_VR -> WEB_REMIX -> HiddenWebView
+         *  - If a previously working fast API [preferredClient] is cached and not excluded, tries it first
          *    so subsequent songs start instantly without wasted attempts.
          */
         fun buildOrderedClientPlan(
@@ -830,6 +924,7 @@ class YouTubeStreamExtractor(
         ): List<StreamClientId> {
             val ordered = mutableListOf<StreamClientId>()
             if (preferredClient != null &&
+                preferredClient != StreamClientId.WEBVIEW_INTERCEPT &&
                 preferredClient in DEFAULT_CLIENT_ORDER &&
                 preferredClient !in excludedClients
             ) {
