@@ -60,6 +60,7 @@ class PlaybackController(
     private var loadedTrackId: String? = null
     private var cachedSource: StreamSource? = null
     private var retryCountForCurrentTrack: Int = 0
+    private var consecutiveFailedTracks: Int = 0
     private val failedClientsForCurrentTrack = mutableSetOf<StreamClientId>()
 
     private var isResolvingStream: Boolean = false
@@ -144,6 +145,7 @@ class PlaybackController(
             if (player.isPlaying) {
                 cachedSource?.clientId?.let { streamExtractor.recordPlaybackSuccess(it) }
                 retryCountForCurrentTrack = 0
+                consecutiveFailedTracks = 0
                 lastPlaybackErrorMsg = null
             }
             val knownDur = resolveKnownDurationMs(room)
@@ -400,14 +402,25 @@ class PlaybackController(
     }
 
     private fun handleTerminalPlaybackFailure(room: RoomState?, track: Track?, reason: String) {
+        isResolvingStream = false
         lastPlaybackErrorMsg = reason
+        consecutiveFailedTracks += 1
         val trackTitle = track?.title ?: "Track"
-        Log.w(TAG, "[SameBeatPlayback] Terminal failure track=${track?.id} reason=$reason")
-        if (room != null && room.hostSettings.skipUnavailableTracks && room.queue.isNotEmpty()) {
-            _statusBanner.value = "Skipped unavailable track ($trackTitle): $reason"
+        val conciseReason = reason.take(120)
+        Log.w(
+            TAG,
+            "[SameBeatPlayback] Terminal failure (#$consecutiveFailedTracks) track=${track?.id} reason=$reason"
+        )
+        val canAutoSkip = room != null &&
+            room.queue.isNotEmpty() &&
+            consecutiveFailedTracks < MAX_CONSECUTIVE_FAILED_TRACKS
+        if (canAutoSkip) {
+            _statusBanner.value = "Skipped \"$trackTitle\" — $conciseReason"
             roomSyncRepository.skipToNext()
         } else {
-            _statusBanner.value = "Playback failed for $trackTitle: $reason"
+            consecutiveFailedTracks = 0
+            service?.resetPlayerCleanly()
+            _statusBanner.value = "Couldn't play \"$trackTitle\": $conciseReason"
             room?.let {
                 roomSyncRepository.updatePlaybackState(
                     isPlaying = false,
@@ -859,6 +872,7 @@ class PlaybackController(
     companion object {
         private const val TAG = "SameBeatPlayback"
         private const val MAX_SILENT_RETRIES = 3
+        private const val MAX_CONSECUTIVE_FAILED_TRACKS = 3
         private const val INITIAL_PLAYBACK_GRACE_MS = 5_000L
         private const val DRIFT_RESYNC_COOLDOWN_MS = 8_000L
         private const val HOST_HEARTBEAT_INTERVAL_MS = 5_000L

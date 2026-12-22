@@ -4,7 +4,9 @@ import android.net.Uri
 import android.util.Log
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.listen.samebeat.data.local.SecureCookieStore
 import com.listen.samebeat.data.model.Track
+import com.listen.samebeat.data.remote.InnerTubeClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,6 +31,7 @@ enum class StreamClientId(val label: String) {
     IOS("IOS"),
     TVHTML5_EMBED("TVHTML5_SIMPLY_EMBEDDED_PLAYER"),
     NEWPIPE_WEB("NewPipeExtractor"),
+    WEB_REMIX("WEB_REMIX"),
     DIRECT_URL("DIRECT_URL")
 }
 
@@ -88,20 +91,23 @@ interface StreamExtractor {
 
 /**
  * Pure Audio-Only multi-client YouTube / YouTube Music stream resolver:
- * Ordered fallback chain (bare un-PO-tokened IOS removed to avoid 206-probe -> 403-playback):
- *   1) ANDROID_VR (direct unencrypted adaptive audio)
- *   2) NewPipeExtractor v0.26.5 (full web JS cipher & n-parameter deobfuscation; proven 5:55+ full tracks)
- *   3) TVHTML5_SIMPLY_EMBEDDED_PLAYER (embed fallback)
+ * Ordered fallback chain (dead TVHTML5_SIMPLY_EMBEDDED_PLAYER & bare IOS removed):
+ *   1) ANDROID_VR (direct unencrypted adaptive audio with fresh visitorData)
+ *   2) NewPipeExtractor v0.27.1 (full web JS cipher & n-parameter deobfuscation)
+ *   3) WEB_REMIX (authenticated YouTube Music player using local cookies + SAPISIDHASH + visitorData)
  *
  * Adaptive fast-start & 403 immunity:
  *  - Promotes whichever client succeeds during real ExoPlayer playback (`recordPlaybackSuccess`) to
  *    run first on subsequent tracks for instant start.
  *  - Immediately blacklists any `(videoId, clientId)` pair that hits HTTP 403/410 during playback
  *    for the session (`blacklistClientForTrack`) and demotes that client from preferred status.
- *  - Preserves the exact per-stream `User-Agent` and HTTP headers (`Origin`, `Referer`, `Accept`)
- *    used by the resolver & probe so ExoPlayer's `OkHttpDataSource` sends identical headers.
+ *  - Preserves exact per-stream `User-Agent`, `Origin`, `Referer`, `Accept` headers between
+ *    extraction, probe, and ExoPlayer's pooled HTTP/2 `OkHttpDataSource`.
+ *  - Surfaces failure reasons from EVERY attempted client so Diagnostics never masks real causes.
  */
-class YouTubeStreamExtractor : StreamExtractor {
+class YouTubeStreamExtractor(
+    private val cookieStore: SecureCookieStore? = null
+) : StreamExtractor {
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -123,6 +129,15 @@ class YouTubeStreamExtractor : StreamExtractor {
 
     @Volatile
     private var preferredClient: StreamClientId? = null
+
+    @Volatile
+    private var cachedVisitorData: String? = null
+
+    @Volatile
+    private var cachedWebRemixVersion: String = FALLBACK_WEB_REMIX_VERSION
+
+    @Volatile
+    private var lastVisitorBootstrapMs: Long = 0L
 
     @Volatile
     private var newPipeInitialized = false
@@ -214,6 +229,7 @@ class YouTubeStreamExtractor : StreamExtractor {
         val effectiveExcluded = buildSet {
             addAll(excludedClients)
             add(StreamClientId.IOS) // Bare un-PO-tokened IOS returns 206 on probes then 403 on real playback
+            add(StreamClientId.TVHTML5_EMBED) // Broadly 403-blocked by YouTube
             DEFAULT_CLIENT_ORDER.forEach { clientId ->
                 if (blacklistKey(rawId, clientId) in blacklistedTrackClients) {
                     add(clientId)
@@ -253,6 +269,9 @@ class YouTubeStreamExtractor : StreamExtractor {
             }
         }
 
+        val ytmCreds = cookieStore?.getCredentials()
+        ensureVisitorDataBootstrap(ytmCreds?.rawCookieHeader)
+
         val errors = mutableListOf<String>()
 
         val innerTubeConfigs = mapOf(
@@ -262,6 +281,8 @@ class YouTubeStreamExtractor : StreamExtractor {
                 version = "1.61.48",
                 userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                 clientNameHeader = "28",
+                endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                origin = "https://www.youtube.com",
                 extraFields = mapOf(
                     "androidSdkVersion" to 32,
                     "deviceMake" to "Oculus",
@@ -269,21 +290,24 @@ class YouTubeStreamExtractor : StreamExtractor {
                     "osName" to "Android",
                     "osVersion" to "12L"
                 ),
-                sendWebOriginOnStream = false
+                sendWebOriginOnStream = false,
+                useYouTubeMusicAuth = false
             ),
-            StreamClientId.TVHTML5_EMBED to PlayerClientConfig(
-                id = StreamClientId.TVHTML5_EMBED,
-                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                version = "2.0",
-                userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-                clientNameHeader = "85",
+            StreamClientId.WEB_REMIX to PlayerClientConfig(
+                id = StreamClientId.WEB_REMIX,
+                name = "WEB_REMIX",
+                version = cachedWebRemixVersion,
+                userAgent = WEB_REMIX_USER_AGENT,
+                clientNameHeader = "67",
+                endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+                origin = "https://music.youtube.com",
                 extraFields = emptyMap(),
-                includeThirdPartyEmbed = true,
-                sendWebOriginOnStream = true
+                sendWebOriginOnStream = true,
+                useYouTubeMusicAuth = true
             )
         )
 
-        // Adaptive order: preferred working client first, then ANDROID_VR -> NewPipeExtractor -> TVHTML5_SIMPLY_EMBEDDED_PLAYER
+        // Adaptive order: preferred working client first, then ANDROID_VR -> NewPipeExtractor -> WEB_REMIX
         val clientPlan = buildOrderedClientPlan(
             preferredClient = preferredClient,
             excludedClients = effectiveExcluded
@@ -294,12 +318,13 @@ class YouTubeStreamExtractor : StreamExtractor {
                 StreamClientId.NEWPIPE_WEB -> resolveViaNewPipe(rawId, dataSaver)
                 else -> {
                     val cfg = innerTubeConfigs[clientId] ?: continue
-                    resolveViaInnerTubePlayer(rawId, cfg, dataSaver)
+                    resolveViaInnerTubePlayer(rawId, cfg, dataSaver, ytmCreds)
                 }
             }
             if (res.isSuccess) {
                 val source = res.getOrThrow()
                 streamCache[key] = source
+                lastProbeError = null
                 runCatching {
                     Log.i(
                         TAG,
@@ -315,23 +340,93 @@ class YouTubeStreamExtractor : StreamExtractor {
             }
         }
 
-        Result.failure(
-            IllegalStateException(
-                "Could not load playable stream for \"${track.title}\". ${errors.lastOrNull() ?: "No playable source found"}"
-            )
-        )
+        val combinedErrors = formatAllClientErrors(errors)
+        lastProbeError = combinedErrors
+        Result.failure(IllegalStateException(combinedErrors))
+    }
+
+    /**
+     * Fetches and caches a valid `visitorData` token (and current `WEB_REMIX` client version) from
+     * `music.youtube.com` HTML, falling back to `/youtubei/v1/visitor_id` so InnerTube `/player`
+     * calls include `X-Goog-Visitor-Id` and avoid anonymous-bot HTTP 403 blocks.
+     */
+    private fun ensureVisitorDataBootstrap(cookieHeader: String?) {
+        val now = System.currentTimeMillis()
+        if (now - lastVisitorBootstrapMs < 45L * 60L * 1000L && !cachedVisitorData.isNullOrBlank()) return
+
+        runCatching {
+            val reqBuilder = Request.Builder()
+                .url("https://music.youtube.com/")
+                .get()
+                .header("User-Agent", WEB_REMIX_USER_AGENT)
+                .header("Accept-Language", "en-US,en;q=0.9")
+            if (!cookieHeader.isNullOrBlank()) {
+                reqBuilder.header("Cookie", cookieHeader)
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val html = resp.body?.string().orEmpty()
+                if (html.isNotEmpty()) {
+                    WEB_REMIX_VERSION_REGEX.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                        cachedWebRemixVersion = it
+                    }
+                    VISITOR_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                        cachedVisitorData = it
+                    }
+                }
+            }
+        }
+
+        if (cachedVisitorData.isNullOrBlank()) {
+            runCatching {
+                val payload = JsonObject().apply {
+                    add("context", JsonObject().apply {
+                        add("client", JsonObject().apply {
+                            addProperty("clientName", "ANDROID_VR")
+                            addProperty("clientVersion", "1.61.48")
+                            addProperty("hl", "en")
+                            addProperty("gl", "US")
+                        })
+                    })
+                }
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", StreamSource.DEFAULT_STREAM_USER_AGENT)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful && body.isNotBlank()) {
+                        val json = JsonParser.parseString(body).asJsonObject
+                        json.getAsJsonObject("responseContext")
+                            ?.get("visitorData")?.asString
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { cachedVisitorData = it }
+                    }
+                }
+            }
+        }
+
+        if (!cachedVisitorData.isNullOrBlank()) {
+            lastVisitorBootstrapMs = now
+        }
     }
 
     private fun resolveViaInnerTubePlayer(
         videoId: String,
         cfg: PlayerClientConfig,
-        dataSaver: Boolean
+        dataSaver: Boolean,
+        ytmCreds: com.listen.samebeat.data.local.YtMusicCredentials?
     ): Result<StreamSource> = runCatching {
+        val visitor = cachedVisitorData
         val clientObj = JsonObject().apply {
             addProperty("clientName", cfg.name)
             addProperty("clientVersion", cfg.version)
             addProperty("hl", "en")
             addProperty("gl", "US")
+            if (!visitor.isNullOrBlank()) {
+                addProperty("visitorData", visitor)
+            }
             cfg.extraFields.forEach { (k, v) ->
                 when (v) {
                     is Number -> addProperty(k, v)
@@ -342,11 +437,6 @@ class YouTubeStreamExtractor : StreamExtractor {
         }
         val contextObj = JsonObject().apply {
             add("client", clientObj)
-            if (cfg.includeThirdPartyEmbed) {
-                add("thirdParty", JsonObject().apply {
-                    addProperty("embedUrl", "https://www.youtube.com/")
-                })
-            }
         }
         val payload = JsonObject().apply {
             add("context", contextObj)
@@ -355,23 +445,36 @@ class YouTubeStreamExtractor : StreamExtractor {
             addProperty("racyCheckOk", true)
         }
 
-        val req = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        val reqBuilder = Request.Builder()
+            .url(cfg.endpointUrl)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .header("Content-Type", "application/json")
             .header("User-Agent", cfg.userAgent)
             .header("X-YouTube-Client-Name", cfg.clientNameHeader)
             .header("X-YouTube-Client-Version", cfg.version)
-            .header("Origin", "https://www.youtube.com")
-            .header("Referer", "https://www.youtube.com/")
-            .build()
+            .header("Origin", cfg.origin)
+            .header("X-Origin", cfg.origin)
+            .header("Referer", "${cfg.origin}/")
 
-        httpClient.newCall(req).execute().use { resp ->
+        if (!visitor.isNullOrBlank()) {
+            reqBuilder.header("X-Goog-Visitor-Id", visitor)
+        }
+        if (cfg.useYouTubeMusicAuth && ytmCreds != null) {
+            reqBuilder
+                .header("X-Goog-AuthUser", "0")
+                .header("Cookie", ytmCreds.rawCookieHeader)
+                .header("Authorization", InnerTubeClient.buildSapisidHashHeader(ytmCreds.sapisid, origin = cfg.origin))
+        }
+
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Player API HTTP ${resp.code}")
             }
             val json = JsonParser.parseString(body).asJsonObject
+            json.getAsJsonObject("responseContext")?.get("visitorData")?.asString
+                ?.takeIf { it.isNotBlank() }?.let { cachedVisitorData = it }
+
             val statusObj = json.getAsJsonObject("playabilityStatus")
             val status = statusObj?.get("status")?.asString.orEmpty()
             if (status != "OK") {
@@ -418,14 +521,15 @@ class YouTubeStreamExtractor : StreamExtractor {
                 throw IllegalStateException("Only ciphered or unsupported codecs returned")
             }
 
-            val streamHeaders = if (cfg.sendWebOriginOnStream) {
-                mapOf(
-                    "Origin" to "https://www.youtube.com",
-                    "Referer" to "https://www.youtube.com/",
-                    "Accept" to "*/*"
-                )
-            } else {
-                mapOf("Accept" to "*/*")
+            val streamHeaders = buildMap {
+                put("Accept", "*/*")
+                if (cfg.sendWebOriginOnStream) {
+                    put("Origin", cfg.origin)
+                    put("Referer", "${cfg.origin}/")
+                }
+                if (cfg.useYouTubeMusicAuth && ytmCreds != null) {
+                    put("Cookie", ytmCreds.rawCookieHeader)
+                }
             }
 
             // Probe top ranked stereo candidates (preferring audio/mp4 AAC first) until one passes 200/206 + audio/*
@@ -641,9 +745,11 @@ class YouTubeStreamExtractor : StreamExtractor {
         val version: String,
         val userAgent: String,
         val clientNameHeader: String,
+        val endpointUrl: String,
+        val origin: String,
         val extraFields: Map<String, Any>,
-        val includeThirdPartyEmbed: Boolean = false,
-        val sendWebOriginOnStream: Boolean = false
+        val sendWebOriginOnStream: Boolean = false,
+        val useYouTubeMusicAuth: Boolean = false
     )
 
     private class OkHttpNewPipeDownloader(
@@ -694,16 +800,27 @@ class YouTubeStreamExtractor : StreamExtractor {
 
     companion object {
         private const val TAG = "SameBeatStreamExtractor"
+        private const val FALLBACK_WEB_REMIX_VERSION = "1.20250317.01.00"
+        private const val WEB_REMIX_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+
+        private val WEB_REMIX_VERSION_REGEX = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
+        private val VISITOR_DATA_REGEX = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
 
         val DEFAULT_CLIENT_ORDER: List<StreamClientId> = listOf(
             StreamClientId.ANDROID_VR,
             StreamClientId.NEWPIPE_WEB,
-            StreamClientId.TVHTML5_EMBED
+            StreamClientId.WEB_REMIX
         )
+
+        fun formatAllClientErrors(errors: List<String>): String {
+            if (errors.isEmpty()) return "No playable audio source found"
+            return errors.joinToString(" | ")
+        }
 
         /**
          * Builds the ordered client plan for a track:
-         *  - Default: ANDROID_VR -> NewPipeExtractor -> TVHTML5_SIMPLY_EMBEDDED_PLAYER (no bare IOS)
+         *  - Default: ANDROID_VR -> NewPipeExtractor -> WEB_REMIX (no dead TVHTML5 or bare IOS)
          *  - If a previously working [preferredClient] is cached and not excluded, tries it first
          *    so subsequent songs start instantly without wasted attempts.
          */

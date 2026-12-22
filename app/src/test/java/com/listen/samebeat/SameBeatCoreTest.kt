@@ -222,26 +222,32 @@ class SameBeatCoreTest {
     }
 
     @Test
-    fun streamClientPlan_excludesBareIosAndPromotesWorkingClient() {
+    fun streamClientPlan_excludesDeadTvAndBareIosAndFormatsAllClientErrors() {
         val defaultPlan = YouTubeStreamExtractor.buildOrderedClientPlan(preferredClient = null)
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
-                StreamClientId.TVHTML5_EMBED
+                StreamClientId.WEB_REMIX
             ),
             defaultPlan
         )
         assertFalse(StreamClientId.IOS in defaultPlan)
+        assertFalse(StreamClientId.TVHTML5_EMBED in defaultPlan)
 
         val promoted = YouTubeStreamExtractor.buildOrderedClientPlan(
             preferredClient = StreamClientId.NEWPIPE_WEB,
             excludedClients = setOf(StreamClientId.ANDROID_VR)
         )
         assertEquals(
-            listOf(StreamClientId.NEWPIPE_WEB, StreamClientId.TVHTML5_EMBED),
+            listOf(StreamClientId.NEWPIPE_WEB, StreamClientId.WEB_REMIX),
             promoted
         )
+
+        val combined = YouTubeStreamExtractor.formatAllClientErrors(
+            listOf("ANDROID_VR: LOGIN_REQUIRED", "NewPipeExtractor: HTTP 403", "WEB_REMIX: ciphered")
+        )
+        assertEquals("ANDROID_VR: LOGIN_REQUIRED | NewPipeExtractor: HTTP 403 | WEB_REMIX: ciphered", combined)
     }
 
     @Test
