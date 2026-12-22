@@ -20,6 +20,8 @@ import com.listen.samebeat.data.remote.AlreadyInRoomException
 import com.listen.samebeat.data.remote.AuthResult
 import com.listen.samebeat.data.remote.InvalidRoomPasswordException
 import com.listen.samebeat.data.remote.PasswordRequiredException
+import com.listen.samebeat.data.update.ReleaseConfig
+import com.listen.samebeat.data.update.UpdateDownloadState
 import com.listen.samebeat.playback.PlaybackDiagnostics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,6 +49,8 @@ data class PlaylistDetailState(
 
 class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() {
 
+    val mandatoryRelease: StateFlow<ReleaseConfig?> = container.appUpdateManager.mandatoryRelease
+    val updateDownloadState: StateFlow<UpdateDownloadState> = container.appUpdateManager.downloadState
     val userProfile: StateFlow<UserProfile> = container.authRepository.currentUser
     val preferences: StateFlow<UserPreferences> = container.preferencesRepository.preferences
     val ytMusicStatus: StateFlow<YtMusicStatus> = container.secureCookieStore.status
@@ -773,6 +777,15 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun showMessage(msg: String) {
         _snackbarMessage.value = msg
+    }
+
+    fun startForceUpdateDownload() {
+        val config = mandatoryRelease.value ?: return
+        container.appUpdateManager.startUpdateDownload(config)
+    }
+
+    fun relaunchUpdateInstaller() {
+        container.appUpdateManager.relaunchInstallerIfReady()
     }
 
     class Factory(private val container: SameBeatContainer) : ViewModelProvider.Factory {

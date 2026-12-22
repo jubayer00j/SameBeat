@@ -11,6 +11,7 @@
 -keep class com.listen.samebeat.data.local.** { *; }
 -keep class com.listen.samebeat.data.lyrics.** { *; }
 -keep class com.listen.samebeat.data.stream.** { *; }
+-keep class com.listen.samebeat.data.update.** { *; }
 -keep class com.listen.samebeat.playback.** { *; }
 
 # --- AndroidX Core SplashScreen ---

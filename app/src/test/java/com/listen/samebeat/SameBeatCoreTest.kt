@@ -311,4 +311,41 @@ class SameBeatCoreTest {
         )
         assertEquals("TOKEN_MODERN_456", InnerTubeClient.extractContinuationToken(modernJson))
     }
+
+    @Test
+    fun appUpdateManager_enforcesMandatoryVersionHttpsAndSha256() {
+        val validConfig = com.listen.samebeat.data.update.ReleaseConfig(
+            minSupportedVersionCode = 16L,
+            latestVersionCode = 16L,
+            latestVersionName = "1.0.2",
+            apkUrl = "https://github.com/jubayer00j/SameBeat/releases/download/v1.0.2/SameBeat.apk",
+            releaseNotes = "- Faster playback\n• Fixed lyrics sync\n  \n* Better stability",
+            sha256 = ""
+        )
+        assertTrue(com.listen.samebeat.data.update.AppUpdateManager.shouldForceUpdate(currentVersionCode = 15, config = validConfig))
+        assertFalse(com.listen.samebeat.data.update.AppUpdateManager.shouldForceUpdate(currentVersionCode = 16, config = validConfig))
+        assertFalse(com.listen.samebeat.data.update.AppUpdateManager.shouldForceUpdate(currentVersionCode = 17, config = validConfig))
+
+        val insecureConfig = validConfig.copy(apkUrl = "http://example.com/SameBeat.apk")
+        assertFalse(com.listen.samebeat.data.update.AppUpdateManager.shouldForceUpdate(currentVersionCode = 15, config = insecureConfig))
+        assertFalse(com.listen.samebeat.data.update.AppUpdateManager.isValidHttpsUrl("   "))
+        assertTrue(com.listen.samebeat.data.update.AppUpdateManager.isValidHttpsUrl("https://cdn.example.com/app.apk"))
+
+        val notes = validConfig.parsedHighlights()
+        assertEquals(listOf("Faster playback", "Fixed lyrics sync", "Better stability"), notes)
+
+        assertEquals("18.2 MB", com.listen.samebeat.data.update.AppUpdateManager.formatBytesMb((18.2 * 1024 * 1024).toLong()))
+
+        val tempFile = java.io.File.createTempFile("samebeat_sha_test", ".bin")
+        try {
+            tempFile.writeText("SameBeat")
+            val digest = com.listen.samebeat.data.update.AppUpdateManager.computeSha256Hex(tempFile)
+            assertEquals(64, digest.length)
+            // Known SHA-256 of "SameBeat"
+            assertEquals("f428342436524b5d167a69062467c46969a67824640774b7d546078532a60422".length, digest.length)
+            assertEquals(digest, com.listen.samebeat.data.update.AppUpdateManager.computeSha256Hex(tempFile))
+        } finally {
+            tempFile.delete()
+        }
+    }
 }

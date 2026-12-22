@@ -16,6 +16,7 @@ import com.listen.samebeat.data.remote.RoomSyncRepository
 import com.listen.samebeat.data.remote.UsernameRepository
 import com.listen.samebeat.data.stream.StreamExtractor
 import com.listen.samebeat.data.stream.YouTubeStreamExtractor
+import com.listen.samebeat.data.update.AppUpdateManager
 import com.listen.samebeat.playback.PlaybackController
 
 /**
@@ -45,6 +46,10 @@ class SameBeatContainer(context: Context) {
         .build()
 
     val firebaseManager: FirebaseManager = FirebaseManager(appContext)
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(
+        context = appContext,
+        firebaseManager = firebaseManager
+    )
     val authRepository: AuthRepository = AuthRepository(
         context = appContext,
         firebaseManager = firebaseManager,

@@ -2,6 +2,12 @@
   "rules": {
     ".read": false,
     ".write": false,
+    "appConfig": {
+      "latestRelease": {
+        ".read": true,
+        ".write": false
+      }
+    },
     "usernames": {
       "$username": {
         ".read": "auth != null",

@@ -48,6 +48,7 @@ import com.listen.samebeat.ui.SameBeatViewModel
 import com.listen.samebeat.ui.components.SameBeatSplashOverlay
 import com.listen.samebeat.ui.screens.ActiveRoomScreen
 import com.listen.samebeat.ui.screens.AuthModalSheet
+import com.listen.samebeat.ui.screens.ForceUpdateScreen
 import com.listen.samebeat.ui.screens.HomeScreen
 import com.listen.samebeat.ui.screens.SettingsScreen
 import com.listen.samebeat.ui.screens.YouTubeMusicConnectorScreen
@@ -88,6 +89,8 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 val snackbarHostState = remember { SnackbarHostState() }
 
+                val mandatoryRelease by viewModel.mandatoryRelease.collectAsState()
+                val updateDownloadState by viewModel.updateDownloadState.collectAsState()
                 val userProfile by viewModel.userProfile.collectAsState()
                 val claimedUsername by viewModel.claimedUsername.collectAsState()
                 val usernameError by viewModel.usernameError.collectAsState()
@@ -128,8 +131,8 @@ class MainActivity : ComponentActivity() {
                 var showAuthModal by remember { mutableStateOf(false) }
                 var showOpeningSplash by rememberSaveable { mutableStateOf(true) }
 
-                LaunchedEffect(deepLinkRoomCode) {
-                    if (!deepLinkRoomCode.isNullOrBlank()) {
+                LaunchedEffect(deepLinkRoomCode, mandatoryRelease) {
+                    if (mandatoryRelease == null && !deepLinkRoomCode.isNullOrBlank()) {
                         viewModel.joinRoomByCode(deepLinkRoomCode) {
                             navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
                         }
@@ -146,6 +149,18 @@ class MainActivity : ComponentActivity() {
                 val currentRoute = navBackStackEntry?.destination?.route
 
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val forceUpdateConfig = mandatoryRelease
+                    if (forceUpdateConfig != null) {
+                        ForceUpdateScreen(
+                            config = forceUpdateConfig,
+                            downloadState = updateDownloadState,
+                            onUpdateNow = viewModel::startForceUpdateDownload,
+                            onOpenInstallPermissionSettings = {
+                                container.appUpdateManager.openInstallUnknownAppsSettings(this@MainActivity)
+                            },
+                            onRelaunchInstaller = viewModel::relaunchUpdateInstaller
+                        )
+                    } else {
                     Scaffold(
                         containerColor = SameBeatColors.Background,
                         snackbarHost = {
@@ -363,6 +378,7 @@ class MainActivity : ComponentActivity() {
                             onFinished = { showOpeningSplash = false }
                         )
                     }
+                    }
                 }
             }
         }
@@ -371,6 +387,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         enforceDarkSystemBars()
+        container.appUpdateManager.resumeInstallIfPermitted()
     }
 
     private fun enforceDarkSystemBars(targetView: View = window.decorView) {
@@ -381,6 +398,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (container.appUpdateManager.mandatoryRelease.value != null) return
         extractDeepLinkRoomCode(intent)?.let { code ->
             viewModel.joinRoomByCode(code) { }
         }
