@@ -858,7 +858,10 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showLanguagePicker = false },
             containerColor = SameBeatColors.SurfaceCard,
-            title = { Text("App Language", color = SameBeatColors.PrimaryText) },
+            title = {
+                com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
+                Text("App Language", color = SameBeatColors.PrimaryText)
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     languages.forEach { lang ->

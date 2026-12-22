@@ -59,6 +59,8 @@ data class CachedLyricsEntity(
     val sourceLabel: String,
     val syncedLrc: String,
     val plainLyrics: String,
+    val preferredProvider: String = "AUTO",
+    val syncOffsetMs: Long = 0L,
     val cachedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -143,6 +145,12 @@ interface LyricsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: CachedLyricsEntity)
 
+    @Query("UPDATE cached_lyrics SET syncOffsetMs = :offsetMs WHERE videoId = :videoId")
+    suspend fun updateSyncOffset(videoId: String, offsetMs: Long)
+
+    @Query("UPDATE cached_lyrics SET preferredProvider = :provider WHERE videoId = :videoId")
+    suspend fun updatePreferredProvider(videoId: String, provider: String)
+
     @Query("DELETE FROM cached_lyrics WHERE videoId = :videoId")
     suspend fun deleteByVideoId(videoId: String)
 }
@@ -155,7 +163,7 @@ interface LyricsDao {
         RecentRoomEntity::class,
         CachedLyricsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SameBeatDatabase : RoomDatabase() {
@@ -186,6 +194,13 @@ abstract class SameBeatDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cached_lyrics` ADD COLUMN `preferredProvider` TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE `cached_lyrics` ADD COLUMN `syncOffsetMs` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): SameBeatDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -193,7 +208,7 @@ abstract class SameBeatDatabase : RoomDatabase() {
                     SameBeatDatabase::class.java,
                     "samebeat.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

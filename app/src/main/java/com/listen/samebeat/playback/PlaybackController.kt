@@ -73,6 +73,8 @@ class PlaybackController(
     private var lastAudioTrackSelected: Boolean = false
     private var lastSelectedAudioMime: String? = null
     private var lastPlaybackErrorMsg: String? = null
+    private var lastKnownGoodPositionMs: Long = 0L
+    private var lastKnownGoodPositionTrackId: String? = null
 
     private var driftJob: Job? = null
     private var resolveJob: Job? = null
@@ -117,10 +119,49 @@ class PlaybackController(
             ?: 0L
     }
 
+    private fun recordKnownGoodPosition(trackId: String?, posMs: Long) {
+        if (!trackId.isNullOrBlank() && posMs > 0L) {
+            lastKnownGoodPositionTrackId = trackId
+            lastKnownGoodPositionMs = posMs
+        }
+    }
+
+    private fun computeResumePositionMs(
+        room: RoomState?,
+        trackId: String,
+        explicitPosMs: Long = 0L
+    ): Long {
+        val knownDur = resolveKnownDurationMs(room)
+        val liveExoPos = runCatching { exoPlayer?.currentPosition?.takeIf { it > 0L } }.getOrNull()
+        val rememberedPos = lastKnownGoodPositionMs.takeIf { lastKnownGoodPositionTrackId == trackId && it > 0L }
+        val localPos = explicitPosMs.takeIf { it > 0L }
+            ?: liveExoPos
+            ?: rememberedPos
+            ?: _positionMs.value.coerceAtLeast(0L)
+
+        val chosen = if (room != null && !isRoomAuthority(room) && room.isPlaying) {
+            val roomTarget = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
+            if (roomTarget > 0L) roomTarget else localPos
+        } else {
+            localPos
+        }
+        return if (knownDur > 0L) chosen.coerceIn(0L, knownDur) else chosen.coerceAtLeast(0L)
+    }
+
     fun attachService(service: SameBeatPlaybackService, player: ExoPlayer) {
         this.service = service
         this.exoPlayer = player
         service.applyRemoteModeVolume(preferencesRepository.preferences.value.remoteMode)
+        val currentMediaId = runCatching { player.currentMediaItem?.mediaId }.getOrNull()
+        val currentState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+        if (!currentMediaId.isNullOrBlank() &&
+            (currentState == Player.STATE_READY || currentState == Player.STATE_BUFFERING)
+        ) {
+            // Preserve healthy active MediaItem across service/UI lifecycle transitions
+            loadedTrackId = currentMediaId
+            val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+            recordKnownGoodPosition(currentMediaId, currentPos)
+        }
         publishLiveStateAndDiagnostics()
         roomSyncRepository.activeRoom.value?.let { syncPlayerToRoom(it) }
     }
@@ -272,11 +313,12 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val room = roomSyncRepository.activeRoom.value ?: return
-        if (room.currentTrack == null) return
+        val track = room.currentTrack ?: return
         val clamped = positionMs.coerceAtLeast(0L)
         val knownDur = resolveKnownDurationMs(room)
         lastAutoResyncWallMs = System.currentTimeMillis()
         lastHostHeartbeatWallMs = System.currentTimeMillis()
+        recordKnownGoodPosition(track.id, clamped)
         _positionMs.value = clamped
         runCatching { exoPlayer?.seekTo(clamped) }
         roomSyncRepository.updatePlaybackState(
@@ -322,8 +364,10 @@ class PlaybackController(
 
     /**
      * Automatic silent recovery on HTTP 403 / 410 / 416 / IO timeout / unsupported audio track:
-     * Saves currentPosition, invalidates cached URL, excludes failed client, and retries
-     * seamlessly up to [MAX_SILENT_RETRIES] times with brief backoff before showing any error.
+     * Saves resumePositionMs (respecting synced room position), invalidates cached URL,
+     * excludes failed client, and retries seamlessly through the next fallback client
+     * (including HiddenWebViewStreamResolver) up to [MAX_SILENT_RETRIES] times without
+     * flashing an error banner or resetting to 0:00.
      */
     fun onPlayerError(errorInfo: PlaybackErrorInfo) {
         lastPlaybackErrorMsg = errorInfo.message
@@ -351,7 +395,13 @@ class PlaybackController(
             retryCountForCurrentTrack < MAX_SILENT_RETRIES &&
             (hasRemainingClients || !isHttpAccessDenied)
         ) {
-            val savedPos = errorInfo.savedPositionMs.takeIf { it > 0L } ?: _positionMs.value
+            val resumePositionMs = computeResumePositionMs(
+                room = room,
+                trackId = track.id,
+                explicitPosMs = errorInfo.savedPositionMs
+            )
+            recordKnownGoodPosition(track.id, resumePositionMs)
+            _positionMs.value = resumePositionMs
             retryCountForCurrentTrack += 1
             val currentRetry = retryCountForCurrentTrack
 
@@ -362,8 +412,8 @@ class PlaybackController(
 
             Log.i(
                 TAG,
-                "[SameBeatPlayback] Fast silent recovery #$currentRetry/$MAX_SILENT_RETRIES " +
-                    "track=${track.id} http=${errorInfo.httpStatusCode} savedPosMs=$savedPos " +
+                "[SameBeatPlayback] Silent mid-song recovery #$currentRetry/$MAX_SILENT_RETRIES " +
+                    "track=${track.id} http=${errorInfo.httpStatusCode} resumePosMs=$resumePositionMs " +
                     "excluded=${failedClientsForCurrentTrack.map { it.label }}"
             )
             publishLiveStateAndDiagnostics()
@@ -379,10 +429,15 @@ class PlaybackController(
                     val latestTrack = latestRoom.currentTrack ?: return@launch
                     if (latestTrack.id != track.id) return@launch
 
+                    val latestResumePos = computeResumePositionMs(
+                        room = latestRoom,
+                        trackId = latestTrack.id,
+                        explicitPosMs = resumePositionMs
+                    )
                     val shouldPlayLocally = latestRoom.isPlaying && !preferencesRepository.preferences.value.remoteMode
                     loadTrackStream(
                         track = latestTrack,
-                        seekPositionMs = savedPos,
+                        seekPositionMs = latestResumePos,
                         shouldPlayLocally = shouldPlayLocally,
                         bypassCache = true,
                         attemptNumber = currentRetry
@@ -541,11 +596,27 @@ class PlaybackController(
 
         val player = exoPlayer ?: return
 
+        // Guard: NEVER clear or re-resolve an active MediaItem when ExoPlayer already has the same videoId loaded & healthy
+        val activeMediaId = runCatching { player.currentMediaItem?.mediaId }.getOrNull()
+        val activeState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+        if (activeMediaId == track.id && (activeState == Player.STATE_READY || activeState == Player.STATE_BUFFERING)) {
+            if (loadedTrackId != track.id) {
+                loadedTrackId = track.id
+            }
+        }
+
         if (loadedTrackId != track.id) {
+            val isSameRememberedTrack = lastKnownGoodPositionTrackId == track.id && lastKnownGoodPositionMs > 0L
             val initialSeekPos = when {
+                isSameRememberedTrack -> computeResumePositionMs(room, track.id, lastKnownGoodPositionMs)
                 authority && room.positionMs == 0L -> 0L
                 authority -> room.positionMs.coerceAtLeast(0L)
                 else -> targetPos
+            }
+
+            if (lastKnownGoodPositionTrackId != track.id) {
+                lastKnownGoodPositionTrackId = track.id
+                lastKnownGoodPositionMs = initialSeekPos
             }
 
             retryCountForCurrentTrack = 0
@@ -758,12 +829,42 @@ class PlaybackController(
                 }
             }
         }.onFailure { err ->
+            val errMsg = err.localizedMessage ?: "Could not resolve audio stream"
+            if (attemptNumber == 0 && isTransientResolutionError(errMsg)) {
+                val latestRoom = roomSyncRepository.activeRoom.value
+                val resumePos = computeResumePositionMs(latestRoom, track.id, seekPositionMs)
+                recordKnownGoodPosition(track.id, resumePos)
+                _positionMs.value = resumePos
+                streamExtractor.invalidateCache(track.id)
+                Log.i(
+                    TAG,
+                    "[SameBeatPlayback] Silent auto-retry after transient resolution error " +
+                        "track=${track.id} resumePosMs=$resumePos err=$errMsg"
+                )
+                isResolvingStream = true
+                publishLiveStateAndDiagnostics()
+                delay(250L)
+                if (roomSyncRepository.activeRoom.value?.currentTrack?.id == track.id) {
+                    loadTrackStream(
+                        track = track,
+                        seekPositionMs = resumePos,
+                        shouldPlayLocally = shouldPlayLocally,
+                        bypassCache = true,
+                        attemptNumber = 1
+                    )
+                } else {
+                    isResolvingStream = false
+                    publishLiveStateAndDiagnostics()
+                }
+                return@onFailure
+            }
+
             loadedTrackId = null
             service?.resetPlayerCleanly()
             handleTerminalPlaybackFailure(
                 roomSyncRepository.activeRoom.value,
                 track,
-                err.localizedMessage ?: "Could not resolve audio stream"
+                errMsg
             )
         }
     }
@@ -788,6 +889,7 @@ class PlaybackController(
                         if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
                             val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
                             _positionMs.value = currentPos
+                            recordKnownGoodPosition(room.currentTrack.id, currentPos)
 
                             maybePreResolveNextTrack(room, forceOnQueueAdd = false)
 
@@ -814,7 +916,13 @@ class PlaybackController(
                                     runCatching { player.seekTo(targetPos.coerceIn(0L, trackDur)) }
                                 }
                             }
-                        } else if (state == Player.STATE_IDLE) {
+                        } else if (state == Player.STATE_BUFFERING) {
+                            val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                            if (currentPos > 0L) {
+                                _positionMs.value = currentPos
+                                recordKnownGoodPosition(room.currentTrack.id, currentPos)
+                            }
+                        } else if (state == Player.STATE_IDLE && !isResolvingStream && loadedTrackId == null) {
                             _positionMs.value = 0L
                         }
                     }
@@ -885,5 +993,20 @@ class PlaybackController(
         private const val INITIAL_PLAYBACK_GRACE_MS = 5_000L
         private const val DRIFT_RESYNC_COOLDOWN_MS = 8_000L
         private const val HOST_HEARTBEAT_INTERVAL_MS = 5_000L
+
+        internal fun isTransientResolutionError(message: String?): Boolean {
+            val lower = message?.lowercase().orEmpty()
+            return lower.contains("403") ||
+                lower.contains("410") ||
+                lower.contains("429") ||
+                lower.contains("not a bot") ||
+                lower.contains("needs to be reloaded") ||
+                lower.contains("timeout") ||
+                lower.contains("timed out") ||
+                lower.contains("network") ||
+                lower.contains("connection") ||
+                lower.contains("io") ||
+                lower.contains("eof")
+        }
     }
 }

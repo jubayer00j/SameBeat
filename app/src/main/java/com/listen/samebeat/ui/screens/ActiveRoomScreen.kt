@@ -144,6 +144,9 @@ fun ActiveRoomScreen(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onLoadLyrics: (Boolean) -> Unit,
+    onSelectLyricsProvider: (com.listen.samebeat.data.lyrics.LyricsProvider) -> Unit,
+    onAdjustLyricsOffset: (Long) -> Unit,
+    onResetLyricsOffset: () -> Unit,
     onSaveManualLyrics: (String) -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -310,6 +313,9 @@ fun ActiveRoomScreen(
                 imageLoader = imageLoader,
                 onSeek = onSeek,
                 onRetryFetch = { onLoadLyrics(true) },
+                onSelectProvider = onSelectLyricsProvider,
+                onAdjustSyncOffset = onAdjustLyricsOffset,
+                onResetSyncOffset = onResetLyricsOffset,
                 onSaveManualLyrics = onSaveManualLyrics,
                 onDismiss = { showLyricsSheet = false }
             )
@@ -1177,6 +1183,7 @@ private fun DiscoverTabContent(
             containerColor = SameBeatColors.SurfaceCard,
             contentColor = SameBeatColors.PrimaryText
         ) {
+            com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

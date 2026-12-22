@@ -348,4 +348,54 @@ class SameBeatCoreTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun lyricsDurationMatching_prefersWithinThreeSecondsAndTransientErrorDetection() {
+        val syncedClose = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = "vid1",
+            syncedLines = listOf(LyricLine(1000L, "Close match")),
+            plainText = "Close match",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB
+        )
+        val syncedFar = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = "vid1",
+            syncedLines = listOf(LyricLine(1000L, "Music video extended intro")),
+            plainText = "Music video extended intro",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB
+        )
+        val plainExact = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = "vid1",
+            syncedLines = emptyList(),
+            plainText = "Plain lyrics only",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB
+        )
+
+        val picked = com.listen.samebeat.data.lyrics.LyricsRepository.pickBestLyricsCandidate(
+            candidates = listOf(
+                plainExact to 210L,
+                syncedFar to 230L,
+                syncedClose to 212L
+            ),
+            targetDurationSec = 210L
+        )
+        assertNotNull(picked)
+        assertEquals("Close match", picked!!.first.plainText)
+
+        assertEquals(
+            com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE,
+            com.listen.samebeat.data.lyrics.LyricsProvider.fromName("NETEASE")
+        )
+        assertEquals(
+            com.listen.samebeat.data.lyrics.LyricsProvider.AUTO,
+            com.listen.samebeat.data.lyrics.LyricsProvider.fromName("unknown")
+        )
+
+        assertTrue(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError(
+                "ANDROID_VR: Sign in to confirm you're not a bot | WEB_REMIX: The page needs to be reloaded"
+            )
+        )
+        assertTrue(com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("HTTP 403 Forbidden"))
+        assertFalse(com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("Invalid video ID"))
+    }
 }

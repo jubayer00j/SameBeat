@@ -65,14 +65,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.listen.samebeat.data.lyrics.LyricLine
 import com.listen.samebeat.data.lyrics.LyricsParser
+import com.listen.samebeat.data.lyrics.LyricsProvider
 import com.listen.samebeat.data.lyrics.LyricsRomanizer
 import com.listen.samebeat.data.lyrics.LyricsUiState
 import com.listen.samebeat.data.lyrics.TrackLyrics
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private val DimmedLyricColor = Color(0xFF64748B)
 private val ActiveLyricBg = Color(0x1C22D3EE)
@@ -87,6 +91,9 @@ fun LyricsBottomSheet(
     imageLoader: ImageLoader,
     onSeek: (Long) -> Unit,
     onRetryFetch: () -> Unit,
+    onSelectProvider: (LyricsProvider) -> Unit,
+    onAdjustSyncOffset: (Long) -> Unit,
+    onResetSyncOffset: () -> Unit,
     onSaveManualLyrics: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -94,6 +101,13 @@ fun LyricsBottomSheet(
     var isEditingManual by remember(track?.id) { mutableStateOf(false) }
     var manualDraft by remember(track?.id) { mutableStateOf("") }
     var isRomanized by remember(track?.id) { mutableStateOf(false) }
+
+    val selectedProvider = when (lyricsState) {
+        is LyricsUiState.Found -> lyricsState.lyrics.preferredProvider
+        is LyricsUiState.Loading -> lyricsState.provider
+        is LyricsUiState.NotFound -> lyricsState.provider
+        LyricsUiState.Idle -> LyricsProvider.AUTO
+    }
 
     val hasNonLatinScript = remember(lyricsState) {
         (lyricsState as? LyricsUiState.Found)?.let { found ->
@@ -117,10 +131,11 @@ fun LyricsBottomSheet(
             )
         }
     ) {
+        ForceDarkDialogSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight(0.86f)
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 18.dp, vertical = 6.dp)
@@ -228,7 +243,58 @@ fun LyricsBottomSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            // Compact Provider Switcher + Sync Timing Offset Controls
+            if (track != null && !isEditingManual) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LyricsProvider.entries.forEach { provider ->
+                        val isSelected = selectedProvider == provider
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isSelected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                    else SameBeatColors.ElevatedSurface
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .clickable { onSelectProvider(provider) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = provider.label,
+                                color = if (isSelected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                if (lyricsState is LyricsUiState.Found && lyricsState.lyrics.isSynced) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LyricsSyncOffsetStrip(
+                        offsetMs = lyricsState.lyrics.syncOffsetMs,
+                        onStepBack = { onAdjustSyncOffset(-500L) },
+                        onReset = onResetSyncOffset,
+                        onStepForward = { onAdjustSyncOffset(500L) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Main OLED Lyrics Container
             Box(
@@ -263,6 +329,7 @@ fun LyricsBottomSheet(
                     }
 
                     lyricsState is LyricsUiState.Idle || lyricsState is LyricsUiState.Loading -> {
+                        val loadingProvider = (lyricsState as? LyricsUiState.Loading)?.provider ?: LyricsProvider.AUTO
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -276,7 +343,11 @@ fun LyricsBottomSheet(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Finding lyrics...",
+                                text = if (loadingProvider == LyricsProvider.AUTO) {
+                                    "Finding lyrics..."
+                                } else {
+                                    "Fetching from ${loadingProvider.label}..."
+                                },
                                 color = SameBeatColors.PrimaryText,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -284,7 +355,11 @@ fun LyricsBottomSheet(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Checking LRCLIB, NetEase, YouTube Music & Captions",
+                                text = if (loadingProvider == LyricsProvider.AUTO) {
+                                    "Checking LRCLIB, NetEase, YT Music & Captions"
+                                } else {
+                                    "Matching track duration & timestamps"
+                                },
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
@@ -294,9 +369,18 @@ fun LyricsBottomSheet(
                     }
 
                     lyricsState is LyricsUiState.NotFound -> {
+                        val providerLabel = lyricsState.provider.label
                         EmptyLyricsPlaceholder(
-                            title = "No lyrics found for this track",
-                            subtitle = "You can paste plain text or .lrc synced lyrics and save them locally for this song.",
+                            title = if (lyricsState.provider == LyricsProvider.AUTO) {
+                                "No lyrics found for this track"
+                            } else {
+                                "No lyrics on $providerLabel"
+                            },
+                            subtitle = if (lyricsState.provider == LyricsProvider.AUTO) {
+                                "You can paste plain text or .lrc synced lyrics and save them locally for this song."
+                            } else {
+                                "Try switching to Auto or another provider above, or paste your own lyrics."
+                            },
                             showActions = true,
                             onPasteClick = {
                                 manualDraft = ""
@@ -316,10 +400,13 @@ fun LyricsBottomSheet(
                                     lyrics.syncedLines
                                 }
                             }
+                            val adjustedPositionMs = (positionMs + lyrics.syncOffsetMs).coerceAtLeast(0L)
                             SyncedLyricsReader(
                                 lines = displayLines,
-                                positionMs = positionMs,
-                                onSeek = onSeek
+                                positionMs = adjustedPositionMs,
+                                onSeek = { lineTimeMs ->
+                                    onSeek((lineTimeMs - lyrics.syncOffsetMs).coerceAtLeast(0L))
+                                }
                             )
                         } else {
                             val displayPlainText = remember(lyrics, isRomanized) {
@@ -343,9 +430,86 @@ fun LyricsBottomSheet(
 }
 
 @Composable
+private fun LyricsSyncOffsetStrip(
+    offsetMs: Long,
+    onStepBack: () -> Unit,
+    onReset: () -> Unit,
+    onStepForward: () -> Unit
+) {
+    val offsetSec = offsetMs / 1000.0
+    val formattedOffset = when {
+        offsetMs > 0L -> String.format(Locale.US, "+%.1fs", offsetSec)
+        offsetMs < 0L -> String.format(Locale.US, "%.1fs", offsetSec)
+        else -> "0.0s"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "Lyrics timing",
+            color = SameBeatColors.SecondaryText,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OffsetChipButton(label = "-0.5s", highlighted = false, onClick = onStepBack)
+            OffsetChipButton(
+                label = formattedOffset,
+                highlighted = offsetMs != 0L,
+                onClick = onReset
+            )
+            OffsetChipButton(label = "+0.5s", highlighted = false, onClick = onStepForward)
+        }
+    }
+}
+
+@Composable
+private fun OffsetChipButton(
+    label: String,
+    highlighted: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (highlighted) SameBeatColors.AuroraEmerald.copy(alpha = 0.16f)
+                else SameBeatColors.ElevatedSurface
+            )
+            .border(
+                width = 1.dp,
+                color = if (highlighted) SameBeatColors.AuroraEmerald else SameBeatColors.BorderSubtle,
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (highlighted) SameBeatColors.AuroraEmerald else SameBeatColors.PrimaryText,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
 private fun LyricsSourceBadge(lyrics: TrackLyrics) {
-    val label = if (lyrics.isSynced) "${lyrics.source.label} • Synced" else lyrics.source.label
-    val tint = if (lyrics.isSynced) SameBeatColors.AuroraCyan else SameBeatColors.AuroraEmerald
+    val label = if (lyrics.isSynced) {
+        "${lyrics.source.label} • Synced"
+    } else {
+        "${lyrics.source.label} • Plain (Unsynced)"
+    }
+    val tint = if (lyrics.isSynced) SameBeatColors.AuroraCyan else SameBeatColors.AuroraLavender
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))

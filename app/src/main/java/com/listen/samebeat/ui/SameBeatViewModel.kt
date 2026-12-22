@@ -190,12 +190,22 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    fun loadLyricsForCurrentTrack(forceRefresh: Boolean = false) {
+    fun loadLyricsForCurrentTrack(
+        forceRefresh: Boolean = false,
+        provider: com.listen.samebeat.data.lyrics.LyricsProvider? = null
+    ) {
         val track = activeRoom.value?.currentTrack ?: return
         val videoId = track.id.trim()
         if (videoId.isBlank()) return
 
-        if (!forceRefresh) {
+        val activeProvider = provider ?: when (val current = _lyricsState.value) {
+            is LyricsUiState.Found -> current.lyrics.preferredProvider
+            is LyricsUiState.Loading -> current.provider
+            is LyricsUiState.NotFound -> current.provider
+            LyricsUiState.Idle -> com.listen.samebeat.data.lyrics.LyricsProvider.AUTO
+        }
+
+        if (!forceRefresh && provider == null) {
             val current = _lyricsState.value
             if ((current is LyricsUiState.Found && current.lyrics.videoId == videoId) ||
                 (current is LyricsUiState.Loading && current.videoId == videoId)
@@ -206,11 +216,13 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
-            _lyricsState.value = LyricsUiState.Loading(videoId)
+            _lyricsState.value = LyricsUiState.Loading(videoId, activeProvider)
             val resolved = runCatching {
                 container.lyricsRepository.getLyrics(
                     track = track,
-                    knownDurationMs = durationMs.value
+                    knownDurationMs = durationMs.value,
+                    requestedProvider = provider,
+                    forceRefresh = forceRefresh
                 )
             }.getOrNull()
 
@@ -219,8 +231,33 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             _lyricsState.value = if (resolved != null && resolved.hasContent) {
                 LyricsUiState.Found(resolved)
             } else {
-                LyricsUiState.NotFound(videoId)
+                LyricsUiState.NotFound(videoId, activeProvider)
             }
+        }
+    }
+
+    fun selectLyricsProvider(provider: com.listen.samebeat.data.lyrics.LyricsProvider) {
+        loadLyricsForCurrentTrack(forceRefresh = true, provider = provider)
+    }
+
+    fun adjustLyricsSyncOffset(deltaMs: Long) {
+        val current = _lyricsState.value as? LyricsUiState.Found ?: return
+        val nextOffset = (current.lyrics.syncOffsetMs + deltaMs).coerceIn(
+            com.listen.samebeat.data.lyrics.LyricsRepository.MIN_SYNC_OFFSET_MS,
+            com.listen.samebeat.data.lyrics.LyricsRepository.MAX_SYNC_OFFSET_MS
+        )
+        _lyricsState.value = LyricsUiState.Found(current.lyrics.copy(syncOffsetMs = nextOffset))
+        viewModelScope.launch {
+            container.lyricsRepository.updateSyncOffset(current.lyrics.videoId, nextOffset)
+        }
+    }
+
+    fun resetLyricsSyncOffset() {
+        val current = _lyricsState.value as? LyricsUiState.Found ?: return
+        if (current.lyrics.syncOffsetMs == 0L) return
+        _lyricsState.value = LyricsUiState.Found(current.lyrics.copy(syncOffsetMs = 0L))
+        viewModelScope.launch {
+            container.lyricsRepository.updateSyncOffset(current.lyrics.videoId, 0L)
         }
     }
 

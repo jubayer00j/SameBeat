@@ -1,5 +1,7 @@
 package com.listen.samebeat.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,7 +38,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,13 +52,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
@@ -62,6 +71,7 @@ import coil.request.ImageRequest
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun SameBeatArtwork(
@@ -470,79 +480,146 @@ fun CyanLineScrubber(
     modifier: Modifier = Modifier
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
-    val baseProgress = if (durationMs > 0L) (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
-    var dragProgress by remember { mutableFloatStateOf(-1f) }
-    val displayProgress = if (dragProgress >= 0f) dragProgress else baseProgress
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableLongStateOf(0L) }
+    var lastDragPreviewMs by remember { mutableLongStateOf(0L) }
+    var trackWidthPx by remember { mutableIntStateOf(0) }
+    var tooltipWidthPx by remember { mutableIntStateOf(0) }
+
+    val displayPositionMs = if (isDragging) dragPositionMs else positionMs
+    val displayProgress = if (durationMs > 0L) {
+        (displayPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val tooltipAlpha by animateFloatAsState(
+        targetValue = if (isDragging && enabled && durationMs > 0L) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "scrubberTooltipAlpha"
+    )
+    val density = LocalDensity.current
+    val tooltipOffsetYPx = with(density) { 34.dp.roundToPx() }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
-                .then(
-                    if (enabled && durationMs > 0L) {
-                        Modifier
-                            .pointerInput(safeDuration) {
-                                detectTapGestures { offset ->
-                                    val ratio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    onSeek((ratio * safeDuration).toLong())
-                                }
-                            }
-                            .pointerInput(safeDuration) {
-                                detectHorizontalDragGestures(
-                                    onDragEnd = {
-                                        if (dragProgress >= 0f) {
-                                            onSeek((dragProgress * safeDuration).toLong())
-                                            dragProgress = -1f
-                                        }
-                                    },
-                                    onDragCancel = { dragProgress = -1f },
-                                    onHorizontalDrag = { change, _ ->
-                                        change.consume()
-                                        dragProgress = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    }
-                                )
-                            }
-                    } else Modifier
-                )
+                .onSizeChanged { trackWidthPx = it.width }
         ) {
-            val cy = size.height / 2f
-            val trackH = 3.5.dp.toPx()
-            val activeW = size.width * displayProgress
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp)
+                    .then(
+                        if (enabled && durationMs > 0L) {
+                            Modifier
+                                .pointerInput(safeDuration) {
+                                    detectTapGestures { offset ->
+                                        val ratio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeek((ratio * safeDuration).toLong())
+                                    }
+                                }
+                                .pointerInput(safeDuration) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { startOffset ->
+                                            val ratio = (startOffset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                            val targetMs = (ratio * safeDuration).toLong()
+                                            dragPositionMs = targetMs
+                                            lastDragPreviewMs = targetMs
+                                            isDragging = true
+                                        },
+                                        onDragEnd = {
+                                            if (isDragging) {
+                                                val commitMs = dragPositionMs
+                                                isDragging = false
+                                                onSeek(commitMs)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            isDragging = false
+                                        },
+                                        onHorizontalDrag = { change, _ ->
+                                            change.consume()
+                                            val ratio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                            val targetMs = (ratio * safeDuration).toLong()
+                                            dragPositionMs = targetMs
+                                            lastDragPreviewMs = targetMs
+                                        }
+                                    )
+                                }
+                        } else Modifier
+                    )
+            ) {
+                val cy = size.height / 2f
+                val trackH = 3.5.dp.toPx()
+                val activeW = size.width * displayProgress
 
-            // Unplayed track
-            drawLine(
-                color = Color(0xFF283040),
-                start = Offset(0f, cy),
-                end = Offset(size.width, cy),
-                strokeWidth = trackH,
-                cap = StrokeCap.Round
-            )
-            // Played glowing cyan-to-emerald line
-            if (activeW > 0f) {
+                // Unplayed track
                 drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(SameBeatColors.AuroraLavender, SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald)
-                    ),
+                    color = Color(0xFF283040),
                     start = Offset(0f, cy),
-                    end = Offset(activeW, cy),
+                    end = Offset(size.width, cy),
                     strokeWidth = trackH,
                     cap = StrokeCap.Round
                 )
+                // Played glowing cyan-to-emerald line
+                if (activeW > 0f) {
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            listOf(SameBeatColors.AuroraLavender, SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald)
+                        ),
+                        start = Offset(0f, cy),
+                        end = Offset(activeW, cy),
+                        strokeWidth = trackH,
+                        cap = StrokeCap.Round
+                    )
+                }
+                if (enabled) {
+                    // Soft glow halo
+                    drawCircle(
+                        color = SameBeatColors.AuroraCyan.copy(alpha = if (isDragging) 0.38f else 0.28f),
+                        radius = (if (isDragging) 13.dp else 10.dp).toPx(),
+                        center = Offset(activeW, cy)
+                    )
+                    // Crisp cyan thumb dot
+                    drawCircle(
+                        color = SameBeatColors.AuroraCyan,
+                        radius = (if (isDragging) 7.dp else 5.5.dp).toPx(),
+                        center = Offset(activeW, cy)
+                    )
+                }
             }
-            if (enabled) {
-                // Soft glow halo
-                drawCircle(
-                    color = SameBeatColors.AuroraCyan.copy(alpha = 0.28f),
-                    radius = 10.dp.toPx(),
-                    center = Offset(activeW, cy)
-                )
-                // Crisp cyan thumb dot
-                drawCircle(
-                    color = SameBeatColors.AuroraCyan,
-                    radius = 5.5.dp.toPx(),
-                    center = Offset(activeW, cy)
-                )
+
+            // Floating Midnight Aurora timestamp preview pill directly above the thumb
+            if (tooltipAlpha > 0.01f && trackWidthPx > 0) {
+                val thumbX = (trackWidthPx * displayProgress).roundToInt()
+                val maxX = (trackWidthPx - tooltipWidthPx).coerceAtLeast(0)
+                val clampedX = (thumbX - tooltipWidthPx / 2).coerceIn(0, maxX)
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(x = clampedX, y = -tooltipOffsetYPx) }
+                        .onSizeChanged { tooltipWidthPx = it.width }
+                        .graphicsLayer { alpha = tooltipAlpha }
+                        .shadow(
+                            elevation = 10.dp,
+                            shape = RoundedCornerShape(999.dp),
+                            ambientColor = SameBeatColors.AuroraCyan,
+                            spotColor = SameBeatColors.AuroraCyan
+                        )
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.AuroraCyan, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = formatTimeMs(if (isDragging) dragPositionMs else lastDragPreviewMs),
+                        color = SameBeatColors.PrimaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
@@ -551,10 +628,10 @@ fun CyanLineScrubber(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = formatTimeMs(positionMs),
-                color = SameBeatColors.SecondaryText,
+                text = formatTimeMs(displayPositionMs),
+                color = if (isDragging) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                 fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false
             )

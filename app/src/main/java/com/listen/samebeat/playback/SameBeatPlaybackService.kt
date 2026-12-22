@@ -34,6 +34,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -118,7 +120,10 @@ class SameBeatPlaybackService : MediaSessionService() {
 
         val exoPlayer = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cachedFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(cachedFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            )
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -279,9 +284,24 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
     }
 
+    private val loadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(TRANSIENT_CHUNK_RETRY_COUNT) {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val httpCode = extractHttpStatusFromThrowable(loadErrorInfo.exception)
+            // Fail fast on HTTP 403/410 so PlaybackController immediately switches clients at saved position
+            if (httpCode == 403 || httpCode == 410) {
+                return C.TIME_UNSET
+            }
+            if (loadErrorInfo.errorCount > TRANSIENT_CHUNK_RETRY_COUNT) {
+                return C.TIME_UNSET
+            }
+            return (loadErrorInfo.errorCount * 1_000L).coerceAtMost(5_000L)
+        }
+    }
+
     /**
      * Safely resets ExoPlayer (stop + clearMediaItems), locks audio volume & audio-only tracks,
-     * and loads a verified stream through 150 MB SimpleCache + [ChunkedRangeHttpDataSource.Factory].
+     * and loads a verified stream through 150 MB SimpleCache + [ChunkedRangeHttpDataSource.Factory]
+     * with resilient background chunk retry policy.
      */
     fun loadMediaWithHeaders(
         mediaItem: MediaItem,
@@ -303,7 +323,9 @@ class SameBeatPlaybackService : MediaSessionService() {
             headers = headers
         )
         val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
-        val mediaSource = ProgressiveMediaSource.Factory(cachedFactory).createMediaSource(mediaItem)
+        val mediaSource = ProgressiveMediaSource.Factory(cachedFactory)
+            .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            .createMediaSource(mediaItem)
         exo.setMediaSource(mediaSource, seekPositionMs.coerceAtLeast(0L))
         exo.playWhenReady = playWhenReady
         exo.prepare()
@@ -317,8 +339,11 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun extractHttpStatusCode(error: PlaybackException): Int? {
-        var cursor: Throwable? = error.cause
+    private fun extractHttpStatusCode(error: PlaybackException): Int? =
+        extractHttpStatusFromThrowable(error.cause)
+
+    private fun extractHttpStatusFromThrowable(throwable: Throwable?): Int? {
+        var cursor: Throwable? = throwable
         while (cursor != null) {
             if (cursor is HttpDataSource.InvalidResponseCodeException) {
                 return cursor.responseCode
@@ -656,5 +681,6 @@ class SameBeatPlaybackService : MediaSessionService() {
         const val ACTION_CLOSE_ROOM = "com.listen.samebeat.action.CLOSE_ROOM"
 
         private val DEFAULT_NOTIFICATION_BG = Color.parseColor("#0E1015")
+        private const val TRANSIENT_CHUNK_RETRY_COUNT = 5
     }
 }

@@ -560,6 +560,7 @@ fun HomeScreen(
             onDismissRequest = { roomPendingDelete = null },
             containerColor = SameBeatColors.SurfaceCard,
             title = {
+                com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
                 Text(
                     text = "Delete room ${target.code}?",
                     color = SameBeatColors.PrimaryText,
@@ -650,6 +651,7 @@ private fun RoomPasswordDialog(
         onDismissRequest = onDismiss,
         containerColor = SameBeatColors.SurfaceCard,
         title = {
+            com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Lock,
@@ -754,6 +756,7 @@ private fun ChooseUsernameDialog(
         onDismissRequest = onDismiss,
         containerColor = SameBeatColors.SurfaceCard,
         title = {
+            com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
             Text(
                 text = "Choose your @username",
                 color = SameBeatColors.PrimaryText,
@@ -923,6 +926,7 @@ private fun RoomDefaultsSheet(
         containerColor = SameBeatColors.SurfaceCard,
         contentColor = SameBeatColors.PrimaryText
     ) {
+        com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -69,6 +69,7 @@ fun AuthModalSheet(
         containerColor = SameBeatColors.SurfaceCard,
         contentColor = SameBeatColors.PrimaryText
     ) {
+        com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
