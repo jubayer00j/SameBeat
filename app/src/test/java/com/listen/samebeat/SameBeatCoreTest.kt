@@ -560,4 +560,31 @@ class SameBeatCoreTest {
             com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("x1 was cancelled")
         )
     }
+
+    @Test
+    fun hiddenWebViewResolver_matchesUrlEncodedAudioMimesAndAudioItags() {
+        val resolver = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver
+
+        // URL-encoded mime=audio%2Fmp4 and mime=audio%2Fwebm
+        val encodedMp4 = "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1760000000&mime=audio%2Fmp4&itag=140&range=0-1000"
+        val encodedWebm = "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1760000000&mime=audio%2Fwebm&itag=251&rn=1"
+        assertTrue(resolver.isAudioGoogleVideoUrl(encodedMp4))
+        assertTrue(resolver.isAudioGoogleVideoUrl(encodedWebm))
+        assertEquals("audio/mp4", resolver.extractMimeFromGoogleVideoUrl(encodedMp4))
+        assertEquals("audio/webm", resolver.extractMimeFromGoogleVideoUrl(encodedWebm))
+
+        // Audio itag matching without explicit mime query param
+        for (itag in listOf("140", "139", "251", "250", "249", "171")) {
+            val url = "https://rr3---sn-abc.googlevideo.com/videoplayback?itag=$itag&pot=abc"
+            assertTrue("Expected itag=$itag to match audio", resolver.isAudioGoogleVideoUrl(url))
+        }
+        assertEquals("audio/mp4", resolver.extractMimeFromGoogleVideoUrl("https://rr3---sn-abc.googlevideo.com/videoplayback?itag=140"))
+        assertEquals("audio/webm", resolver.extractMimeFromGoogleVideoUrl("https://rr3---sn-abc.googlevideo.com/videoplayback?itag=251"))
+        assertEquals("audio/webm", resolver.extractMimeFromGoogleVideoUrl("https://rr3---sn-abc.googlevideo.com/videoplayback?itag=171"))
+
+        // Reject video streams and non-googlevideo URLs
+        assertFalse(resolver.isAudioGoogleVideoUrl("https://rr2---sn-xyz.googlevideo.com/videoplayback?mime=video%2Fmp4&itag=137"))
+        assertFalse(resolver.isAudioGoogleVideoUrl("https://rr2---sn-xyz.googlevideo.com/videoplayback?mime=video%2Fwebm&itag=248"))
+        assertFalse(resolver.isAudioGoogleVideoUrl("https://music.youtube.com/watch?v=abc123&itag=140"))
+    }
 }

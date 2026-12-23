@@ -333,6 +333,18 @@ class YouTubeStreamExtractor(
             excludedClients = effectiveExcluded
         )
 
+        // Include any default client skipped due to a prior 403/exclusion so Diagnostics always shows full context
+        DEFAULT_CLIENT_ORDER.forEach { defaultClient ->
+            if (defaultClient !in clientPlan) {
+                val reason = if (blacklistKey(rawId, defaultClient) in blacklistedTrackClients) {
+                    "skipped (blacklisted after prior 403)"
+                } else {
+                    "skipped (excluded)"
+                }
+                errors.add("${defaultClient.label}: $reason")
+            }
+        }
+
         for (clientId in clientPlan) {
             ensureActive()
             val res = when (clientId) {
@@ -590,10 +602,22 @@ class YouTubeStreamExtractor(
                 ?: throw IllegalStateException("Missing streamingData")
 
             val allAudioCandidates = mutableListOf<AudioCandidate>()
+            var cipheredAudioCount = 0
+            var directAudioCount = 0
+            var directMuxedCount = 0
 
             streamingData.getAsJsonArray("adaptiveFormats")?.forEach { el ->
-                val f = parseDirectFormat(el.asJsonObject) ?: return@forEach
+                val obj = el.asJsonObject
+                val rawMime = obj.get("mimeType")?.asString.orEmpty()
+                if (obj.has("signatureCipher") || obj.has("cipher")) {
+                    if (rawMime.startsWith("audio/", ignoreCase = true)) {
+                        cipheredAudioCount += 1
+                    }
+                    return@forEach
+                }
+                val f = parseDirectFormat(obj) ?: return@forEach
                 if (f.mimeType.startsWith("audio/", ignoreCase = true)) {
+                    directAudioCount += 1
                     allAudioCandidates.add(
                         AudioCandidate(
                             url = f.url,
@@ -606,8 +630,13 @@ class YouTubeStreamExtractor(
                 }
             }
             streamingData.getAsJsonArray("formats")?.forEach { el ->
-                val f = parseDirectFormat(el.asJsonObject) ?: return@forEach
+                val obj = el.asJsonObject
+                if (obj.has("signatureCipher") || obj.has("cipher")) {
+                    return@forEach
+                }
+                val f = parseDirectFormat(obj) ?: return@forEach
                 if (f.mimeType.startsWith("video/", ignoreCase = true)) {
+                    directMuxedCount += 1
                     allAudioCandidates.add(
                         AudioCandidate(
                             url = f.url,
@@ -622,7 +651,18 @@ class YouTubeStreamExtractor(
 
             val rankedAudio = rankAudioCandidates(allAudioCandidates, dataSaver)
             if (rankedAudio.isEmpty()) {
-                throw IllegalStateException("Only ciphered or unsupported codecs returned")
+                val detail = when {
+                    cipheredAudioCount > 0 && directAudioCount == 0 && directMuxedCount == 0 ->
+                        "All $cipheredAudioCount audio formats use signatureCipher (needs WebView/decipher)"
+                    directAudioCount > 0 ->
+                        "$directAudioCount direct audio formats filtered by codec ($cipheredAudioCount ciphered)"
+                    else ->
+                        "No playable audio formats returned ($cipheredAudioCount ciphered)"
+                }
+                runCatching {
+                    Log.w(TAG, "[SameBeatPlayback] ${cfg.name} format filter for $videoId: $detail")
+                }
+                throw IllegalStateException(detail)
             }
 
             val streamHeaders = buildMap {
@@ -972,14 +1012,15 @@ class YouTubeStreamExtractor(
                 m.startsWith("audio/m4a") ||
                 m.startsWith("audio/aac") ||
                 m.startsWith("audio/webm") ||
+                m.startsWith("audio/ogg") ||
                 m.startsWith("audio/mpeg") ||
                 m.startsWith("video/mp4")
         }
 
         /**
          * Ranks playable audio candidates with strict preference for:
-         *  0) Stereo AAC `audio/mp4` / `audio/m4a` (`mp4a`, e.g. itag 140) — best Android 8.1+ compatibility
-         *  1) Stereo `audio/webm` (`opus`) or `audio/mpeg`
+         *  0) Stereo AAC `audio/mp4` / `audio/m4a` (`mp4a`, e.g. itag 140/139) — best Android 8.1+ compatibility
+         *  1) Stereo `audio/webm` (`opus`, e.g. itag 251/250/249), `audio/ogg`, or `audio/mpeg`
          *  2) Muxed `video/mp4` fallback (e.g. itag 18)
          */
         fun rankAudioCandidates(
@@ -993,7 +1034,7 @@ class YouTubeStreamExtractor(
                 val m = c.mimeType.lowercase()
                 return when {
                     !c.isMuxed && (m.startsWith("audio/mp4") || m.startsWith("audio/m4a") || m.startsWith("audio/aac")) -> 0
-                    !c.isMuxed && (m.startsWith("audio/webm") || m.startsWith("audio/mpeg")) -> 1
+                    !c.isMuxed && (m.startsWith("audio/webm") || m.startsWith("audio/ogg") || m.startsWith("audio/mpeg")) -> 1
                     else -> 2
                 }
             }

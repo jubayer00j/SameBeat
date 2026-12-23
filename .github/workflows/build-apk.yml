@@ -35,11 +35,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK (API 35)
+      - name: Set up Android SDK (API 36)
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4

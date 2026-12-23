@@ -255,6 +255,13 @@ class SameBeatPlaybackService : MediaSessionService() {
                 handleServiceAction(action)
                 return true
             }
+
+            override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo {
+                return MediaNotification.Provider.NotificationChannelInfo(
+                    CHANNEL_ID,
+                    getString(R.string.notification_channel_name)
+                )
+            }
         })
 
         container?.playbackController?.attachService(this, exoPlayer)

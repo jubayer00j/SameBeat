@@ -35,7 +35,7 @@ val hasCustomKeystore = !envKeystorePath.isNullOrBlank() &&
 
 android {
     namespace = "com.listen.samebeat"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.listen.samebeat"
