@@ -90,4 +90,9 @@ class SameBeatApp : Application() {
         super.onCreate()
         container = SameBeatContainer(this)
     }
+
+    companion object {
+        @Volatile
+        var isAppInForeground: Boolean = false
+    }
 }

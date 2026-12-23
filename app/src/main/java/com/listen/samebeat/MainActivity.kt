@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 val playbackDiagnostics by viewModel.playbackDiagnostics.collectAsState()
                 val isBusy by viewModel.isBusy.collectAsState()
                 val snackbarMessage by viewModel.snackbarMessage.collectAsState()
+                val currentRoomActivityBanner by viewModel.currentRoomActivityBanner.collectAsState()
                 val authLoading by viewModel.authLoading.collectAsState()
                 val authError by viewModel.authError.collectAsState()
                 val authInfo by viewModel.authInfo.collectAsState()
@@ -382,11 +383,28 @@ class MainActivity : ComponentActivity() {
                         SameBeatSplashOverlay(
                             onFinished = { showOpeningSplash = false }
                         )
+                    } else {
+                        com.listen.samebeat.ui.components.RoomActivityBannerOverlay(
+                            event = currentRoomActivityBanner,
+                            imageLoader = container.imageLoader,
+                            onDismiss = viewModel::dismissRoomActivityBanner,
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                        )
                     }
                     }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        SameBeatApp.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        SameBeatApp.isAppInForeground = false
+        super.onStop()
     }
 
     override fun onResume() {

@@ -587,4 +587,93 @@ class SameBeatCoreTest {
         assertFalse(resolver.isAudioGoogleVideoUrl("https://rr2---sn-xyz.googlevideo.com/videoplayback?mime=video%2Fwebm&itag=248"))
         assertFalse(resolver.isAudioGoogleVideoUrl("https://music.youtube.com/watch?v=abc123&itag=140"))
     }
+
+    @Test
+    fun roomActivityTracker_filtersSelfAndInitialSnapshotAndTracksLeaves() {
+        val tracker = com.listen.samebeat.data.remote.RoomMemberActivityTracker(
+            roomCode = "SB-7K2M9",
+            currentUserUid = "me_uid",
+            initialMembers = mapOf(
+                "me_uid" to ("jubayer" to ""),
+                "host_uid" to ("arafat" to "https://img/host.jpg")
+            )
+        )
+
+        // Initial snapshot members & self must NOT emit join events
+        assertNull(tracker.onMemberAdded("me_uid", "jubayer", ""))
+        assertNull(tracker.onMemberAdded("host_uid", "arafat", "https://img/host.jpg"))
+
+        // Self removal must NOT emit leave event
+        assertNull(tracker.onMemberRemoved("me_uid", "jubayer", ""))
+
+        // New remote member joining emits JOINED with @handle
+        val joined = tracker.onMemberAdded("friend_uid", "nadia", "https://img/nadia.jpg", nowMs = 1000L)
+        assertNotNull(joined)
+        assertEquals(com.listen.samebeat.data.model.RoomActivityType.JOINED, joined!!.type)
+        assertEquals("@nadia", joined.formattedHandle)
+        assertEquals("https://img/nadia.jpg", joined.avatarUrl)
+
+        // Duplicate onChildAdded for same present member is ignored
+        assertNull(tracker.onMemberAdded("friend_uid", "nadia", "https://img/nadia.jpg", nowMs = 1050L))
+
+        // Remote member leaving emits LEFT and falls back to remembered displayName/avatar if snapshot omits them
+        val left = tracker.onMemberRemoved("friend_uid", displayName = "", avatarUrl = "", nowMs = 2000L)
+        assertNotNull(left)
+        assertEquals(com.listen.samebeat.data.model.RoomActivityType.LEFT, left!!.type)
+        assertEquals("@nadia", left.formattedHandle)
+        assertEquals("https://img/nadia.jpg", left.avatarUrl)
+
+        // Initial member leaving also emits LEFT cleanly
+        val hostLeft = tracker.onMemberRemoved("host_uid", displayName = null, avatarUrl = null, nowMs = 2500L)
+        assertNotNull(hostLeft)
+        assertEquals(com.listen.samebeat.data.model.RoomActivityType.LEFT, hostLeft!!.type)
+        assertEquals("@arafat", hostLeft.formattedHandle)
+
+        // Re-joining after leaving emits JOINED again
+        val rejoined = tracker.onMemberAdded("friend_uid", "nadia", "", nowMs = 3000L)
+        assertNotNull(rejoined)
+        assertEquals(com.listen.samebeat.data.model.RoomActivityType.JOINED, rejoined!!.type)
+    }
+
+    @Test
+    fun roomActivityEventQueue_playsBackToBackEventsSequentially() {
+        val queue = com.listen.samebeat.data.remote.RoomActivityEventQueue()
+        val e1 = com.listen.samebeat.data.model.RoomActivityEvent(
+            id = "e1",
+            roomCode = "SB-7K2M9",
+            uid = "u1",
+            displayName = "nadia",
+            type = com.listen.samebeat.data.model.RoomActivityType.JOINED
+        )
+        val e2 = com.listen.samebeat.data.model.RoomActivityEvent(
+            id = "e2",
+            roomCode = "SB-7K2M9",
+            uid = "u2",
+            displayName = "rafi",
+            type = com.listen.samebeat.data.model.RoomActivityType.LEFT
+        )
+
+        queue.enqueue(e1)
+        queue.enqueue(e2)
+
+        // First event shows immediately; second waits in FIFO queue without overlapping
+        assertEquals("e1", queue.currentEvent.value?.id)
+        assertEquals(1, queue.pendingCount())
+
+        // Wrong ID cannot dismiss current event
+        assertFalse(queue.dismissCurrent(expectedEventId = "wrong_id"))
+        assertEquals("e1", queue.currentEvent.value?.id)
+
+        // Dismissing e1 clears current, then advanceNext pops e2
+        assertTrue(queue.dismissCurrent(expectedEventId = "e1"))
+        assertNull(queue.currentEvent.value)
+        assertEquals("e2", queue.advanceNext()?.id)
+        assertEquals("e2", queue.currentEvent.value?.id)
+        assertEquals(0, queue.pendingCount())
+
+        // Clearing resets everything
+        queue.clear()
+        assertNull(queue.currentEvent.value)
+        assertEquals(0, queue.pendingCount())
+    }
 }

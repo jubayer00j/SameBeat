@@ -62,12 +62,26 @@ data class ChatMessage(
     val isSystemEvent: Boolean = false
 )
 
-data class MemberJoinedEvent(
+enum class RoomActivityType {
+    JOINED,
+    LEFT
+}
+
+data class RoomActivityEvent(
+    val id: String = "${System.currentTimeMillis()}_${(1000..9999).random()}",
     val roomCode: String,
     val uid: String,
     val displayName: String,
+    val avatarUrl: String = "",
+    val type: RoomActivityType,
     val timestampMs: Long = System.currentTimeMillis()
-)
+) {
+    val formattedHandle: String
+        get() {
+            val clean = displayName.trim().ifBlank { "Someone" }
+            return if (clean.startsWith("@") || clean.contains(" ")) clean else "@$clean"
+        }
+}
 
 data class RoomState(
     val code: String = "",

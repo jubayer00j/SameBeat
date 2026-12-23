@@ -10,7 +10,8 @@ import com.listen.samebeat.data.local.RecentRoomDao
 import com.listen.samebeat.data.local.RecentRoomEntity
 import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.HostSettings
-import com.listen.samebeat.data.model.MemberJoinedEvent
+import com.listen.samebeat.data.model.RoomActivityEvent
+import com.listen.samebeat.data.model.RoomActivityType
 import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.RoomMember
 import com.listen.samebeat.data.model.RoomState
@@ -64,8 +65,8 @@ class RoomSyncRepository(
     private val _serverTimeOffsetMs = MutableStateFlow(0L)
     val serverTimeOffsetMs: StateFlow<Long> = _serverTimeOffsetMs.asStateFlow()
 
-    private val _memberJoinedEvents = MutableSharedFlow<MemberJoinedEvent>(extraBufferCapacity = 16)
-    val memberJoinedEvents: SharedFlow<MemberJoinedEvent> = _memberJoinedEvents.asSharedFlow()
+    private val _roomActivityEvents = MutableSharedFlow<RoomActivityEvent>(extraBufferCapacity = 32)
+    val roomActivityEvents: SharedFlow<RoomActivityEvent> = _roomActivityEvents.asSharedFlow()
 
     private val _recentRoomsLivePresence = MutableStateFlow<Map<String, LiveRoomPresence>>(emptyMap())
     val recentRoomsLivePresence: StateFlow<Map<String, LiveRoomPresence>> = _recentRoomsLivePresence.asStateFlow()
@@ -840,53 +841,68 @@ class RoomSyncRepository(
         activeRoomListener = listener
         roomRef.addValueEventListener(listener)
 
-        // Real-time "User Joined" ChildEventListener (skips initial members & own uid)
-        val seenIds = Collections.synchronizedSet(initialMemberIds.toMutableSet())
+        // Real-time Join & Leave ChildEventListener (skips initial snapshot & own uid)
+        val initialProfiles = buildMap {
+            initialMemberIds.forEach { id -> put(id, "" to "") }
+            _activeRoom.value?.members?.forEach { m ->
+                if (m.uid.isNotBlank()) {
+                    put(m.uid, m.displayName to m.avatarUrl)
+                }
+            }
+        }
+        val activityTracker = RoomMemberActivityTracker(
+            roomCode = code,
+            currentUserUid = currentMemberUid,
+            initialMembers = initialProfiles
+        )
         val membersRef = roomRef.child("members")
         val childListener = object : ChildEventListener {
             override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
-                val joinedUid = snapshot.key ?: return
-                val isNew = seenIds.add(joinedUid)
-                if (!isNew || joinedUid == currentMemberUid) return
-
-                val joinedName = snapshot.child("displayName").safeString("Someone")
-                val now = System.currentTimeMillis()
-                _memberJoinedEvents.tryEmit(
-                    MemberJoinedEvent(
-                        roomCode = code,
-                        uid = joinedUid,
-                        displayName = joinedName,
-                        timestampMs = now
-                    )
-                )
-
-                // Append subtle system event line inside Room Chat
-                val sysMsg = ChatMessage(
-                    id = "sys_join_${joinedUid}_$now",
-                    senderUid = "system",
-                    senderName = "System",
-                    text = "$joinedName joined the room",
-                    timestampMs = now,
-                    isSystemEvent = true
-                )
-                localSystemMessages.add(sysMsg)
-                _activeRoom.value?.let { current ->
-                    _activeRoom.value = current.copy(
-                        chatMessages = mergeWithLocalSystemEvents(current.chatMessages)
-                    )
-                }
+                val event = activityTracker.onMemberAdded(
+                    uid = snapshot.key,
+                    displayName = snapshot.child("displayName").safeString(""),
+                    avatarUrl = snapshot.child("avatarUrl").safeString("")
+                ) ?: return
+                dispatchRoomActivityEvent(event)
             }
 
             override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) = Unit
+
             override fun onChildRemoved(snapshot: DataSnapshot) {
-                snapshot.key?.let { seenIds.remove(it) }
+                val event = activityTracker.onMemberRemoved(
+                    uid = snapshot.key,
+                    displayName = snapshot.child("displayName").safeString(""),
+                    avatarUrl = snapshot.child("avatarUrl").safeString("")
+                ) ?: return
+                dispatchRoomActivityEvent(event)
             }
+
             override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) = Unit
             override fun onCancelled(error: DatabaseError) = Unit
         }
         membersChildRef = membersRef
         membersChildListener = childListener
         membersRef.addChildEventListener(childListener)
+    }
+
+    private fun dispatchRoomActivityEvent(event: RoomActivityEvent) {
+        _roomActivityEvents.tryEmit(event)
+
+        val actionWord = if (event.type == RoomActivityType.JOINED) "joined" else "left"
+        val sysMsg = ChatMessage(
+            id = "sys_${actionWord}_${event.uid}_${event.timestampMs}",
+            senderUid = "system",
+            senderName = "System",
+            text = "${event.formattedHandle} $actionWord",
+            timestampMs = event.timestampMs,
+            isSystemEvent = true
+        )
+        localSystemMessages.add(sysMsg)
+        _activeRoom.value?.let { current ->
+            _activeRoom.value = current.copy(
+                chatMessages = mergeWithLocalSystemEvents(current.chatMessages)
+            )
+        }
     }
 
     private fun mergeWithLocalSystemEvents(remoteMessages: List<ChatMessage>): List<ChatMessage> {

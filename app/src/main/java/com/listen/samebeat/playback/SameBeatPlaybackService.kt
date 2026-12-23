@@ -52,7 +52,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.listen.samebeat.MainActivity
 import com.listen.samebeat.R
 import com.listen.samebeat.SameBeatApp
-import com.listen.samebeat.data.model.MemberJoinedEvent
+import com.listen.samebeat.data.model.RoomActivityEvent
+import com.listen.samebeat.data.model.RoomActivityType
 import com.listen.samebeat.data.stream.StreamSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -268,8 +269,8 @@ class SameBeatPlaybackService : MediaSessionService() {
 
         container?.roomSyncRepository?.let { repo ->
             serviceScope.launch {
-                repo.memberJoinedEvents.collect { event ->
-                    showMemberJoinedNotification(event)
+                repo.roomActivityEvents.collect { event ->
+                    showRoomActivityNotification(event)
                 }
             }
         }
@@ -440,7 +441,10 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun showMemberJoinedNotification(event: MemberJoinedEvent) {
+    private fun showRoomActivityNotification(event: RoomActivityEvent) {
+        // Only post Android system notification when the app is in the background;
+        // foreground events are presented by the animated RoomActivityBanner pill.
+        if (SameBeatApp.isAppInForeground) return
         if (!hasNotificationPermission()) return
         runCatching {
             val openIntent = PendingIntent.getActivity(
@@ -451,17 +455,25 @@ class SameBeatPlaybackService : MediaSessionService() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val isJoin = event.type == RoomActivityType.JOINED
+            val message = if (isJoin) {
+                "${event.formattedHandle} joined your room"
+            } else {
+                "${event.formattedHandle} left your room"
+            }
+            val accentColor = if (isJoin) Color.parseColor("#22D3EE") else Color.parseColor("#A78BFA")
             val notif = NotificationCompat.Builder(this, CHANNEL_ROOM_ACTIVITY)
                 .setSmallIcon(R.drawable.ic_notification_samebeat)
-                .setContentTitle("Room Activity")
-                .setContentText("${event.displayName} joined ${event.roomCode}")
-                .setColor(Color.parseColor("#22D3EE"))
+                .setContentTitle("Room Activity • ${event.roomCode}")
+                .setContentText(message)
+                .setColor(accentColor)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
                 .build()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(ROOM_ACTIVITY_NOTIF_BASE + (event.uid.hashCode() and 0xFF), notif)
+            val notifId = ROOM_ACTIVITY_NOTIF_BASE + ((event.uid.hashCode() xor event.type.ordinal) and 0xFF)
+            nm.notify(notifId, notif)
         }
     }
 

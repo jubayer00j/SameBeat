@@ -146,15 +146,20 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _playlistDetailState = MutableStateFlow<PlaylistDetailState?>(null)
     val playlistDetailState: StateFlow<PlaylistDetailState?> = _playlistDetailState.asStateFlow()
 
+    private val roomActivityQueue = com.listen.samebeat.data.remote.RoomActivityEventQueue()
+    val currentRoomActivityBanner: StateFlow<com.listen.samebeat.data.model.RoomActivityEvent?> =
+        roomActivityQueue.currentEvent
+
     private var searchJob: Job? = null
     private var lyricsJob: Job? = null
     private var playlistDetailJob: Job? = null
+    private var bannerAdvanceJob: Job? = null
     private var initialUsernamePromptChecked = false
 
     init {
         observeCachedLibrary()
         observeUserActiveRoomAndUsername()
-        observeMemberJoinedEvents()
+        observeRoomActivityEvents()
         observeTrackChangesForLyrics()
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibrary()
@@ -357,11 +362,28 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    private fun observeMemberJoinedEvents() {
+    private fun observeRoomActivityEvents() {
         viewModelScope.launch {
-            container.roomSyncRepository.memberJoinedEvents.collect { event ->
-                _snackbarMessage.value = "${event.displayName} joined ${event.roomCode}"
+            container.roomSyncRepository.roomActivityEvents.collect { event ->
+                roomActivityQueue.enqueue(event)
             }
+        }
+        viewModelScope.launch {
+            activeRoom.map { it?.code }.distinctUntilChanged().collect { code ->
+                if (code == null) {
+                    bannerAdvanceJob?.cancel()
+                    roomActivityQueue.clear()
+                }
+            }
+        }
+    }
+
+    fun dismissRoomActivityBanner(eventId: String) {
+        if (!roomActivityQueue.dismissCurrent(expectedEventId = eventId)) return
+        bannerAdvanceJob?.cancel()
+        bannerAdvanceJob = viewModelScope.launch {
+            delay(180L)
+            roomActivityQueue.advanceNext()
         }
     }
 
