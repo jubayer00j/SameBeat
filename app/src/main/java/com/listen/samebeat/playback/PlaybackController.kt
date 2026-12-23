@@ -293,6 +293,7 @@ class PlaybackController(
                 if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
                     retryCountForCurrentTrack = 0
                     failedClientsForCurrentTrack.clear()
+                    streamExtractor.clearTrackCooldowns(track.id)
                     val gen = nextLoadGeneration()
                     resolveJob?.cancel()
                     resolveJob = scope.launch {
@@ -644,6 +645,7 @@ class PlaybackController(
 
             retryCountForCurrentTrack = 0
             failedClientsForCurrentTrack.clear()
+            streamExtractor.clearTrackCooldowns(track.id)
             cachedSource = null
             lastPlaybackErrorMsg = null
             lastAudioTrackSelected = false

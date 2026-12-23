@@ -91,22 +91,24 @@ interface StreamExtractor {
 
     fun blacklistClientForTrack(trackId: String, clientId: StreamClientId)
 
+    fun clearTrackCooldowns(trackId: String)
+
     fun recordPlaybackSuccess(clientId: StreamClientId)
 }
 
 /**
  * Pure Audio-Only multi-client YouTube / YouTube Music stream resolver:
  * Ordered fallback chain (dead TVHTML5_SIMPLY_EMBEDDED_PLAYER & bare IOS removed):
- *   1) NewPipeExtractor v0.27.1 (full web JS cipher & n-parameter deobfuscation)
+ *   1) NewPipeExtractor v0.27.2 (full web JS cipher & n-parameter deobfuscation)
  *   2) ANDROID_VR (direct unencrypted adaptive audio with fresh visitorData)
- *   3) WEB_REMIX (authenticated YouTube Music player with dynamic signatureTimestamp + local cookies)
- *   4) HiddenWebView (off-screen muted music.youtube.com WebView intercepting real googlevideo audio URL)
+ *   3) WEB_REMIX (authenticated YouTube Music player with YoutubeJavaScriptPlayerManager signatureCipher + n-param deciphering)
+ *   4) HiddenWebView (1x1 transparent Activity-attached muted WebView intercepting real googlevideo audio URL)
  *
  * Adaptive fast-start & 403 immunity:
  *  - Promotes whichever API client succeeds during real ExoPlayer playback (`recordPlaybackSuccess`)
  *    to run first on subsequent tracks for instant start.
- *  - Immediately blacklists any `(videoId, clientId)` pair that hits HTTP 403/410 during playback
- *    for the session (`blacklistClientForTrack`) and demotes that client from preferred status.
+ *  - Uses a short 5-second cooldown for `NewPipeExtractor` (never permanently blacklisted for the session)
+ *    and clears cooldowns immediately on explicit replay/retry or track changes.
  *  - Resets probe diagnostics on every new track resolution so stale HTTP 206 values never linger.
  *  - Preserves exact per-stream `User-Agent`, `Origin`, `Referer`, `Accept` headers between
  *    extraction, probe, and ExoPlayer's pooled HTTP/2 `OkHttpDataSource`.
@@ -133,7 +135,7 @@ class YouTubeStreamExtractor(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val streamCache = ConcurrentHashMap<String, StreamSource>()
-    private val blacklistedTrackClients = ConcurrentHashMap.newKeySet<String>()
+    private val clientCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var preferredClient: StreamClientId? = null
@@ -169,8 +171,22 @@ class YouTubeStreamExtractor(
     private fun cacheKey(trackId: String, dataSaver: Boolean): String =
         "$trackId|${if (dataSaver) "DS" else "HQ"}"
 
-    private fun blacklistKey(trackId: String, clientId: StreamClientId): String =
+    private fun cooldownKey(trackId: String, clientId: StreamClientId): String =
         "$trackId|${clientId.name}"
+
+    internal fun isClientOnCooldown(
+        trackId: String,
+        clientId: StreamClientId,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val key = cooldownKey(trackId.trim(), clientId)
+        val until = clientCooldownUntilMs[key] ?: return false
+        if (nowMs >= until) {
+            clientCooldownUntilMs.remove(key, until)
+            return false
+        }
+        return true
+    }
 
     override fun invalidateCache(trackId: String) {
         val prefix = "$trackId|"
@@ -179,15 +195,35 @@ class YouTubeStreamExtractor(
     }
 
     override fun blacklistClientForTrack(trackId: String, clientId: StreamClientId) {
-        if (trackId.isBlank() || clientId == StreamClientId.DIRECT_URL) return
-        blacklistedTrackClients.add(blacklistKey(trackId.trim(), clientId))
-        invalidateCache(trackId.trim())
-        if (preferredClient == clientId) {
+        blacklistClientForTrack(trackId, clientId, System.currentTimeMillis())
+    }
+
+    internal fun blacklistClientForTrack(trackId: String, clientId: StreamClientId, nowMs: Long) {
+        val cleanId = trackId.trim()
+        if (cleanId.isBlank() || clientId == StreamClientId.DIRECT_URL) return
+        val cooldownMs = if (clientId == StreamClientId.NEWPIPE_WEB) {
+            NEWPIPE_COOLDOWN_MS
+        } else {
+            OTHER_CLIENT_COOLDOWN_MS
+        }
+        clientCooldownUntilMs[cooldownKey(cleanId, clientId)] = nowMs + cooldownMs
+        invalidateCache(cleanId)
+        if (preferredClient == clientId && clientId != StreamClientId.NEWPIPE_WEB) {
             preferredClient = null
         }
         runCatching {
-            Log.w(TAG, "[SameBeatPlayback] Blacklisted (${trackId.trim()}, ${clientId.label}) for session")
+            Log.w(
+                TAG,
+                "[SameBeatPlayback] Cooldown ${cooldownMs / 1000}s for ($cleanId, ${clientId.label})"
+            )
         }
+    }
+
+    override fun clearTrackCooldowns(trackId: String) {
+        val cleanId = trackId.trim()
+        if (cleanId.isBlank()) return
+        val prefix = "$cleanId|"
+        clientCooldownUntilMs.keys.filter { it.startsWith(prefix) }.forEach { clientCooldownUntilMs.remove(it) }
     }
 
     override fun recordPlaybackSuccess(clientId: StreamClientId) {
@@ -246,12 +282,13 @@ class YouTubeStreamExtractor(
             )
         }
 
+        val nowMs = System.currentTimeMillis()
         val effectiveExcluded = buildSet {
             addAll(excludedClients)
             add(StreamClientId.IOS) // Bare un-PO-tokened IOS returns 206 on probes then 403 on real playback
             add(StreamClientId.TVHTML5_EMBED) // Broadly 403-blocked by YouTube
             DEFAULT_CLIENT_ORDER.forEach { clientId ->
-                if (blacklistKey(rawId, clientId) in blacklistedTrackClients) {
+                if (isClientOnCooldown(rawId, clientId, nowMs)) {
                     add(clientId)
                 }
             }
@@ -333,13 +370,13 @@ class YouTubeStreamExtractor(
             excludedClients = effectiveExcluded
         )
 
-        // Include any default client skipped due to a prior 403/exclusion so Diagnostics always shows full context
+        // Include any default client skipped due to an active short cooldown/exclusion
         DEFAULT_CLIENT_ORDER.forEach { defaultClient ->
             if (defaultClient !in clientPlan) {
-                val reason = if (blacklistKey(rawId, defaultClient) in blacklistedTrackClients) {
-                    "skipped (blacklisted after prior 403)"
+                val reason = if (isClientOnCooldown(rawId, defaultClient)) {
+                    "skipped (short cooldown after prior 403)"
                 } else {
-                    "skipped (excluded)"
+                    "skipped (excluded for current retry)"
                 }
                 errors.add("${defaultClient.label}: $reason")
             }
@@ -391,8 +428,9 @@ class YouTubeStreamExtractor(
         val resolver = webViewResolver
             ?: return Result.failure(IllegalStateException("HiddenWebView unavailable"))
         return try {
-            val intercepted = resolver.interceptAudioStream(videoId)
-                ?: throw IllegalStateException("Timed out intercepting audio stream")
+            val outcome = resolver.interceptAudioStreamWithDiagnostics(videoId)
+            val intercepted = outcome.stream
+                ?: throw IllegalStateException(outcome.failureReason ?: "Timed out intercepting audio stream")
             val probe = probeStreamUrl(
                 url = intercepted.cleanUrl,
                 userAgent = intercepted.userAgent,
@@ -551,7 +589,15 @@ class YouTubeStreamExtractor(
             addProperty("videoId", videoId)
             addProperty("contentCheckOk", true)
             addProperty("racyCheckOk", true)
-            val sts = cachedSignatureTimestamp
+            val sts = if (cfg.useYouTubeMusicAuth) {
+                runCatching {
+                    ensureNewPipeInitialized()
+                    org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
+                        .getSignatureTimestamp(videoId)
+                }.getOrNull() ?: cachedSignatureTimestamp
+            } else {
+                cachedSignatureTimestamp
+            }
             if (cfg.useYouTubeMusicAuth && sts != null) {
                 add("playbackContext", JsonObject().apply {
                     add("contentPlaybackContext", JsonObject().apply {
@@ -603,6 +649,7 @@ class YouTubeStreamExtractor(
 
             val allAudioCandidates = mutableListOf<AudioCandidate>()
             var cipheredAudioCount = 0
+            var decipheredAudioCount = 0
             var directAudioCount = 0
             var directMuxedCount = 0
 
@@ -612,6 +659,19 @@ class YouTubeStreamExtractor(
                 if (obj.has("signatureCipher") || obj.has("cipher")) {
                     if (rawMime.startsWith("audio/", ignoreCase = true)) {
                         cipheredAudioCount += 1
+                        val deciphered = decipherSignatureCipherFormat(videoId, obj)
+                        if (deciphered != null) {
+                            decipheredAudioCount += 1
+                            allAudioCandidates.add(
+                                AudioCandidate(
+                                    url = deciphered.url,
+                                    mimeType = deciphered.mimeType,
+                                    bitrate = deciphered.bitrate,
+                                    audioChannels = deciphered.audioChannels,
+                                    isMuxed = false
+                                )
+                            )
+                        }
                     }
                     return@forEach
                 }
@@ -652,10 +712,10 @@ class YouTubeStreamExtractor(
             val rankedAudio = rankAudioCandidates(allAudioCandidates, dataSaver)
             if (rankedAudio.isEmpty()) {
                 val detail = when {
-                    cipheredAudioCount > 0 && directAudioCount == 0 && directMuxedCount == 0 ->
-                        "All $cipheredAudioCount audio formats use signatureCipher (needs WebView/decipher)"
-                    directAudioCount > 0 ->
-                        "$directAudioCount direct audio formats filtered by codec ($cipheredAudioCount ciphered)"
+                    cipheredAudioCount > 0 && decipheredAudioCount == 0 && directAudioCount == 0 && directMuxedCount == 0 ->
+                        "All $cipheredAudioCount audio formats use signatureCipher (JS decipher failed)"
+                    directAudioCount > 0 || decipheredAudioCount > 0 ->
+                        "${directAudioCount + decipheredAudioCount} audio formats filtered by codec ($cipheredAudioCount ciphered)"
                     else ->
                         "No playable audio formats returned ($cipheredAudioCount ciphered)"
                 }
@@ -859,6 +919,48 @@ class YouTubeStreamExtractor(
     }
 
     /**
+     * Deciphers a `signatureCipher` / `cipher` format using NewPipeExtractor's
+     * [org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager]
+     * (deobfuscating both the signature and the `n` throttling parameter).
+     */
+    private fun decipherSignatureCipherFormat(videoId: String, obj: JsonObject): InnerTubeFormat? {
+        val rawCipher = obj.get("signatureCipher")?.asString?.takeIf { it.isNotBlank() }
+            ?: obj.get("cipher")?.asString?.takeIf { it.isNotBlank() }
+            ?: return null
+        return runCatching {
+            val params = rawCipher.split('&').mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) null else {
+                    val k = java.net.URLDecoder.decode(part.substring(0, eq), "UTF-8")
+                    val v = java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                    k to v
+                }
+            }.toMap()
+            val baseUrl = params["url"]?.takeIf { it.startsWith("http") } ?: return null
+            val obfuscatedSig = params["s"]?.takeIf { it.isNotBlank() } ?: return null
+            val sigParam = params["sp"]?.takeIf { it.isNotBlank() } ?: "signature"
+
+            ensureNewPipeInitialized()
+            val decipheredSig = org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
+                .deobfuscateSignature(videoId, obfuscatedSig)
+            val sep = if (baseUrl.contains("?")) "&" else "?"
+            val signedUrl = "$baseUrl$sep$sigParam=${java.net.URLEncoder.encode(decipheredSig, "UTF-8")}"
+            val unthrottledUrl = runCatching {
+                org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
+                    .getUrlWithThrottlingParameterDeobfuscated(videoId, signedUrl)
+            }.getOrDefault(signedUrl)
+
+            InnerTubeFormat(
+                url = unthrottledUrl,
+                mimeType = obj.get("mimeType")?.asString.orEmpty(),
+                bitrate = obj.get("bitrate")?.asInt ?: 0,
+                height = obj.get("height")?.asInt ?: 0,
+                audioChannels = obj.get("audioChannels")?.asInt ?: 2
+            )
+        }.getOrNull()
+    }
+
+    /**
      * Parses only direct unencrypted format URLs (skips signatureCipher/cipher formats cleanly).
      */
     private fun parseDirectFormat(obj: JsonObject): InnerTubeFormat? {
@@ -946,6 +1048,8 @@ class YouTubeStreamExtractor(
 
     companion object {
         private const val TAG = "SameBeatStreamExtractor"
+        const val NEWPIPE_COOLDOWN_MS = 5_000L
+        const val OTHER_CLIENT_COOLDOWN_MS = 60_000L
         private const val FALLBACK_WEB_REMIX_VERSION = "1.20250317.01.00"
         private const val WEB_REMIX_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"

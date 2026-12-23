@@ -676,4 +676,56 @@ class SameBeatCoreTest {
         assertNull(queue.currentEvent.value)
         assertEquals(0, queue.pendingCount())
     }
+
+    @Test
+    fun newPipeCooldown_expiresQuicklyAndResetsOnReplayAndTimeoutDiagnosticsFormat() {
+        val extractor = YouTubeStreamExtractor()
+        val t0 = 100_000L
+
+        // NewPipeExtractor enters short 5s cooldown (never permanent session blacklist)
+        extractor.blacklistClientForTrack("vid_abc", StreamClientId.NEWPIPE_WEB, nowMs = t0)
+        assertTrue(extractor.isClientOnCooldown("vid_abc", StreamClientId.NEWPIPE_WEB, nowMs = t0 + 1_000L))
+        assertFalse(
+            "Other tracks must not be affected by vid_abc cooldown",
+            extractor.isClientOnCooldown("vid_other", StreamClientId.NEWPIPE_WEB, nowMs = t0 + 1_000L)
+        )
+        // Automatically expires after 5s
+        assertFalse(
+            extractor.isClientOnCooldown(
+                "vid_abc",
+                StreamClientId.NEWPIPE_WEB,
+                nowMs = t0 + YouTubeStreamExtractor.NEWPIPE_COOLDOWN_MS
+            )
+        )
+
+        // Explicit replay/retry clears cooldown immediately even within the 5s window
+        extractor.blacklistClientForTrack("vid_abc", StreamClientId.NEWPIPE_WEB, nowMs = t0)
+        assertTrue(extractor.isClientOnCooldown("vid_abc", StreamClientId.NEWPIPE_WEB, nowMs = t0 + 500L))
+        extractor.clearTrackCooldowns("vid_abc")
+        assertFalse(extractor.isClientOnCooldown("vid_abc", StreamClientId.NEWPIPE_WEB, nowMs = t0 + 500L))
+
+        // HiddenWebView timeout & abort diagnostic string formatting
+        val timeoutMsg = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.formatTimeoutDiagnostics(
+            pageLoaded = true,
+            totalGoogleVideoSeen = 0,
+            mediaElementFound = false,
+            currentUrl = "https://www.youtube.com/watch?v=abc123",
+            pageTitle = "YouTube"
+        )
+        assertTrue(timeoutMsg.startsWith("timeout ("))
+        assertTrue(timeoutMsg.contains("loaded=true"))
+        assertTrue(timeoutMsg.contains("gv=0"))
+        assertTrue(timeoutMsg.contains("media=false"))
+        assertTrue(timeoutMsg.contains("title=\"YouTube\""))
+
+        val abortMsg = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.formatTimeoutDiagnostics(
+            pageLoaded = true,
+            totalGoogleVideoSeen = 0,
+            mediaElementFound = false,
+            currentUrl = "https://www.youtube.com/watch?v=abc123",
+            pageTitle = "Private Video",
+            abortReason = "UNPLAYABLE:restricted_or_unavailable"
+        )
+        assertTrue(abortMsg.startsWith("aborted(UNPLAYABLE:restricted_or_unavailable)"))
+    }
 }

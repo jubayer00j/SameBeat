@@ -1,23 +1,29 @@
 package com.listen.samebeat.data.stream
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.ref.WeakReference
 import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 data class InterceptedAudioStream(
@@ -27,45 +33,84 @@ data class InterceptedAudioStream(
     val mimeType: String
 )
 
+data class HiddenWebViewOutcome(
+    val stream: InterceptedAudioStream? = null,
+    val failureReason: String? = null
+)
+
 /**
  * Off-screen, strictly on-device hidden WebView fallback for when InnerTube/NewPipe API clients
  * are blocked by YouTube BotGuard ("Sign in to confirm you're not a bot" / "The page needs to be reloaded")
- * or return only `signatureCipher`-protected formats.
+ * or return undecipherable formats.
  *
- * - Never displays any UI or video surface; runs muted off-screen.
- * - Reuses the device's existing local `music.youtube.com` WebView session cookies (never uploaded).
- * - Periodically triggers a lightweight muted play helper after `onPageFinished` so the SPA player
- *   immediately requests the real `googlevideo.com/videoplayback` audio stream.
- * - Intercepts the audio URL (matching decoded `mime=audio/mp4`, `mime=audio/webm`, and audio itags 140/139/251/250/249/171),
- *   strips transient `range`/`rn` params, immediately destroys the WebView, and returns the clean URL
- *   + exact WebView User-Agent and Origin/Referer headers to ExoPlayer/Media3.
+ * - Attaches a 1x1 px, `alpha = 0f`, non-clickable/non-focusable WebView to the active Activity's
+ *   decorView while resolving so Android never throttles JS timers or media initialization, then
+ *   removes and destroys it immediately on success, timeout, or cancellation.
+ * - Loads `https://www.youtube.com/watch?v=<videoId>` (lighter than music.youtube.com SPA) with the
+ *   user's local cookies, and automatically falls back to `https://music.youtube.com/watch?v=<videoId>`
+ *   if no `googlevideo.com` request fires within ~8s.
+ * - Tracks `pageLoaded`, `totalGoogleVideoSeen`, `mediaElementFound`, `currentUrl`, and `pageTitle`
+ *   so any timeout surfaces the exact blocker in Playback Diagnostics.
  */
 class HiddenWebViewStreamResolver(
     private val appContext: Context
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var hostActivityRef: WeakReference<Activity>? = null
+
+    fun attachActivity(activity: Activity) {
+        hostActivityRef = WeakReference(activity)
+    }
+
+    fun detachActivity(activity: Activity) {
+        if (hostActivityRef?.get() === activity) {
+            hostActivityRef = null
+        }
+    }
 
     suspend fun interceptAudioStream(
         videoId: String,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS
-    ): InterceptedAudioStream? {
-        if (videoId.isBlank()) return null
-        return withTimeoutOrNull(timeoutMs) {
+    ): InterceptedAudioStream? = interceptAudioStreamWithDiagnostics(videoId, timeoutMs).stream
+
+    suspend fun interceptAudioStreamWithDiagnostics(
+        videoId: String,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+    ): HiddenWebViewOutcome {
+        if (videoId.isBlank()) {
+            return HiddenWebViewOutcome(failureReason = "Empty videoId")
+        }
+
+        val pageLoaded = AtomicBoolean(false)
+        val mediaElementFound = AtomicBoolean(false)
+        val totalGoogleVideoSeen = AtomicInteger(0)
+        val currentUrl = AtomicReference("https://www.youtube.com/watch?v=$videoId")
+        val pageTitle = AtomicReference("")
+        val earlyAbortReason = AtomicReference<String?>(null)
+
+        val stream = withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine { cont ->
+                suspendCancellableCoroutine<InterceptedAudioStream?> { cont ->
                     val completed = AtomicBoolean(false)
                     var webView: WebView? = null
+                    var attachedParent: ViewGroup? = null
                     var kickRunnable: Runnable? = null
+                    var fallbackUrlRunnable: Runnable? = null
 
-                    fun stopPlayKicks() {
+                    fun stopScheduledTasks() {
                         kickRunnable?.let { mainHandler.removeCallbacks(it) }
                         kickRunnable = null
+                        fallbackUrlRunnable?.let { mainHandler.removeCallbacks(it) }
+                        fallbackUrlRunnable = null
                     }
 
                     fun destroyWebViewSafely() {
-                        stopPlayKicks()
+                        stopScheduledTasks()
                         val wv = webView ?: return
+                        val parent = attachedParent
                         webView = null
+                        attachedParent = null
                         val cleanup = Runnable {
                             runCatching {
                                 wv.onPause()
@@ -73,6 +118,8 @@ class HiddenWebViewStreamResolver(
                                 wv.webViewClient = WebViewClient()
                                 wv.loadUrl("about:blank")
                                 wv.clearHistory()
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                parent?.removeView(wv)
                                 wv.destroy()
                             }
                         }
@@ -98,12 +145,24 @@ class HiddenWebViewStreamResolver(
                     }
 
                     try {
-                        val wv = WebView(appContext)
+                        val hostActivity = hostActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+                        val wv = WebView(hostActivity ?: appContext)
                         webView = wv
 
-                        // Give off-screen WebView real layout bounds & active renderer state
-                        // so Polymer/SPA timers and media elements initialize without throttling.
-                        wv.layout(0, 0, 720, 1280)
+                        // Attach as 1x1 px transparent non-interactive view to Activity decorView
+                        // so Android Chromium never throttles JS timers or media loading.
+                        val decorGroup = hostActivity?.window?.decorView as? ViewGroup
+                        if (decorGroup != null) {
+                            wv.alpha = 0f
+                            wv.isClickable = false
+                            wv.isFocusable = false
+                            wv.isFocusableInTouchMode = false
+                            val lp = FrameLayout.LayoutParams(1, 1)
+                            decorGroup.addView(wv, lp)
+                            attachedParent = decorGroup
+                        } else {
+                            wv.layout(0, 0, 720, 1280)
+                        }
                         wv.onResume()
 
                         @SuppressLint("SetJavaScriptEnabled")
@@ -127,7 +186,7 @@ class HiddenWebViewStreamResolver(
                             .ifBlank { FALLBACK_WEBVIEW_UA }
 
                         fun schedulePlayKickLoop(targetView: WebView) {
-                            stopPlayKicks()
+                            kickRunnable?.let { mainHandler.removeCallbacks(it) }
                             var attempts = 0
                             val runnable = object : Runnable {
                                 override fun run() {
@@ -136,10 +195,16 @@ class HiddenWebViewStreamResolver(
                                     }
                                     attempts += 1
                                     runCatching {
+                                        targetView.title?.takeIf { it.isNotBlank() }?.let { pageTitle.set(it) }
+                                        targetView.url?.takeIf { it.isNotBlank() }?.let { currentUrl.set(it) }
                                         targetView.evaluateJavascript(PLAY_KICK_AND_ABORT_JS) { rawResult ->
                                             if (completed.get()) return@evaluateJavascript
                                             val status = rawResult?.trim('"').orEmpty()
-                                            if (status.startsWith("UNPLAYABLE:")) {
+                                            if (status.startsWith("KICKED:")) {
+                                                val mediaCount = status.removePrefix("KICKED:").toIntOrNull() ?: 0
+                                                if (mediaCount > 0) mediaElementFound.set(true)
+                                            } else if (status.startsWith("UNPLAYABLE:")) {
+                                                earlyAbortReason.set(status)
                                                 runCatching {
                                                     Log.w(
                                                         TAG,
@@ -165,6 +230,9 @@ class HiddenWebViewStreamResolver(
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
                                 val rawUrl = request?.url?.toString() ?: return null
+                                if (rawUrl.contains("googlevideo.com/videoplayback", ignoreCase = true)) {
+                                    totalGoogleVideoSeen.incrementAndGet()
+                                }
                                 if (!completed.get() && isAudioGoogleVideoUrl(rawUrl)) {
                                     val cleanUrl = cleanInterceptedGoogleVideoUrl(rawUrl)
                                     val mime = extractMimeFromGoogleVideoUrl(rawUrl)
@@ -175,10 +243,15 @@ class HiddenWebViewStreamResolver(
                                         ?.takeIf { it.isNotBlank() }
                                         ?: webViewUserAgent
 
+                                    val originHost = if (currentUrl.get().contains("music.youtube.com", ignoreCase = true)) {
+                                        "https://music.youtube.com"
+                                    } else {
+                                        "https://www.youtube.com"
+                                    }
                                     val headers = buildMap {
                                         put("User-Agent", effectiveUa)
-                                        put("Origin", "https://music.youtube.com")
-                                        put("Referer", "https://music.youtube.com/")
+                                        put("Origin", originHost)
+                                        put("Referer", "$originHost/")
                                         put("Accept", "*/*")
                                     }
 
@@ -205,14 +278,37 @@ class HiddenWebViewStreamResolver(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 if (completed.get() || view == null) return
+                                pageLoaded.set(true)
+                                url?.takeIf { it.isNotBlank() }?.let { currentUrl.set(it) }
+                                view.title?.takeIf { it.isNotBlank() }?.let { pageTitle.set(it) }
                                 schedulePlayKickLoop(view)
                             }
                         }
 
-                        wv.loadUrl("https://music.youtube.com/watch?v=$videoId")
+                        // Primary: lighter www.youtube.com watch page; fallback to music.youtube.com at ~8s if no googlevideo request fired
+                        val primaryUrl = "https://www.youtube.com/watch?v=$videoId"
+                        val fallbackUrl = "https://music.youtube.com/watch?v=$videoId"
+                        currentUrl.set(primaryUrl)
+                        wv.loadUrl(primaryUrl)
+
+                        val fbRunnable = Runnable {
+                            if (!completed.get() && webView != null && totalGoogleVideoSeen.get() == 0) {
+                                runCatching {
+                                    Log.i(
+                                        TAG,
+                                        "[SameBeatPlayback] HiddenWebView switching to music.youtube.com fallback for $videoId"
+                                    )
+                                }
+                                currentUrl.set(fallbackUrl)
+                                webView?.loadUrl(fallbackUrl)
+                            }
+                        }
+                        fallbackUrlRunnable = fbRunnable
+                        mainHandler.postDelayed(fbRunnable, FALLBACK_SWITCH_DELAY_MS)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        earlyAbortReason.set(e.localizedMessage ?: e.javaClass.simpleName)
                         runCatching {
                             Log.w(TAG, "[SameBeatPlayback] HiddenWebView setup failed: ${e.message}")
                         }
@@ -221,13 +317,28 @@ class HiddenWebViewStreamResolver(
                 }
             }
         }
+
+        if (stream != null) {
+            return HiddenWebViewOutcome(stream = stream)
+        }
+
+        val reason = formatTimeoutDiagnostics(
+            pageLoaded = pageLoaded.get(),
+            totalGoogleVideoSeen = totalGoogleVideoSeen.get(),
+            mediaElementFound = mediaElementFound.get(),
+            currentUrl = currentUrl.get(),
+            pageTitle = pageTitle.get(),
+            abortReason = earlyAbortReason.get()
+        )
+        return HiddenWebViewOutcome(stream = null, failureReason = reason)
     }
 
     companion object {
         private const val TAG = "SameBeatHiddenWebView"
         private const val DEFAULT_TIMEOUT_MS = 18_000L
+        private const val FALLBACK_SWITCH_DELAY_MS = 8_000L
         private const val PLAY_KICK_INTERVAL_MS = 1_000L
-        private const val MAX_PLAY_KICK_ATTEMPTS = 12
+        private const val MAX_PLAY_KICK_ATTEMPTS = 14
         private const val FALLBACK_WEBVIEW_UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
@@ -255,10 +366,10 @@ class HiddenWebViewStreamResolver(
                   }
                 }
                 var selectors = [
+                  '.ytp-large-play-button',
+                  '.ytp-play-button',
                   '.play-pause-button',
                   '#play-pause-button',
-                  '.ytp-play-button',
-                  '.ytp-large-play-button',
                   'button[aria-label="Play"]',
                   'tp-yt-paper-icon-button[title="Play"]'
                 ];
@@ -278,6 +389,24 @@ class HiddenWebViewStreamResolver(
               }
             })();
         """.trimIndent()
+
+        fun formatTimeoutDiagnostics(
+            pageLoaded: Boolean,
+            totalGoogleVideoSeen: Int,
+            mediaElementFound: Boolean,
+            currentUrl: String,
+            pageTitle: String,
+            abortReason: String? = null
+        ): String {
+            val shortHost = currentUrl
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore("?")
+                .take(40)
+            val safeTitle = pageTitle.replace("\"", "'").trim().take(36)
+            val prefix = if (!abortReason.isNullOrBlank()) "aborted($abortReason)" else "timeout"
+            return "$prefix (loaded=$pageLoaded, gv=$totalGoogleVideoSeen, media=$mediaElementFound, url=\"$shortHost\", title=\"$safeTitle\")"
+        }
 
         /**
          * Matches `googlevideo.com/videoplayback` audio URLs flexibly by decoding URL-encoded

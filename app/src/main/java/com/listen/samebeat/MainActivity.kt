@@ -400,10 +400,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         SameBeatApp.isAppInForeground = true
+        container.hiddenWebViewResolver.attachActivity(this)
     }
 
     override fun onStop() {
         SameBeatApp.isAppInForeground = false
+        container.hiddenWebViewResolver.detachActivity(this)
         super.onStop()
     }
 
