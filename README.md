@@ -13,6 +13,24 @@
 
 ---
 
+## Screenshots
+
+<img src="docs/showcase/samebeat-01.png" width="240" alt="SameBeat showcase 1">
+<img src="docs/showcase/samebeat-02.png" width="240" alt="SameBeat showcase 2">
+<img src="docs/showcase/samebeat-03.png" width="240" alt="SameBeat showcase 3">
+<img src="docs/showcase/samebeat-04.png" width="240" alt="SameBeat showcase 4">
+<img src="docs/showcase/samebeat-05.png" width="240" alt="SameBeat showcase 5">
+<img src="docs/showcase/samebeat-06.png" width="240" alt="SameBeat showcase 6">
+<img src="docs/showcase/samebeat-07.png" width="240" alt="SameBeat showcase 7">
+<img src="docs/showcase/samebeat-08.png" width="240" alt="SameBeat showcase 8">
+<img src="docs/showcase/samebeat-09.png" width="240" alt="SameBeat showcase 9">
+<img src="docs/showcase/samebeat-10.png" width="240" alt="SameBeat showcase 10">
+<img src="docs/showcase/samebeat-11.png" width="240" alt="SameBeat showcase 11">
+<img src="docs/showcase/samebeat-12.png" width="240" alt="SameBeat showcase 12">
+<img src="docs/showcase/samebeat-13.png" width="240" alt="SameBeat showcase 13">
+
+---
+
 ## Midnight Aurora Design (OLED Theme)
 
 Crafted for late-night listening with true battery-saving OLED blacks and crisp legibility:
