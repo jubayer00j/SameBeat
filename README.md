@@ -1,13 +1,23 @@
-# SameBeat
+<p align="center">
+  <img src="docs/showcase/banner.png" alt="SameBeat — Listen together, perfectly in sync" width="100%">
+</p>
 
-**Listen together, perfectly in sync — pure audio, OLED dark, zero bloat.**
+<h1 align="center">SameBeat</h1>
 
+<p align="center"><b>Listen together, perfectly in sync — pure audio, OLED dark, zero bloat.</b></p>
+
+<p align="center">
 [![Android 8.1+](https://img.shields.io/badge/Android-8.1%2B%20(API%2026%E2%80%9335)-10B981?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-22D3EE?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![Media3 ExoPlayer](https://img.shields.io/badge/Media3-ExoPlayer%201.5-A78BFA?style=flat-square)](https://developer.android.com/media/media3)
 [![Firebase Spark](https://img.shields.io/badge/Firebase-Realtime%20DB%20(Spark)-FFCA28?style=flat-square&logo=firebase&logoColor=black)](https://firebase.google.com)
 [![Release APK](https://img.shields.io/badge/CI-Signed%20R8%20Release%20APK-22D3EE?style=flat-square&logo=githubactions&logoColor=white)](https://github.com/jubayer00j/SameBeat/actions/workflows/build-apk.yml)
+</p>
+
+<p align="center">
+  <a href="https://github.com/jubayer00j/SameBeat/releases/latest"><b>⬇ Download the latest release</b></a>
+</p>
 
 **SameBeat** (`com.listen.samebeat`) is a lightweight, native Android collaborative music-listening app designed for private listening sessions with friends. Start a room, share a 7-character code, and enjoy real-time synchronized audio playback, live time-synced lyrics, and room chat — engineered to run smoothly even on 3 GB RAM Android 8.1+ devices.
 
@@ -15,19 +25,31 @@
 
 ## Screenshots
 
-<img src="docs/showcase/samebeat-01.png" width="240" alt="SameBeat showcase 1">
-<img src="docs/showcase/samebeat-02.png" width="240" alt="SameBeat showcase 2">
-<img src="docs/showcase/samebeat-03.png" width="240" alt="SameBeat showcase 3">
-<img src="docs/showcase/samebeat-04.png" width="240" alt="SameBeat showcase 4">
-<img src="docs/showcase/samebeat-05.png" width="240" alt="SameBeat showcase 5">
-<img src="docs/showcase/samebeat-06.png" width="240" alt="SameBeat showcase 6">
-<img src="docs/showcase/samebeat-07.png" width="240" alt="SameBeat showcase 7">
-<img src="docs/showcase/samebeat-08.png" width="240" alt="SameBeat showcase 8">
-<img src="docs/showcase/samebeat-09.png" width="240" alt="SameBeat showcase 9">
-<img src="docs/showcase/samebeat-10.png" width="240" alt="SameBeat showcase 10">
-<img src="docs/showcase/samebeat-11.png" width="240" alt="SameBeat showcase 11">
-<img src="docs/showcase/samebeat-12.png" width="240" alt="SameBeat showcase 12">
-<img src="docs/showcase/samebeat-13.png" width="240" alt="SameBeat showcase 13">
+### Rooms & Queue
+
+| **Start a room** | **Jump back in** | **Room privacy** |
+| :---: | :---: | :---: |
+| <img src="docs/showcase/samebeat-01.png" width="220" alt="Start a room"> | <img src="docs/showcase/samebeat-13.png" width="220" alt="Jump back in"> | <img src="docs/showcase/samebeat-02.png" width="220" alt="Room privacy"> |
+
+| **Discover your music** | **Queue it your way** | **Shared queue** |
+| :---: | :---: | :---: |
+| <img src="docs/showcase/samebeat-03.png" width="220" alt="Discover your music"> | <img src="docs/showcase/samebeat-04.png" width="220" alt="Queue it your way"> | <img src="docs/showcase/samebeat-05.png" width="220" alt="Shared queue"> |
+
+### Lyrics & Chat
+
+| **Synced lyrics** | **Romanized lyrics** | **Room chat** |
+| :---: | :---: | :---: |
+| <img src="docs/showcase/samebeat-06.png" width="220" alt="Synced lyrics"> | <img src="docs/showcase/samebeat-07.png" width="220" alt="Romanized lyrics"> | <img src="docs/showcase/samebeat-08.png" width="220" alt="Room chat"> |
+
+### Settings & Reliability
+
+| **Private by design** | **Automatic resync** | **Background audio** |
+| :---: | :---: | :---: |
+| <img src="docs/showcase/samebeat-09.png" width="220" alt="Private by design"> | <img src="docs/showcase/samebeat-10.png" width="220" alt="Automatic resync"> | <img src="docs/showcase/samebeat-11.png" width="220" alt="Background audio"> |
+
+| **Playback diagnostics** |
+| :---: |
+| <img src="docs/showcase/samebeat-12.png" width="220" alt="Playback diagnostics"> |
 
 ---
 
