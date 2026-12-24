@@ -8,11 +8,11 @@
 
 <p align="center">
 [![Android 8.1+](https://img.shields.io/badge/Android-8.1%2B%20(API%2026%E2%80%9335)-10B981?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-22D3EE?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Media3 ExoPlayer](https://img.shields.io/badge/Media3-ExoPlayer%201.5-A78BFA?style=flat-square)](https://developer.android.com/media/media3)
+<a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin"></a>
+<a href="https://developer.android.com/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-22D3EE?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose"></a>
+<a href="https://developer.android.com/media/media3"><img src="https://img.shields.io/badge/Media3-ExoPlayer%201.5-A78BFA?style=flat-square" alt="Media3 ExoPlayer"></a>
 [![Firebase Spark](https://img.shields.io/badge/Firebase-Realtime%20DB%20(Spark)-FFCA28?style=flat-square&logo=firebase&logoColor=black)](https://firebase.google.com)
-[![Release APK](https://img.shields.io/badge/CI-Signed%20R8%20Release%20APK-22D3EE?style=flat-square&logo=githubactions&logoColor=white)](https://github.com/jubayer00j/SameBeat/actions/workflows/build-apk.yml)
+<a href="https://github.com/jubayer00j/SameBeat/actions/workflows/build-apk.yml"><img src="https://img.shields.io/badge/CI-Signed%20R8%20Release%20APK-22D3EE?style=flat-square&logo=githubactions&logoColor=white" alt="Release APK"></a>
 </p>
 
 <p align="center">
