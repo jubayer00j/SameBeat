@@ -1026,4 +1026,96 @@ class SameBeatCoreTest {
         assertTrue(dlDecision is com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline)
         assertFalse((dlDecision as com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline).sdCardUnavailable)
     }
+
+    @Test
+    fun googleVideoChunkHelper_buildsBoundedRangesAndClampsToContentLength() {
+        val helper = com.listen.samebeat.playback.GoogleVideoChunkHelper
+        val baseUrl = "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1700000000&itag=140&clen=1400000&c=ANDROID_VR"
+
+        assertTrue(helper.isGoogleVideoPlaybackUrl(baseUrl))
+        assertEquals(1_400_000L, helper.extractContentLengthFromUrl(baseUrl))
+        assertEquals("ANDROID_VR", helper.extractQueryParam(baseUrl, "c"))
+        assertEquals("140", helper.extractQueryParam(baseUrl, "itag"))
+
+        // Initial 512 KB chunk
+        val end1 = helper.computeBoundedChunkEnd(
+            startByte = 0L,
+            desiredChunkSize = helper.INITIAL_CHUNK_SIZE_BYTES,
+            remainingRequested = -1L,
+            totalContentLength = 1_400_000L
+        )
+        assertEquals(524_287L, end1)
+        val ranged1 = helper.buildGoogleVideoRangeUrl(baseUrl, 0L, end1)
+        assertTrue(ranged1.endsWith("&range=0-524287"))
+
+        // Second chunk clamped to totalContentLength (1_400_000 - 1 = 1_399_999) and <= 1 MB
+        val end2 = helper.computeBoundedChunkEnd(
+            startByte = 524_288L,
+            desiredChunkSize = 4L * 1024L * 1024L, // Even if caller asks for 4 MB, capped at 1 MB and clen
+            remainingRequested = -1L,
+            totalContentLength = 1_400_000L
+        )
+        assertEquals(1_399_999L, end2)
+        // Replacing existing &range= param does not duplicate it
+        val ranged2 = helper.buildGoogleVideoRangeUrl(ranged1, 524_288L, end2)
+        assertTrue(ranged2.endsWith("&range=524288-1399999"))
+        assertEquals(1, Regex("""[?&]range=""").findAll(ranged2).count())
+
+        // At EOF returns -1L
+        assertEquals(
+            -1L,
+            helper.computeBoundedChunkEnd(1_400_000L, helper.MAX_CHUNK_SIZE_BYTES, -1L, 1_400_000L)
+        )
+    }
+
+    @Test
+    fun googleVideoChunkHelper_sanitizesNonWebHeadersAndFormatsChunkErrors() {
+        val helper = com.listen.samebeat.playback.GoogleVideoChunkHelper
+        val webHeaders = mapOf(
+            "Cookie" to "SAPISID=secret",
+            "Origin" to "https://music.youtube.com",
+            "Referer" to "https://music.youtube.com/",
+            "Accept" to "*/*",
+            "Range" to "bytes=0-1023",
+            "User-Agent" to "Mozilla/5.0"
+        )
+
+        // Non-web ANDROID_VR URL: strips Cookie/Origin/Referer/Range/User-Agent and enforces Accept-Encoding: identity
+        val vrUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR&clen=4000000"
+        val vrHeaders = helper.sanitizeHeadersForUrl(vrUrl, webHeaders)
+        assertFalse(vrHeaders.containsKey("Cookie"))
+        assertFalse(vrHeaders.containsKey("Origin"))
+        assertFalse(vrHeaders.containsKey("Referer"))
+        assertFalse(vrHeaders.containsKey("Range"))
+        assertFalse(vrHeaders.containsKey("User-Agent"))
+        assertEquals("identity", vrHeaders["Accept-Encoding"])
+        assertEquals("*/*", vrHeaders["Accept"])
+        assertEquals(
+            com.listen.samebeat.data.stream.StreamSource.DEFAULT_STREAM_USER_AGENT,
+            helper.resolveMatchingUserAgent(vrUrl, "Mozilla/5.0 Firefox")
+        )
+
+        // Web WEB_REMIX URL: preserves Cookie/Origin/Referer and enforces Accept-Encoding: identity
+        val webUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=WEB_REMIX&clen=4000000"
+        val remixHeaders = helper.sanitizeHeadersForUrl(webUrl, webHeaders)
+        assertEquals("SAPISID=secret", remixHeaders["Cookie"])
+        assertEquals("https://music.youtube.com", remixHeaders["Origin"])
+        assertEquals("https://music.youtube.com/", remixHeaders["Referer"])
+        assertEquals("identity", remixHeaders["Accept-Encoding"])
+        assertEquals("Mozilla/5.0 Chrome", helper.resolveMatchingUserAgent(webUrl, "Mozilla/5.0 Chrome"))
+
+        // ChunkErrorDetails concise formatting
+        val details = com.listen.samebeat.playback.ChunkErrorDetails(
+            client = "NewPipeExtractor",
+            cParam = "ANDROID_VR",
+            itag = "140",
+            mime = "audio/mp4",
+            contentLength = 4_000_000L,
+            host = "rr1---sn-xyz.googlevideo.com",
+            httpStatusCode = 403,
+            requestedRange = "bytes=524288-1572863",
+            byteOffset = 524_288L
+        )
+        assertEquals("chunkErr=HTTP 403 @ byte 524288 (c=ANDROID_VR, itag=140)", details.toConciseSummary())
+    }
 }

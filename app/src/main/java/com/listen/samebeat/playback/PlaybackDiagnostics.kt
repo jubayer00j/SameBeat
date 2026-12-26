@@ -17,6 +17,7 @@ data class PlaybackDiagnostics(
     val activeClient: String = "None",
     val mimeType: String = "None",
     val lastProbeHttpCode: Int? = null,
+    val lastChunkError: String? = null,
     val lastPlaybackError: String? = null
 ) {
     fun toClipboardSummary(): String = buildString {
@@ -26,6 +27,9 @@ data class PlaybackDiagnostics(
         appendLine("Position: exo=${exoPositionMs}ms | roomSync=${roomSyncPositionMs}ms | duration=${durationMs}ms")
         appendLine("Stream: client=$activeClient | mime=$mimeType")
         appendLine("Last Probe HTTP: ${lastProbeHttpCode?.toString() ?: "N/A"}")
+        if (!lastChunkError.isNullOrBlank()) {
+            appendLine("Last Chunk Error: $lastChunkError")
+        }
         append("Last Error: ${lastPlaybackError ?: "None"}")
     }
 }

@@ -84,6 +84,8 @@ class PlaybackController(
     private var lastAudioTrackSelected: Boolean = false
     private var lastSelectedAudioMime: String? = null
     private var lastPlaybackErrorMsg: String? = null
+    @Volatile
+    private var lastChunkErrorMsg: String? = null
     private var lastKnownGoodPositionMs: Long = 0L
     private var lastKnownGoodPositionTrackId: String? = null
 
@@ -618,19 +620,37 @@ class PlaybackController(
         publishLiveStateAndDiagnostics()
     }
 
+    fun onChunkError(details: ChunkErrorDetails) {
+        lastChunkErrorMsg = details.toConciseSummary()
+        scope.launch {
+            publishLiveStateAndDiagnostics()
+        }
+    }
+
     /**
      * Automatic silent recovery on HTTP 403 / 410 / 416 / IO timeout / unsupported audio track:
-     * Saves resumePositionMs (respecting synced room position), invalidates cached URL,
-     * excludes failed client, and retries seamlessly through the next fallback client
-     * (including HiddenWebViewStreamResolver) up to [MAX_SILENT_RETRIES] times without
-     * flashing an error banner or resetting to 0:00.
+     * Saves resumePositionMs (respecting synced room position), evicts any partial SimpleCache
+     * entry for the track, invalidates cached URL, excludes failed client, and retries seamlessly
+     * through the next fallback client (including HiddenWebViewStreamResolver) up to
+     * [MAX_SILENT_RETRIES] times without flashing an error banner or resetting to 0:00.
      */
     fun onPlayerError(errorInfo: PlaybackErrorInfo) {
-        lastPlaybackErrorMsg = errorInfo.message
+        val chunkSummary = lastChunkErrorMsg
+        val combinedMessage = if (!chunkSummary.isNullOrBlank() && !errorInfo.message.contains("chunkErr=")) {
+            "${errorInfo.message} ($chunkSummary)"
+        } else {
+            errorInfo.message
+        }
+        lastPlaybackErrorMsg = combinedMessage
         val room = roomSyncRepository.activeRoom.value
         val track = room?.currentTrack ?: _soloState.value.currentTrack
         val failedClient = cachedSource?.clientId
         val isHttpAccessDenied = errorInfo.httpStatusCode == 403 || errorInfo.httpStatusCode == 410
+
+        if (track != null) {
+            // Evict any partial/corrupt SimpleCache spans (e.g. stuck at ~0:32 / 512KB-1MB) before retrying
+            MediaCacheManager.evictCacheKey(context, "${track.id}_a")
+        }
 
         if (track != null && failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
             failedClientsForCurrentTrack.add(failedClient)
@@ -720,7 +740,7 @@ class PlaybackController(
         _isBuffering.value = false
         service?.resetPlayerCleanly()
         publishLiveStateAndDiagnostics()
-        handleTerminalPlaybackFailure(room, track, errorInfo.message)
+        handleTerminalPlaybackFailure(room, track, combinedMessage)
     }
 
     private fun handleTerminalPlaybackFailure(room: RoomState?, track: Track?, reason: String) {
@@ -1236,6 +1256,7 @@ class PlaybackController(
                 cachedSource = null
                 lastSelectedAudioMime = null
                 lastPlaybackErrorMsg = null
+                lastChunkErrorMsg = null
                 streamExtractor.resetDiagnostics()
             }
             publishLiveStateAndDiagnostics()
@@ -1313,7 +1334,9 @@ class PlaybackController(
                     headers = source.headers,
                     seekPositionMs = seekPositionMs,
                     playWhenReady = shouldPlayLocally,
-                    remoteMode = effectiveRemoteMode
+                    remoteMode = effectiveRemoteMode,
+                    streamClientLabel = source.clientId.label,
+                    streamMimeType = source.mimeType
                 )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -1546,6 +1569,7 @@ class PlaybackController(
                 ?: cachedSource?.mimeType?.takeIf { it.isNotBlank() }
                 ?: "None",
             lastProbeHttpCode = cachedSource?.probeHttpCode ?: streamExtractor.lastProbeHttpCode,
+            lastChunkError = lastChunkErrorMsg,
             lastPlaybackError = lastPlaybackErrorMsg ?: streamExtractor.lastProbeError
         )
     }

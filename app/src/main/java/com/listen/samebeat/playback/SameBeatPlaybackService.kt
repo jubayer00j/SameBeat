@@ -104,7 +104,7 @@ class SameBeatPlaybackService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 60_000,
+                /* maxBufferMs = */ 120_000,
                 /* bufferForPlaybackMs = */ 1_500,
                 /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
@@ -318,7 +318,9 @@ class SameBeatPlaybackService : MediaSessionService() {
         headers: Map<String, String>,
         seekPositionMs: Long,
         playWhenReady: Boolean,
-        remoteMode: Boolean
+        remoteMode: Boolean,
+        streamClientLabel: String = "unknown",
+        streamMimeType: String = ""
     ) {
         val exo = player ?: return
         runCatching {
@@ -327,14 +329,22 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
         applyRemoteModeVolume(remoteMode)
 
+        val uriString = mediaItem.localConfiguration?.uri?.toString().orEmpty()
         val isLocalFile = mediaItem.localConfiguration?.uri?.scheme?.equals("file", ignoreCase = true) == true
         val mediaSource = if (isLocalFile) {
             ProgressiveMediaSource.Factory(androidx.media3.datasource.FileDataSource.Factory())
                 .createMediaSource(mediaItem)
         } else {
+            val controller = (application as? SameBeatApp)?.container?.playbackController
             val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
                 userAgent = userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT },
-                headers = headers
+                headers = headers,
+                targetUrl = uriString,
+                streamClientLabel = streamClientLabel,
+                streamMimeType = streamMimeType,
+                onChunkError = { details ->
+                    controller?.onChunkError(details)
+                }
             )
             val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
             ProgressiveMediaSource.Factory(cachedFactory)

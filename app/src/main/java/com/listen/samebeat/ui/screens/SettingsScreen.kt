@@ -1044,6 +1044,13 @@ fun SettingsScreen(
                                 value = playbackDiagnostics.lastProbeHttpCode?.toString() ?: "N/A",
                                 highlight = playbackDiagnostics.lastProbeHttpCode in setOf(200, 206)
                             )
+                            if (!playbackDiagnostics.lastChunkError.isNullOrBlank()) {
+                                DiagnosticRow(
+                                    label = "Last Chunk Error",
+                                    value = playbackDiagnostics.lastChunkError,
+                                    isError = true
+                                )
+                            }
                             DiagnosticRow(
                                 label = "Last Error",
                                 value = playbackDiagnostics.lastPlaybackError ?: "None",

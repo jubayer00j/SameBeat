@@ -48,4 +48,16 @@ object MediaCacheManager {
             upstreamFactory
         }
     }
+
+    /**
+     * Evicts any partial or corrupt cached spans for [cacheKey] (e.g., `"${videoId}_a"`)
+     * so mid-song 403/EOF retries never re-read a truncated ~0:32 cached entry.
+     */
+    fun evictCacheKey(context: Context, cacheKey: String) {
+        if (cacheKey.isBlank()) return
+        runCatching {
+            val cache = getCache(context)
+            cache.removeResource(cacheKey)
+        }
+    }
 }

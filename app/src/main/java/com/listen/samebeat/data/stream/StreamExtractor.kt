@@ -7,6 +7,7 @@ import com.google.gson.JsonParser
 import com.listen.samebeat.data.local.SecureCookieStore
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.remote.InnerTubeClient
+import com.listen.samebeat.playback.GoogleVideoChunkHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -431,10 +432,18 @@ class YouTubeStreamExtractor(
             val outcome = resolver.interceptAudioStreamWithDiagnostics(videoId)
             val intercepted = outcome.stream
                 ?: throw IllegalStateException(outcome.failureReason ?: "Timed out intercepting audio stream")
+            val effectiveUa = GoogleVideoChunkHelper.resolveMatchingUserAgent(
+                url = intercepted.cleanUrl,
+                fallbackUserAgent = intercepted.userAgent
+            )
+            val sanitizedHeaders = GoogleVideoChunkHelper.sanitizeHeadersForUrl(
+                url = intercepted.cleanUrl,
+                headers = intercepted.headers
+            )
             val probe = probeStreamUrl(
                 url = intercepted.cleanUrl,
-                userAgent = intercepted.userAgent,
-                headers = intercepted.headers
+                userAgent = effectiveUa,
+                headers = sanitizedHeaders
             )
             if (!probe.isPlayable) {
                 throw IllegalStateException("Intercepted URL probe rejected (${probe.failureReason})")
@@ -443,8 +452,8 @@ class YouTubeStreamExtractor(
                 StreamSource(
                     trackId = videoId,
                     audioUri = Uri.parse(intercepted.cleanUrl),
-                    userAgent = intercepted.userAgent,
-                    headers = intercepted.headers,
+                    userAgent = effectiveUa,
+                    headers = sanitizedHeaders,
                     durationMs = fallbackDurationMs,
                     clientId = StreamClientId.WEBVIEW_INTERCEPT,
                     mimeType = intercepted.mimeType.ifBlank { probe.contentType.orEmpty() },
@@ -725,7 +734,7 @@ class YouTubeStreamExtractor(
                 throw IllegalStateException(detail)
             }
 
-            val streamHeaders = buildMap {
+            val baseStreamHeaders = buildMap {
                 put("Accept", "*/*")
                 if (cfg.sendWebOriginOnStream) {
                     put("Origin", cfg.origin)
@@ -739,13 +748,19 @@ class YouTubeStreamExtractor(
             // Probe top ranked stereo candidates (preferring audio/mp4 AAC first) until one passes 200/206 + audio/*
             var verifiedCandidate: AudioCandidate? = null
             var verifiedProbe: ProbeResult? = null
+            var verifiedUserAgent = cfg.userAgent
+            var verifiedHeaders = baseStreamHeaders
             var lastFailure = "Probe failed"
 
             for (candidate in rankedAudio.take(3)) {
-                val probe = probeStreamUrl(candidate.url, cfg.userAgent, streamHeaders)
+                val candidateUa = GoogleVideoChunkHelper.resolveMatchingUserAgent(candidate.url, cfg.userAgent)
+                val candidateHeaders = GoogleVideoChunkHelper.sanitizeHeadersForUrl(candidate.url, baseStreamHeaders)
+                val probe = probeStreamUrl(candidate.url, candidateUa, candidateHeaders)
                 if (probe.isPlayable) {
                     verifiedCandidate = candidate
                     verifiedProbe = probe
+                    verifiedUserAgent = candidateUa
+                    verifiedHeaders = candidateHeaders
                     break
                 } else {
                     lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
@@ -763,8 +778,8 @@ class YouTubeStreamExtractor(
             StreamSource(
                 trackId = videoId,
                 audioUri = Uri.parse(chosenAudio.url),
-                userAgent = cfg.userAgent,
-                headers = streamHeaders,
+                userAgent = verifiedUserAgent,
+                headers = verifiedHeaders,
                 durationMs = durationSec * 1000L,
                 clientId = cfg.id,
                 mimeType = finalMime,
@@ -822,7 +837,7 @@ class YouTubeStreamExtractor(
             throw IllegalStateException("No playable Android audio streams returned by NewPipe")
         }
 
-        val headers = mapOf(
+        val baseWebHeaders = mapOf(
             "Origin" to "https://www.youtube.com",
             "Referer" to "https://www.youtube.com/",
             "Accept" to "*/*"
@@ -830,13 +845,25 @@ class YouTubeStreamExtractor(
 
         var chosenAudio: AudioCandidate? = null
         var chosenProbe: ProbeResult? = null
+        var chosenUserAgent = OkHttpNewPipeDownloader.USER_AGENT
+        var chosenHeaders = baseWebHeaders
         var lastFailure = "Probe failed"
 
         for (candidate in rankedAudio.take(3)) {
-            val probe = probeStreamUrl(candidate.url, OkHttpNewPipeDownloader.USER_AGENT, headers)
+            val candidateUa = GoogleVideoChunkHelper.resolveMatchingUserAgent(
+                url = candidate.url,
+                fallbackUserAgent = OkHttpNewPipeDownloader.USER_AGENT
+            )
+            val candidateHeaders = GoogleVideoChunkHelper.sanitizeHeadersForUrl(
+                url = candidate.url,
+                headers = baseWebHeaders
+            )
+            val probe = probeStreamUrl(candidate.url, candidateUa, candidateHeaders)
             if (probe.isPlayable) {
                 chosenAudio = candidate
                 chosenProbe = probe
+                chosenUserAgent = candidateUa
+                chosenHeaders = candidateHeaders
                 break
             } else {
                 lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
@@ -850,8 +877,8 @@ class YouTubeStreamExtractor(
         StreamSource(
             trackId = videoId,
             audioUri = Uri.parse(verifiedAudio.url),
-            userAgent = OkHttpNewPipeDownloader.USER_AGENT,
-            headers = headers,
+            userAgent = chosenUserAgent,
+            headers = chosenHeaders,
             durationMs = durationMs,
             clientId = StreamClientId.NEWPIPE_WEB,
             mimeType = verifiedAudio.mimeType.ifBlank { chosenProbe?.contentType.orEmpty() },
@@ -870,13 +897,19 @@ class YouTubeStreamExtractor(
         headers: Map<String, String>
     ): ProbeResult {
         return try {
+            val effectiveUa = GoogleVideoChunkHelper.resolveMatchingUserAgent(url, userAgent)
+            val sanitizedHeaders = GoogleVideoChunkHelper.sanitizeHeadersForUrl(url, headers)
             val reqBuilder = Request.Builder()
                 .url(url)
                 .get()
-                .header("User-Agent", userAgent)
+                .header("User-Agent", effectiveUa)
+                .header("Accept-Encoding", "identity")
                 .header("Range", "bytes=0-1023")
-            headers.forEach { (k, v) ->
-                if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
+            sanitizedHeaders.forEach { (k, v) ->
+                if (!k.equals("User-Agent", ignoreCase = true) &&
+                    !k.equals("Range", ignoreCase = true) &&
+                    !k.equals("Accept-Encoding", ignoreCase = true)
+                ) {
                     reqBuilder.header(k, v)
                 }
             }
