@@ -781,4 +781,25 @@ class SameBeatCoreTest {
         assertEquals(14, afterRemove.size)
         assertEquals("query 19", afterRemove.first())
     }
+
+    @Test
+    fun queueUndoBuffer_restoresExactSnapshotWithinWindowAndExpiresAfter5s() {
+        val t1 = com.listen.samebeat.data.model.Track(id = "a", title = "Song A")
+        val t2 = com.listen.samebeat.data.model.Track(id = "b", title = "Song B")
+        val t3 = com.listen.samebeat.data.model.Track(id = "c", title = "Song C")
+        val original = listOf(t1, t2, t3)
+        val buffer = com.listen.samebeat.data.model.QueueUndoBuffer(windowMs = 5_000L)
+
+        val t0 = 10_000L
+        buffer.record(original, "Track removed", nowMs = t0)
+
+        // Within 5s window -> restores exact previous order and consumes once
+        val restored = buffer.consumeIfValid(nowMs = t0 + 3_000L)
+        assertEquals(original, restored)
+        assertNull(buffer.consumeIfValid(nowMs = t0 + 3_100L))
+
+        // After 5s window -> expired
+        buffer.record(original, "Queue cleared", nowMs = t0)
+        assertNull(buffer.consumeIfValid(nowMs = t0 + 5_001L))
+    }
 }

@@ -141,10 +141,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val undoSnackbarEvent by viewModel.undoSnackbarEvent.collectAsState()
+
                 LaunchedEffect(snackbarMessage) {
                     val msg = snackbarMessage ?: return@LaunchedEffect
                     snackbarHostState.showSnackbar(msg)
                     viewModel.clearSnackbar()
+                }
+
+                LaunchedEffect(undoSnackbarEvent) {
+                    val event = undoSnackbarEvent ?: return@LaunchedEffect
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val result = kotlinx.coroutines.withTimeoutOrNull(event.timeoutMs) {
+                        snackbarHostState.showSnackbar(
+                            message = event.message,
+                            actionLabel = event.actionLabel,
+                            duration = androidx.compose.material3.SnackbarDuration.Indefinite
+                        )
+                    }
+                    if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                        viewModel.undoLastQueueChange()
+                    } else if (result == null) {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                    }
+                    viewModel.clearUndoSnackbar(event.id)
                 }
 
                 val navBackStackEntry by navController.currentBackStackEntryAsState()

@@ -176,3 +176,33 @@ object LyricsFontScaleUtils {
         return "$tier (${String.format(java.util.Locale.US, "%.2fx", clamped)})"
     }
 }
+
+data class QueueUndoSnapshot(
+    val previousQueue: List<Track>,
+    val label: String,
+    val capturedAtMs: Long = System.currentTimeMillis()
+)
+
+class QueueUndoBuffer(private val windowMs: Long = 5_000L) {
+    private var snapshot: QueueUndoSnapshot? = null
+
+    fun record(previousQueue: List<Track>, label: String, nowMs: Long = System.currentTimeMillis()): QueueUndoSnapshot {
+        val snap = QueueUndoSnapshot(
+            previousQueue = previousQueue.toList(),
+            label = label,
+            capturedAtMs = nowMs
+        )
+        snapshot = snap
+        return snap
+    }
+
+    fun consumeIfValid(nowMs: Long = System.currentTimeMillis()): List<Track>? {
+        val snap = snapshot ?: return null
+        snapshot = null
+        return if (nowMs - snap.capturedAtMs <= windowMs) snap.previousQueue else null
+    }
+
+    fun clear() {
+        snapshot = null
+    }
+}

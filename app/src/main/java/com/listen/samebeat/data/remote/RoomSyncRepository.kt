@@ -670,6 +670,8 @@ class RoomSyncRepository(
 
     fun clearQueue() = updateQueue(emptyList())
 
+    fun restoreQueue(previousQueue: List<Track>) = updateQueue(previousQueue)
+
     fun shuffleQueue() {
         val room = _activeRoom.value ?: return
         if (room.queue.size <= 1) return

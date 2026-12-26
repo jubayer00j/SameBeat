@@ -116,6 +116,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    data class UndoSnackbarEvent(
+        val id: Long = System.nanoTime(),
+        val message: String,
+        val actionLabel: String = "Undo",
+        val timeoutMs: Long = 5_000L
+    )
+
+    private val queueUndoBuffer = com.listen.samebeat.data.model.QueueUndoBuffer(windowMs = 5_000L)
+    private val _undoSnackbarEvent = MutableStateFlow<UndoSnackbarEvent?>(null)
+    val undoSnackbarEvent: StateFlow<UndoSnackbarEvent?> = _undoSnackbarEvent.asStateFlow()
+
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
 
@@ -601,7 +612,18 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun toggleAutoplay() = container.roomSyncRepository.toggleAutoplay()
     fun cycleRepeatMode() = container.roomSyncRepository.cycleRepeatMode()
     fun shuffleQueue() = container.roomSyncRepository.shuffleQueue()
-    fun clearQueue() = container.roomSyncRepository.clearQueue()
+    fun clearQueue() {
+        val currentQueue = activeRoom.value?.queue?.toList().orEmpty()
+        if (currentQueue.isEmpty()) return
+        queueUndoBuffer.record(currentQueue, "Queue cleared")
+        container.roomSyncRepository.clearQueue()
+        _undoSnackbarEvent.value = UndoSnackbarEvent(
+            message = "Queue cleared",
+            actionLabel = "Undo",
+            timeoutMs = 5_000L
+        )
+    }
+
     fun toggleTrackLike(trackId: String) = container.roomSyncRepository.toggleTrackLike(trackId)
     fun moveTrackInQueue(fromIndex: Int, toIndex: Int) = container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
 
@@ -620,7 +642,28 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         _snackbarMessage.value = if (playNext) "Playing ${track.title} next" else "Added ${track.title} to queue"
     }
 
-    fun removeTrackFromQueue(trackId: String) = container.roomSyncRepository.removeTrackFromQueue(trackId)
+    fun removeTrackFromQueue(trackId: String) {
+        val currentQueue = activeRoom.value?.queue?.toList().orEmpty()
+        if (currentQueue.none { it.id == trackId }) return
+        queueUndoBuffer.record(currentQueue, "Track removed")
+        container.roomSyncRepository.removeTrackFromQueue(trackId)
+        _undoSnackbarEvent.value = UndoSnackbarEvent(
+            message = "Track removed",
+            actionLabel = "Undo",
+            timeoutMs = 5_000L
+        )
+    }
+
+    fun undoLastQueueChange() {
+        val previousQueue = queueUndoBuffer.consumeIfValid() ?: return
+        container.roomSyncRepository.restoreQueue(previousQueue)
+    }
+
+    fun clearUndoSnackbar(eventId: Long) {
+        if (_undoSnackbarEvent.value?.id == eventId) {
+            _undoSnackbarEvent.value = null
+        }
+    }
 
     fun openPlaylistDetail(playlist: PlaylistSummary) {
         playlistDetailJob?.cancel()
