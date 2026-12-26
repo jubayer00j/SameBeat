@@ -728,4 +728,28 @@ class SameBeatCoreTest {
         )
         assertTrue(abortMsg.startsWith("aborted(UNPLAYABLE:restricted_or_unavailable)"))
     }
+
+    @Test
+    fun lyricsFontScaleUtils_scalesProportionallyAndClampsSafely() {
+        val utils = com.listen.samebeat.data.model.LyricsFontScaleUtils
+        // Default 1.0x matches original 19sp / 16sp sizes
+        assertEquals(19f, utils.activeFontSp(1.0f), 0.001f)
+        assertEquals(16f, utils.inactiveFontSp(1.0f), 0.001f)
+        assertEquals(26f, utils.activeLineHeightSp(1.0f), 0.001f)
+        assertEquals(23f, utils.inactiveLineHeightSp(1.0f), 0.001f)
+        assertEquals(25f, utils.plainLineHeightSp(1.0f), 0.001f)
+
+        // Clamping below min / above max
+        assertEquals(utils.MIN_SCALE, utils.clamp(0.4f), 0.001f)
+        assertEquals(utils.MAX_SCALE, utils.clamp(2.5f), 0.001f)
+        assertEquals(19f * 0.85f, utils.activeFontSp(0.5f), 0.01f)
+        assertEquals(16f * 1.30f, utils.inactiveFontSp(2.0f), 0.01f)
+
+        // Snap & labels
+        assertEquals(1.15f, utils.snap(1.14f), 0.001f)
+        assertTrue(utils.labelFor(0.85f).startsWith("Small"))
+        assertTrue(utils.labelFor(1.0f).startsWith("Default"))
+        assertTrue(utils.labelFor(1.15f).startsWith("Large"))
+        assertTrue(utils.labelFor(1.30f).startsWith("Extra Large"))
+    }
 }

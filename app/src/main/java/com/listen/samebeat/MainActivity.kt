@@ -260,6 +260,7 @@ class MainActivity : ComponentActivity() {
                                         isActuallyPlaying = isActuallyPlaying,
                                         isBuffering = isBuffering,
                                         lyricsState = lyricsState,
+                                        lyricsFontScale = preferences.lyricsFontScale,
                                         playlistDetailState = playlistDetailState,
                                         ytMusicStatus = ytMusicStatus,
                                         ytMusicError = ytMusicError,

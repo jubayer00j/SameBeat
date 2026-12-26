@@ -28,12 +28,18 @@ class PreferencesRepository(context: Context) {
         playbackNotification = prefs.getBoolean(KEY_PLAYBACK_NOTIFICATION, true),
         defaultGuestsRemote = prefs.getBoolean(KEY_DEFAULT_GUESTS_REMOTE, false),
         defaultSignInRequired = prefs.getBoolean(KEY_DEFAULT_SIGN_IN_REQUIRED, false),
-        defaultSkipUnavailable = prefs.getBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, true)
+        defaultSkipUnavailable = prefs.getBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, true),
+        lyricsFontScale = com.listen.samebeat.data.model.LyricsFontScaleUtils.clamp(
+            prefs.getFloat(KEY_LYRICS_FONT_SCALE, com.listen.samebeat.data.model.LyricsFontScaleUtils.DEFAULT_SCALE)
+        )
     )
 
     fun update(transform: (UserPreferences) -> UserPreferences) {
         val updated = transform(_preferences.value).let {
-            it.copy(toleratedGapSec = it.toleratedGapSec.coerceIn(0.5f, 5.0f))
+            it.copy(
+                toleratedGapSec = it.toleratedGapSec.coerceIn(0.5f, 5.0f),
+                lyricsFontScale = com.listen.samebeat.data.model.LyricsFontScaleUtils.clamp(it.lyricsFontScale)
+            )
         }
         prefs.edit()
             .putString(KEY_DISPLAY_NAME, updated.displayName)
@@ -46,6 +52,7 @@ class PreferencesRepository(context: Context) {
             .putBoolean(KEY_DEFAULT_GUESTS_REMOTE, updated.defaultGuestsRemote)
             .putBoolean(KEY_DEFAULT_SIGN_IN_REQUIRED, updated.defaultSignInRequired)
             .putBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, updated.defaultSkipUnavailable)
+            .putFloat(KEY_LYRICS_FONT_SCALE, updated.lyricsFontScale)
             .apply()
         _preferences.value = updated
     }
@@ -81,5 +88,6 @@ class PreferencesRepository(context: Context) {
         private const val KEY_DEFAULT_GUESTS_REMOTE = "default_guests_remote"
         private const val KEY_DEFAULT_SIGN_IN_REQUIRED = "default_sign_in_required"
         private const val KEY_DEFAULT_SKIP_UNAVAILABLE = "default_skip_unavailable"
+        private const val KEY_LYRICS_FONT_SCALE = "lyrics_font_scale"
     }
 }

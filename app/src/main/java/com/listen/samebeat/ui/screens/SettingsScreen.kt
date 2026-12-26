@@ -571,6 +571,47 @@ fun SettingsScreen(
                         onCheckedChange = { v -> onUpdatePreferences { it.copy(dataSaver = v) } }
                     )
 
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Lyrics text size",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 14.sp,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = com.listen.samebeat.data.model.LyricsFontScaleUtils.labelFor(preferences.lyricsFontScale),
+                                color = SameBeatColors.AuroraCyan,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        Slider(
+                            value = preferences.lyricsFontScale,
+                            onValueChange = { raw ->
+                                val snapped = com.listen.samebeat.data.model.LyricsFontScaleUtils.snap(raw)
+                                onUpdatePreferences { it.copy(lyricsFontScale = snapped) }
+                            },
+                            valueRange = com.listen.samebeat.data.model.LyricsFontScaleUtils.MIN_SCALE..
+                                com.listen.samebeat.data.model.LyricsFontScaleUtils.MAX_SCALE,
+                            steps = 8,
+                            colors = SliderDefaults.colors(
+                                thumbColor = SameBeatColors.AuroraCyan,
+                                activeTrackColor = SameBeatColors.AuroraCyan,
+                                inactiveTrackColor = SameBeatColors.ElevatedSurface
+                            )
+                        )
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

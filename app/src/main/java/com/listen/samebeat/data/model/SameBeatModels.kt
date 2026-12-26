@@ -138,5 +138,41 @@ data class UserPreferences(
     val playbackNotification: Boolean = true,
     val defaultGuestsRemote: Boolean = false,
     val defaultSignInRequired: Boolean = false,
-    val defaultSkipUnavailable: Boolean = true
+    val defaultSkipUnavailable: Boolean = true,
+    val lyricsFontScale: Float = LyricsFontScaleUtils.DEFAULT_SCALE
 )
+
+object LyricsFontScaleUtils {
+    const val MIN_SCALE = 0.85f
+    const val MAX_SCALE = 1.30f
+    const val DEFAULT_SCALE = 1.0f
+    const val BASE_ACTIVE_FONT_SP = 19f
+    const val BASE_INACTIVE_FONT_SP = 16f
+    const val BASE_ACTIVE_LINE_HEIGHT_SP = 26f
+    const val BASE_INACTIVE_LINE_HEIGHT_SP = 23f
+    const val BASE_PLAIN_LINE_HEIGHT_SP = 25f
+
+    fun clamp(scale: Float): Float = scale.coerceIn(MIN_SCALE, MAX_SCALE)
+
+    fun snap(raw: Float): Float {
+        val stepped = Math.round(raw * 20f) / 20f
+        return clamp(stepped)
+    }
+
+    fun activeFontSp(scale: Float): Float = BASE_ACTIVE_FONT_SP * clamp(scale)
+    fun inactiveFontSp(scale: Float): Float = BASE_INACTIVE_FONT_SP * clamp(scale)
+    fun activeLineHeightSp(scale: Float): Float = BASE_ACTIVE_LINE_HEIGHT_SP * clamp(scale)
+    fun inactiveLineHeightSp(scale: Float): Float = BASE_INACTIVE_LINE_HEIGHT_SP * clamp(scale)
+    fun plainLineHeightSp(scale: Float): Float = BASE_PLAIN_LINE_HEIGHT_SP * clamp(scale)
+
+    fun labelFor(scale: Float): String {
+        val clamped = clamp(scale)
+        val tier = when {
+            clamped <= 0.92f -> "Small"
+            clamped <= 1.07f -> "Default"
+            clamped <= 1.22f -> "Large"
+            else -> "Extra Large"
+        }
+        return "$tier (${String.format(java.util.Locale.US, "%.2fx", clamped)})"
+    }
+}

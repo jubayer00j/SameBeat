@@ -88,6 +88,7 @@ fun LyricsBottomSheet(
     track: Track?,
     lyricsState: LyricsUiState,
     positionMs: Long,
+    lyricsFontScale: Float = 1.0f,
     imageLoader: ImageLoader,
     onSeek: (Long) -> Unit,
     onRetryFetch: () -> Unit,
@@ -483,6 +484,7 @@ fun LyricsBottomSheet(
                             SyncedLyricsReader(
                                 lines = displayLines,
                                 positionMs = adjustedPositionMs,
+                                fontScale = lyricsFontScale,
                                 onSeek = { lineTimeMs ->
                                     onSeek((lineTimeMs - lyrics.syncOffsetMs).coerceAtLeast(0L))
                                 }
@@ -497,7 +499,10 @@ fun LyricsBottomSheet(
                                     lyrics.plainText
                                 }
                             }
-                            PlainLyricsReader(plainText = displayPlainText)
+                            PlainLyricsReader(
+                                plainText = displayPlainText,
+                                fontScale = lyricsFontScale
+                            )
                         }
                     }
                 }
@@ -611,8 +616,13 @@ private fun LyricsSourceBadge(lyrics: TrackLyrics) {
 private fun SyncedLyricsReader(
     lines: List<LyricLine>,
     positionMs: Long,
+    fontScale: Float,
     onSeek: (Long) -> Unit
 ) {
+    val activeFontSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.activeFontSp(fontScale).sp
+    val inactiveFontSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.inactiveFontSp(fontScale).sp
+    val activeLineHeightSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.activeLineHeightSp(fontScale).sp
+    val inactiveLineHeightSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.inactiveLineHeightSp(fontScale).sp
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
@@ -699,8 +709,8 @@ private fun SyncedLyricsReader(
                     Text(
                         text = line.text,
                         color = textColor,
-                        fontSize = if (isActive) 19.sp else 16.sp,
-                        lineHeight = if (isActive) 26.sp else 23.sp,
+                        fontSize = if (isActive) activeFontSp else inactiveFontSp,
+                        lineHeight = if (isActive) activeLineHeightSp else inactiveLineHeightSp,
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
@@ -753,7 +763,12 @@ private fun SyncedLyricsReader(
 }
 
 @Composable
-private fun PlainLyricsReader(plainText: String) {
+private fun PlainLyricsReader(
+    plainText: String,
+    fontScale: Float
+) {
+    val fontSizeSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.inactiveFontSp(fontScale).sp
+    val lineHeightSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.plainLineHeightSp(fontScale).sp
     val lines = remember(plainText) {
         plainText.lines()
     }
@@ -769,8 +784,8 @@ private fun PlainLyricsReader(plainText: String) {
                 Text(
                     text = line,
                     color = SameBeatColors.PrimaryText,
-                    fontSize = 16.sp,
-                    lineHeight = 25.sp,
+                    fontSize = fontSizeSp,
+                    lineHeight = lineHeightSp,
                     fontWeight = FontWeight.Normal
                 )
             }
