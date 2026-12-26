@@ -200,6 +200,48 @@ class InnerTubeClient(
     }
 
     /**
+     * Fetches related / up-next radio tracks for [videoId] via InnerTube `/youtubei/v1/next`
+     * (`RDAMVM<videoId>`), working both signed-in and anonymously for Solo Autoplay.
+     */
+    suspend fun fetchRelatedTracks(videoId: String): Result<List<Track>> = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return@withContext Result.success(emptyList())
+
+        val creds = cookieStore.getCredentials()
+        ensureWebRemixBootstrap(creds?.rawCookieHeader)
+
+        val payload = JsonObject().apply {
+            add("context", buildInnerTubeContext())
+            addProperty("videoId", cleanId)
+            addProperty("playlistId", "RDAMVM$cleanId")
+            addProperty("isAudioOnly", true)
+            addProperty("enablePersistentPlaylistPanel", true)
+            addProperty("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        }
+
+        try {
+            val responseJson = postInnerTube(
+                endpoint = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+                operationLabel = "next($cleanId)",
+                payload = payload,
+                cookieHeader = creds?.rawCookieHeader,
+                sapisid = creds?.sapisid,
+                requireAuthenticated = false
+            )
+            val panelTracks = extractPlaylistPanelTracks(responseJson)
+            val combined = (panelTracks + extractTracksFromJson(responseJson))
+                .filter { it.id.isNotBlank() && it.id != cleanId }
+                .distinctBy { it.id }
+            Result.success(combined)
+        } catch (e: AuthExpiredException) {
+            cookieStore.markExpired()
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Fetches music.youtube.com HTML once per hour to keep INNERTUBE_CLIENT_VERSION and VISITOR_DATA
      * completely up-to-date for WEB_REMIX calls (prevents HTTP 400 invalid client version errors).
      */
@@ -440,6 +482,35 @@ class InnerTubeClient(
                 }
             })
         }
+    }
+
+    private fun extractPlaylistPanelTracks(root: JsonElement): List<Track> {
+        val results = mutableListOf<Track>()
+        walkJson(root) { obj ->
+            obj.getAsJsonObject("playlistPanelVideoRenderer")?.let { item ->
+                parsePlaylistPanelTrack(item)?.let { results.add(it) }
+            }
+        }
+        return results
+    }
+
+    private fun parsePlaylistPanelTrack(item: JsonObject): Track? {
+        val videoId = item.get("videoId")?.asString?.takeIf { it.isNotBlank() } ?: return null
+        val title = readRunsText(item.getAsJsonObject("title"))?.takeIf { it.isNotBlank() } ?: return null
+        val rawArtist = readRunsText(item.getAsJsonObject("longBylineText"))
+            ?: readRunsText(item.getAsJsonObject("shortBylineText"))
+            ?: ""
+        val artist = rawArtist.split("•").firstOrNull()?.trim().orEmpty().ifBlank { "YouTube Music" }
+        val durationText = readRunsText(item.getAsJsonObject("lengthText"))
+        val durationMs = parseDurationMs(durationText)
+        val thumb = readThumbnailUrl(item)
+        return Track(
+            id = videoId,
+            title = title,
+            artist = artist,
+            thumbUrl = thumb,
+            durationMs = durationMs
+        )
     }
 
     private fun extractTracksFromJson(root: JsonElement): List<Track> {

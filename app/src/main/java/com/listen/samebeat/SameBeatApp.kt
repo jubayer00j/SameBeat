@@ -94,7 +94,8 @@ class SameBeatContainer(context: Context) {
         currentUserUidProvider = { authRepository.currentUser.value.uid },
         sleepTimerManager = sleepTimerManager,
         offlineDownloadManager = offlineDownloadManager,
-        recentlyPlayedDao = database.recentlyPlayedDao()
+        recentlyPlayedDao = database.recentlyPlayedDao(),
+        innerTubeClient = innerTubeClient
     )
 }
 
