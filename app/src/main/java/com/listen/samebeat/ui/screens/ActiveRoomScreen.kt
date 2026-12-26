@@ -190,10 +190,15 @@ fun ActiveRoomScreen(
     onRefreshYouTubeMusic: () -> Unit,
     onSendChat: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
-    onRecordEmoji: (String) -> Unit
+    onRecordEmoji: (String) -> Unit,
+    sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
+    onSetSleepTimerMinutes: (Int) -> Unit = {},
+    onSetSleepTimerEndOfTrack: () -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     var elapsedSec by remember(room.createdAtMs, serverTimeOffsetMs) {
         mutableLongStateOf(
             (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L).coerceAtLeast(0L)
@@ -252,6 +257,8 @@ fun ActiveRoomScreen(
                             showLyricsSheet = true
                             onLoadLyrics(false)
                         },
+                        sleepTimerState = sleepTimerState,
+                        onOpenSleepTimer = { showSleepTimerSheet = true },
                         onToggleAutoplay = onToggleAutoplay,
                         onCycleRepeat = onCycleRepeat,
                         onShuffleQueue = onShuffleQueue,
@@ -350,6 +357,16 @@ fun ActiveRoomScreen(
                 onDismiss = { showLyricsSheet = false }
             )
         }
+
+        if (showSleepTimerSheet) {
+            com.listen.samebeat.ui.components.SleepTimerBottomSheet(
+                state = sleepTimerState,
+                onSelectMinutes = onSetSleepTimerMinutes,
+                onSelectEndOfTrack = onSetSleepTimerEndOfTrack,
+                onTurnOff = onCancelSleepTimer,
+                onDismiss = { showSleepTimerSheet = false }
+            )
+        }
     }
 }
 
@@ -440,6 +457,8 @@ private fun QueueTabContent(
     onSkipPrevious: () -> Unit,
     onOpenDiscover: () -> Unit,
     onOpenLyrics: () -> Unit,
+    sleepTimerState: com.listen.samebeat.playback.SleepTimerState,
+    onOpenSleepTimer: () -> Unit,
     onToggleAutoplay: () -> Unit,
     onCycleRepeat: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -487,7 +506,9 @@ private fun QueueTabContent(
                 onSkipPrevious = onSkipPrevious,
                 onSkipNext = onSkipNext,
                 onOpenDiscover = onOpenDiscover,
-                onOpenLyrics = onOpenLyrics
+                onOpenLyrics = onOpenLyrics,
+                sleepTimerState = sleepTimerState,
+                onOpenSleepTimer = onOpenSleepTimer
             )
             Spacer(modifier = Modifier.height(14.dp))
         }

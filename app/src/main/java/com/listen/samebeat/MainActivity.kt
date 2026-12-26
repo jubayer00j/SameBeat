@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val undoSnackbarEvent by viewModel.undoSnackbarEvent.collectAsState()
+                val sleepTimerState by viewModel.sleepTimerState.collectAsState()
 
                 LaunchedEffect(snackbarMessage) {
                     val msg = snackbarMessage ?: return@LaunchedEffect
@@ -336,7 +337,11 @@ class MainActivity : ComponentActivity() {
                                         onRefreshYouTubeMusic = viewModel::refreshYouTubeMusicLibrary,
                                         onSendChat = viewModel::sendChatMessage,
                                         onToggleReaction = viewModel::toggleReaction,
-                                        onRecordEmoji = viewModel::recordRecentEmoji
+                                        onRecordEmoji = viewModel::recordRecentEmoji,
+                                        sleepTimerState = sleepTimerState,
+                                        onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+                                        onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
+                                        onCancelSleepTimer = viewModel::cancelSleepTimer
                                     )
                                 }
                             }
@@ -370,7 +375,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDisconnectYouTubeMusic = viewModel::disconnectYouTubeMusic,
                                     onUpdatePreferences = viewModel::updatePreferences,
-                                    onSaveHostSettings = { settings -> viewModel.saveRoomDefaults(settings) }
+                                    onSaveHostSettings = { settings -> viewModel.saveRoomDefaults(settings) },
+                                    sleepTimerState = sleepTimerState,
+                                    onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+                                    onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
+                                    onCancelSleepTimer = viewModel::cancelSleepTimer
                                 )
                             }
 

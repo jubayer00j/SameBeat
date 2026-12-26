@@ -166,6 +166,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val currentRoomActivityBanner: StateFlow<com.listen.samebeat.data.model.RoomActivityEvent?> =
         roomActivityQueue.currentEvent
 
+    val sleepTimerState: StateFlow<com.listen.samebeat.playback.SleepTimerState> =
+        container.sleepTimerManager.state
+
     private var searchJob: Job? = null
     private var lyricsJob: Job? = null
     private var playlistDetailJob: Job? = null
@@ -186,6 +189,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     _snackbarMessage.value = msg
                     container.playbackController.clearStatusBanner()
                 }
+            }
+        }
+        viewModelScope.launch {
+            container.sleepTimerManager.endedEvents.collect { msg ->
+                _snackbarMessage.value = msg
             }
         }
     }
@@ -627,7 +635,26 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun toggleTrackLike(trackId: String) = container.roomSyncRepository.toggleTrackLike(trackId)
     fun moveTrackInQueue(fromIndex: Int, toIndex: Int) = container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
 
+    fun setSleepTimerMinutes(minutes: Int) {
+        container.sleepTimerManager.setDurationMinutes(minutes)
+        if (isActuallyPlaying.value) {
+            container.playbackController.ensurePlaybackServiceStarted()
+        }
+        _snackbarMessage.value = "Sleep timer set for $minutes min"
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        container.sleepTimerManager.setEndOfCurrentTrack()
+        _snackbarMessage.value = "Sleep timer set for end of current track"
+    }
+
+    fun cancelSleepTimer() {
+        container.sleepTimerManager.cancel()
+        _snackbarMessage.value = "Sleep timer turned off"
+    }
+
     fun playTrackNow(track: Track) {
+        container.playbackController.clearLocalSleepPause()
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
         container.roomSyncRepository.playTrackNow(track.copy(addedBy = addedBy))
         _snackbarMessage.value = "Loading ${track.title}..."

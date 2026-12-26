@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -110,11 +111,16 @@ fun SettingsScreen(
     onConnectYouTubeMusic: () -> Unit,
     onDisconnectYouTubeMusic: () -> Unit,
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
-    onSaveHostSettings: (HostSettings) -> Unit
+    onSaveHostSettings: (HostSettings) -> Unit,
+    sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
+    onSetSleepTimerMinutes: (Int) -> Unit = {},
+    onSetSleepTimerEndOfTrack: () -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val usernameFocusRequester = remember { FocusRequester() }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     val currentHandle = claimedUsername.ifBlank { userProfile.displayName }
     var editableUsername by remember(claimedUsername, userProfile.displayName) {
         mutableStateOf(claimedUsername.ifBlank { userProfile.displayName.lowercase().filter { it.isLetterOrDigit() || it == '_' } })
@@ -616,6 +622,37 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
+                            .clickable { showSleepTimerSheet = true }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = if (sleepTimerState.isActive) SameBeatColors.AuroraLavender else SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Sleep timer",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 14.5.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = sleepTimerState.compactLabel(),
+                            color = if (sleepTimerState.isActive) SameBeatColors.AuroraLavender else SameBeatColors.SecondaryText,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (sleepTimerState.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { showLanguagePicker = true }
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -892,6 +929,16 @@ fun SettingsScreen(
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+
+    if (showSleepTimerSheet) {
+        com.listen.samebeat.ui.components.SleepTimerBottomSheet(
+            state = sleepTimerState,
+            onSelectMinutes = onSetSleepTimerMinutes,
+            onSelectEndOfTrack = onSetSleepTimerEndOfTrack,
+            onTurnOff = onCancelSleepTimer,
+            onDismiss = { showSleepTimerSheet = false }
+        )
     }
 
     if (showLanguagePicker) {

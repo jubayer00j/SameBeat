@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
@@ -172,6 +173,8 @@ fun AuroraNowPlayingCard(
     onSkipNext: () -> Unit,
     onOpenDiscover: () -> Unit,
     onOpenLyrics: () -> Unit,
+    sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
+    onOpenSleepTimer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -349,13 +352,35 @@ fun AuroraNowPlayingCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Frosted Transport Row: [Spacer] Prev / Glowing Cyan-Ring Play-Pause / Next [Lyrics]
+            // Frosted Transport Row: [Sleep Timer] Prev / Glowing Cyan-Ring Play-Pause / Next [Lyrics]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Spacer(modifier = Modifier.size(40.dp))
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (sleepTimerState.isActive) SameBeatColors.AuroraLavender.copy(alpha = 0.18f)
+                            else SameBeatColors.ElevatedSurface.copy(alpha = 0.85f)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (sleepTimerState.isActive) SameBeatColors.AuroraLavender else SameBeatColors.BorderSubtle,
+                            shape = CircleShape
+                        )
+                        .clickable(onClick = onOpenSleepTimer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Bedtime,
+                        contentDescription = "Sleep timer",
+                        tint = if (sleepTimerState.isActive) SameBeatColors.AuroraLavender else SameBeatColors.SecondaryText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.Center,
@@ -465,6 +490,40 @@ fun AuroraNowPlayingCard(
                         tint = if (track != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+
+            if (sleepTimerState.isActive) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(SameBeatColors.AuroraLavender.copy(alpha = 0.14f))
+                            .border(1.dp, SameBeatColors.AuroraLavender.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                            .clickable(onClick = onOpenSleepTimer)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraLavender,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Sleep timer • ${sleepTimerState.compactLabel()}",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }

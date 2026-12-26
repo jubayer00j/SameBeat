@@ -53,7 +53,8 @@ class PlaybackController(
     private val preferencesRepository: PreferencesRepository,
     private val streamExtractor: StreamExtractor,
     private val listenAgainDao: ListenAgainDao,
-    private val currentUserUidProvider: () -> String = { "" }
+    private val currentUserUidProvider: () -> String = { "" },
+    private val sleepTimerManager: SleepTimerManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -70,6 +71,8 @@ class PlaybackController(
     private var activeLoadGeneration: Long = 0L
 
     private var isResolvingStream: Boolean = false
+    @Volatile
+    private var isLocallyPausedBySleepTimer: Boolean = false
     private var trackLoadedWallMs: Long = 0L
     private var trackReadyWallMs: Long = 0L
     private var lastAutoResyncWallMs: Long = 0L
@@ -108,6 +111,7 @@ class PlaybackController(
     val diagnostics: StateFlow<PlaybackDiagnostics> = _diagnostics.asStateFlow()
 
     init {
+        sleepTimerManager?.setOnTimerFiredListener { pauseLocallyForSleepTimer() }
         observeRoomState()
         observePreferences()
         startPositionAndDriftLoop()
@@ -266,6 +270,24 @@ class PlaybackController(
         }
     }
 
+    /**
+     * Pauses ONLY this device's local ExoPlayer when the sleep timer fires.
+     * Does NOT pause the room in Firebase for other listeners and does NOT leave the room.
+     */
+    fun pauseLocallyForSleepTimer() {
+        isLocallyPausedBySleepTimer = true
+        runCatching {
+            exoPlayer?.playWhenReady = false
+            exoPlayer?.pause()
+        }
+        publishLiveStateAndDiagnostics()
+        service?.updatePlaybackNotification()
+    }
+
+    fun clearLocalSleepPause() {
+        isLocallyPausedBySleepTimer = false
+    }
+
     fun togglePlayPause() {
         val room = roomSyncRepository.activeRoom.value ?: return
         val track = room.currentTrack
@@ -274,6 +296,27 @@ class PlaybackController(
             return
         }
         val prefs = preferencesRepository.preferences.value
+        val wasLocallySleepPaused = isLocallyPausedBySleepTimer
+        if (wasLocallySleepPaused) {
+            isLocallyPausedBySleepTimer = false
+            // If the room is still playing for others, just resume this user locally
+            if (room.isPlaying && !prefs.remoteMode) {
+                ensurePlaybackServiceStarted()
+                val knownDur = resolveKnownDurationMs(room)
+                val targetPos = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
+                runCatching {
+                    service?.applyRemoteModeVolume(false)
+                    if (!isRoomAuthority(room) && targetPos > 0L) {
+                        exoPlayer?.seekTo(targetPos)
+                    }
+                    exoPlayer?.playWhenReady = true
+                    exoPlayer?.play()
+                }
+                publishLiveStateAndDiagnostics()
+                service?.updatePlaybackNotification()
+                return
+            }
+        }
         val currentlyPlaying = if (prefs.remoteMode) room.isPlaying else _isActuallyPlaying.value
         val nextPlaying = !currentlyPlaying
         val currentPos = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value
@@ -342,6 +385,7 @@ class PlaybackController(
     }
 
     fun skipNext() {
+        isLocallyPausedBySleepTimer = false
         val next = roomSyncRepository.skipToNext()
         if (next != null) {
             ensurePlaybackServiceStarted()
@@ -352,6 +396,7 @@ class PlaybackController(
     }
 
     fun skipPrevious() {
+        isLocallyPausedBySleepTimer = false
         val currentPos = runCatching { exoPlayer?.currentPosition }.getOrNull() ?: _positionMs.value
         if (currentPos > 3_500L) {
             seekTo(0L)
@@ -362,6 +407,12 @@ class PlaybackController(
 
     fun onTrackEnded() {
         val room = roomSyncRepository.activeRoom.value ?: return
+        if (sleepTimerManager?.consumeEndOfTrackIfActive() == true) {
+            // Sleep timer ("End of current track") fired: pause strictly locally,
+            // do NOT pause the room for others and do NOT leave the room.
+            pauseLocallyForSleepTimer()
+            return
+        }
         if (room.autoplay || room.queue.isNotEmpty() || room.repeatMode != RepeatMode.OFF) {
             roomSyncRepository.skipToNext()
         } else {
@@ -508,6 +559,7 @@ class PlaybackController(
     }
 
     fun stopAndLeaveRoom(explicitUid: String? = null) {
+        isLocallyPausedBySleepTimer = false
         nextLoadGeneration()
         resolveJob?.cancel()
         preResolveJob?.cancel()
@@ -630,6 +682,9 @@ class PlaybackController(
         }
 
         if (loadedTrackId != track.id) {
+            if (!loadedTrackId.isNullOrBlank() && sleepTimerManager?.consumeEndOfTrackIfActive() == true) {
+                isLocallyPausedBySleepTimer = true
+            }
             val isSameRememberedTrack = lastKnownGoodPositionTrackId == track.id && lastKnownGoodPositionMs > 0L
             val initialSeekPos = when {
                 isSameRememberedTrack -> computeResumePositionMs(room, track.id, lastKnownGoodPositionMs)
@@ -667,7 +722,7 @@ class PlaybackController(
                 loadTrackStream(
                     track = track,
                     seekPositionMs = initialSeekPos,
-                    shouldPlayLocally = room.isPlaying && !prefs.remoteMode,
+                    shouldPlayLocally = room.isPlaying && !prefs.remoteMode && !isLocallyPausedBySleepTimer,
                     bypassCache = false,
                     attemptNumber = 0,
                     requestGeneration = gen
@@ -675,7 +730,7 @@ class PlaybackController(
             }
         } else {
             runCatching {
-                val shouldPlayLocally = room.isPlaying && !prefs.remoteMode
+                val shouldPlayLocally = room.isPlaying && !prefs.remoteMode && !isLocallyPausedBySleepTimer
                 service?.applyRemoteModeVolume(prefs.remoteMode)
                 if (player.playWhenReady != shouldPlayLocally) {
                     player.playWhenReady = shouldPlayLocally
@@ -702,7 +757,7 @@ class PlaybackController(
         autoResyncEnabled: Boolean,
         remoteMode: Boolean
     ): Boolean {
-        if (!autoResyncEnabled || remoteMode || !room.isPlaying) return false
+        if (!autoResyncEnabled || remoteMode || !room.isPlaying || isLocallyPausedBySleepTimer) return false
         if (isRoomAuthority(room)) return false
         val state = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
         if (state != Player.STATE_READY || !player.isPlaying) return false

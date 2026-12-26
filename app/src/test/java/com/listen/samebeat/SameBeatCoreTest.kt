@@ -829,4 +829,32 @@ class SameBeatCoreTest {
         val moved = math.moveItem(listOf("A", "B", "C", "D"), fromIndex = 3, toIndex = 1)
         assertEquals(listOf("A", "D", "B", "C"), moved)
     }
+
+    @Test
+    fun sleepTimerMath_computesRemainingAndFormatsCleanly() {
+        val math = com.listen.samebeat.playback.SleepTimerMath
+        val t0 = 1_000_000L
+        val target = t0 + 15 * 60_000L
+
+        assertFalse(math.isExpired(target, t0 + 5 * 60_000L))
+        assertEquals(10 * 60_000L, math.computeRemainingMs(target, t0 + 5 * 60_000L))
+        assertTrue(math.isExpired(target, target))
+        assertTrue(math.isExpired(target, target + 10_000L))
+        assertEquals(0L, math.computeRemainingMs(target, target + 10_000L))
+
+        assertEquals("00:00", math.formatRemaining(0L))
+        assertEquals("00:05", math.formatRemaining(4_200L))
+        assertEquals("14:32", math.formatRemaining((14 * 60 + 32) * 1000L))
+        assertEquals("1:00:00", math.formatRemaining(3600_000L))
+
+        val offState = com.listen.samebeat.playback.SleepTimerState()
+        assertFalse(offState.isActive)
+        assertEquals("Off", offState.compactLabel())
+
+        val eotState = com.listen.samebeat.playback.SleepTimerState(
+            mode = com.listen.samebeat.playback.SleepTimerMode.EndOfTrack
+        )
+        assertTrue(eotState.isActive)
+        assertEquals("End of track", eotState.compactLabel())
+    }
 }

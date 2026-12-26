@@ -74,13 +74,17 @@ class SameBeatContainer(context: Context) {
     )
     val lyricsRepository: LyricsRepository = LyricsRepository(database.lyricsDao())
 
+    val sleepTimerManager: com.listen.samebeat.playback.SleepTimerManager =
+        com.listen.samebeat.playback.SleepTimerManager(appContext)
+
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,
         roomSyncRepository = roomSyncRepository,
         preferencesRepository = preferencesRepository,
         streamExtractor = streamExtractor,
         listenAgainDao = database.listenAgainDao(),
-        currentUserUidProvider = { authRepository.currentUser.value.uid }
+        currentUserUidProvider = { authRepository.currentUser.value.uid },
+        sleepTimerManager = sleepTimerManager
     )
 }
 

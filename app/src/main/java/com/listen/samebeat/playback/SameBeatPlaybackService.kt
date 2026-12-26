@@ -117,6 +117,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             .build()
 
         val container = (application as? SameBeatApp)?.container
+        container?.sleepTimerManager?.attachServiceScope(serviceScope)
         val initialRemoteMode = container?.preferencesRepository?.preferences?.value?.remoteMode ?: false
 
         val exoPlayer = ExoPlayer.Builder(this)
@@ -396,6 +397,7 @@ class SameBeatPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         releasePartialWakeLock()
         stopForegroundSafely()
+        (application as? SameBeatApp)?.container?.sleepTimerManager?.detachServiceScope()
         (application as? SameBeatApp)?.container?.playbackController?.detachService(this)
         runCatching { mediaSession?.release() }
         mediaSession = null
