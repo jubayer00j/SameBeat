@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -748,18 +749,26 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
+                        val sdWarning = sdSelected && !sdAvailable
                         // External SD Card Option
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (sdSelected && sdAvailable) SameBeatColors.AuroraCyan.copy(alpha = 0.14f)
-                                    else SameBeatColors.ElevatedSurface
+                                    when {
+                                        sdWarning -> SameBeatColors.DangerCoral.copy(alpha = 0.14f)
+                                        sdSelected && sdAvailable -> SameBeatColors.AuroraCyan.copy(alpha = 0.14f)
+                                        else -> SameBeatColors.ElevatedSurface
+                                    }
                                 )
                                 .border(
                                     1.dp,
-                                    if (sdSelected && sdAvailable) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                    when {
+                                        sdWarning -> SameBeatColors.DangerCoral
+                                        sdSelected && sdAvailable -> SameBeatColors.AuroraCyan
+                                        else -> SameBeatColors.BorderSubtle
+                                    },
                                     RoundedCornerShape(12.dp)
                                 )
                                 .clickable(enabled = sdAvailable) {
@@ -771,16 +780,24 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = com.listen.samebeat.data.download.DownloadStorageHelper.formatVolumeLabel(storageSummary.sdCard),
-                                    color = if (sdAvailable) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
+                                    color = when {
+                                        sdWarning -> SameBeatColors.DangerCoral
+                                        sdAvailable -> SameBeatColors.PrimaryText
+                                        else -> SameBeatColors.SecondaryText
+                                    },
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (sdAvailable) "External removable storage" else "Insert a mounted SD card to use",
-                                    color = SameBeatColors.SecondaryText,
+                                    text = when {
+                                        sdWarning -> "Selected storage unavailable — insert SD card or switch to Internal"
+                                        sdAvailable -> "External removable storage"
+                                        else -> "Insert a mounted SD card to use"
+                                    },
+                                    color = if (sdWarning) SameBeatColors.DangerCoral else SameBeatColors.SecondaryText,
                                     fontSize = 11.5.sp,
-                                    maxLines = 1
+                                    maxLines = 2
                                 )
                             }
                             if (sdSelected && sdAvailable) {
@@ -788,6 +805,13 @@ fun SettingsScreen(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = "Selected",
                                     tint = SameBeatColors.AuroraCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else if (sdWarning) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = "SD Card unavailable",
+                                    tint = SameBeatColors.DangerCoral,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

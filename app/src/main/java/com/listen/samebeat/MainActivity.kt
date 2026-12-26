@@ -548,6 +548,49 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    val pendingSdDownload by viewModel.pendingSdFallbackDownload.collectAsState()
+                    if (pendingSdDownload != null) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = viewModel::dismissSdFallbackDownload,
+                            containerColor = SameBeatColors.SurfaceCard,
+                            titleContentColor = SameBeatColors.PrimaryText,
+                            textContentColor = SameBeatColors.SecondaryText,
+                            title = {
+                                com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
+                                androidx.compose.material3.Text(
+                                    text = "SD card not available",
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                androidx.compose.material3.Text(
+                                    text = "SD card not available — download to internal storage instead?"
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = viewModel::confirmDownloadToInternalFallback
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = "Download to Internal",
+                                        color = SameBeatColors.AuroraCyan,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = viewModel::dismissSdFallbackDownload
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = "Cancel",
+                                        color = SameBeatColors.SecondaryText
+                                    )
+                                }
+                            }
+                        )
+                    }
+
                     if (showAuthModal) {
                         AuthModalSheet(
                             isAnonymousGuest = userProfile.isAnonymous,

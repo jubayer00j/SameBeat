@@ -16,9 +16,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -47,6 +50,11 @@ data class StorageSummary(
     val totalUsedBytes: Long
 )
 
+sealed class StorageResolutionResult {
+    data class Ready(val volume: StorageVolumeInfo) : StorageResolutionResult()
+    data object SdCardUnavailablePromptNeeded : StorageResolutionResult()
+}
+
 sealed class OfflinePlaybackDecision {
     data class PlayLocalFile(
         val localPath: String,
@@ -61,7 +69,8 @@ sealed class OfflinePlaybackDecision {
 }
 
 /**
- * Pure storage formatting and offline-first playback decision logic (unit-tested independently).
+ * Pure storage formatting, download skip/fallback policy, and offline-first playback decision logic
+ * (unit-tested independently of Android framework).
  */
 object DownloadStorageHelper {
 
@@ -94,6 +103,63 @@ object DownloadStorageHelper {
             lower.contains("ogg") -> "ogg"
             else -> "m4a"
         }
+    }
+
+    /**
+     * Returns true when an existing download record is already COMPLETED with a readable local file
+     * and therefore MUST be skipped (never overwritten or re-downloaded) during Download / Download All.
+     */
+    fun shouldSkipCompletedDownload(
+        existing: DownloadedTrackEntity?,
+        fileExistsAndReadable: Boolean
+    ): Boolean {
+        return existing != null &&
+            existing.status == DownloadStatus.COMPLETED &&
+            existing.localPath.isNotBlank() &&
+            fileExistsAndReadable
+    }
+
+    /**
+     * Deduplicates [tracks] by ID and excludes any track that already has a COMPLETED readable file.
+     */
+    fun filterTracksNeedingDownload(
+        tracks: List<Track>,
+        existingById: Map<String, DownloadedTrackEntity>,
+        isFileReadable: (String) -> Boolean
+    ): List<Track> {
+        return tracks
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.id }
+            .filterNot { track ->
+                val existing = existingById[track.id]
+                shouldSkipCompletedDownload(
+                    existing = existing,
+                    fileExistsAndReadable = existing?.localPath?.let(isFileReadable) == true
+                )
+            }
+    }
+
+    /**
+     * Resolves the target storage volume before starting a download.
+     * Never silently falls back to Internal when SD Card is preferred but unavailable unless
+     * [allowInternalFallback] is explicitly confirmed by the user.
+     */
+    fun resolveDownloadVolume(
+        preferred: DownloadStorageType,
+        summary: StorageSummary,
+        allowInternalFallback: Boolean = false
+    ): StorageResolutionResult {
+        if (preferred == DownloadStorageType.SD_CARD) {
+            if (summary.sdCard.available && !summary.sdCard.rootPath.isNullOrBlank()) {
+                return StorageResolutionResult.Ready(summary.sdCard)
+            }
+            return if (allowInternalFallback) {
+                StorageResolutionResult.Ready(summary.internal)
+            } else {
+                StorageResolutionResult.SdCardUnavailablePromptNeeded
+            }
+        }
+        return StorageResolutionResult.Ready(summary.internal)
     }
 
     fun decidePlaybackSource(
@@ -145,6 +211,10 @@ class OfflineDownloadManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val activeTempFiles = ConcurrentHashMap<String, File>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -210,11 +280,19 @@ class OfflineDownloadManager(
         )
     }
 
+    fun resolveTargetStorage(allowInternalFallback: Boolean = false): StorageResolutionResult {
+        val preferred = preferencesRepository.preferences.value.downloadStorageType
+        return DownloadStorageHelper.resolveDownloadVolume(
+            preferred = preferred,
+            summary = queryStorageSummary(),
+            allowInternalFallback = allowInternalFallback
+        )
+    }
+
     suspend fun resolveOfflinePlaybackDecision(videoId: String): OfflinePlaybackDecision = withContext(Dispatchers.IO) {
         val record = downloadedTrackDao.getByVideoId(videoId)
         val fileReadable = record?.localPath?.takeIf { it.isNotBlank() }?.let { path ->
-            val file = File(path)
-            runCatching { file.exists() && file.isFile && file.canRead() && file.length() > 0L }.getOrDefault(false)
+            isLocalFileReadable(path)
         } ?: false
         DownloadStorageHelper.decidePlaybackSource(record, fileReadable)
     }
@@ -225,21 +303,27 @@ class OfflineDownloadManager(
         return runCatching { file.exists() && file.isFile && file.canRead() && file.length() > 0L }.getOrDefault(false)
     }
 
-    fun downloadTrack(track: Track) {
+    fun downloadTrack(track: Track, allowInternalFallback: Boolean = false) {
         if (track.id.isBlank()) return
         if (activeJobs[track.id]?.isActive == true) return
 
+        val storageResult = resolveTargetStorage(allowInternalFallback = allowInternalFallback)
+        val chosenVolume = (storageResult as? StorageResolutionResult.Ready)?.volume ?: return
+
+        cancelledIds.remove(track.id)
+
         val job = scope.launch {
-            val summary = queryStorageSummary()
-            val preferred = preferencesRepository.preferences.value.downloadStorageType
-            val chosenVolume = if (preferred == DownloadStorageType.SD_CARD && summary.sdCard.available) {
-                summary.sdCard
-            } else {
-                summary.internal
+            val existing = downloadedTrackDao.getByVideoId(track.id)
+            val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
+            if (DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
+                // Already downloaded and readable offline — never overwrite or re-download.
+                return@launch
             }
+
             val rootPath = chosenVolume.rootPath ?: context.filesDir.absolutePath
             val downloadsDir = File(rootPath, DOWNLOADS_DIR_NAME).apply { mkdirs() }
 
+            // Safe to insert/update DOWNLOADING row only when there is no valid completed copy.
             downloadedTrackDao.upsert(
                 DownloadedTrackEntity(
                     videoId = track.id,
@@ -258,7 +342,13 @@ class OfflineDownloadManager(
             )
 
             var tempFile: File? = null
+            var activeCall: Call? = null
             try {
+                ensureActive()
+                if (cancelledIds.contains(track.id)) {
+                    throw CancellationException("Download cancelled before resolve")
+                }
+
                 val dataSaver = preferencesRepository.preferences.value.dataSaver
                 val resolved = streamExtractor.resolve(
                     track = track,
@@ -267,10 +357,16 @@ class OfflineDownloadManager(
                     bypassCache = false
                 ).getOrThrow()
 
+                ensureActive()
+                if (cancelledIds.contains(track.id)) {
+                    throw CancellationException("Download cancelled after resolve")
+                }
+
                 val ext = DownloadStorageHelper.extensionForMime(resolved.mimeType)
                 val finalFile = File(downloadsDir, "${track.id}.$ext")
                 tempFile = File(downloadsDir, "${track.id}.$ext.tmp")
                 if (tempFile.exists()) tempFile.delete()
+                activeTempFiles[track.id] = tempFile
 
                 val reqBuilder = Request.Builder()
                     .url(resolved.audioUri.toString())
@@ -281,7 +377,16 @@ class OfflineDownloadManager(
                     }
                 }
 
-                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val call = httpClient.newCall(reqBuilder.build())
+                activeCall = call
+                activeCalls[track.id] = call
+
+                if (!isActive || cancelledIds.contains(track.id)) {
+                    call.cancel()
+                    throw CancellationException("Download cancelled before HTTP execute")
+                }
+
+                call.execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("Download HTTP ${response.code}")
                     }
@@ -294,6 +399,10 @@ class OfflineDownloadManager(
                         FileOutputStream(tempFile).use { output ->
                             val buffer = ByteArray(16 * 1024)
                             while (true) {
+                                if (!isActive || cancelledIds.contains(track.id)) {
+                                    call.cancel()
+                                    throw CancellationException("Download cancelled mid-stream")
+                                }
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
@@ -312,9 +421,14 @@ class OfflineDownloadManager(
                         }
                     }
 
+                    if (!isActive || cancelledIds.contains(track.id)) {
+                        throw CancellationException("Download cancelled before commit")
+                    }
                     if (downloadedBytes <= 0L) {
                         throw IllegalStateException("Downloaded 0 bytes")
                     }
+
+                    // Atomically swap tempFile -> finalFile only after full download succeeded
                     if (finalFile.exists()) finalFile.delete()
                     if (!tempFile.renameTo(finalFile)) {
                         tempFile.copyTo(finalFile, overwrite = true)
@@ -339,50 +453,95 @@ class OfflineDownloadManager(
                     )
                 }
             } catch (ce: CancellationException) {
-                tempFile?.delete()
+                runCatching { tempFile?.delete() }
+                cleanupOrphanTempFiles(track.id)
                 downloadedTrackDao.deleteByVideoId(track.id)
                 throw ce
             } catch (_: Exception) {
-                tempFile?.delete()
-                downloadedTrackDao.updateStatus(track.id, DownloadStatus.FAILED, 0)
+                runCatching { tempFile?.delete() }
+                if (cancelledIds.contains(track.id) || !coroutineContext.isActive) {
+                    // OkHttp Call.cancel() surfaces as IOException("Canceled") — clean up completely
+                    cleanupOrphanTempFiles(track.id)
+                    downloadedTrackDao.deleteByVideoId(track.id)
+                } else {
+                    downloadedTrackDao.updateStatus(track.id, DownloadStatus.FAILED, 0)
+                }
             } finally {
+                if (activeCall != null) {
+                    activeCalls.remove(track.id, activeCall)
+                } else {
+                    activeCalls.remove(track.id)
+                }
+                activeTempFiles.remove(track.id)
                 activeJobs.remove(track.id)
+                cancelledIds.remove(track.id)
             }
         }
         activeJobs[track.id] = job
     }
 
-    fun downloadTracks(tracks: List<Track>) {
-        tracks.distinctBy { it.id }.forEach { track ->
-            downloadTrack(track)
+    /**
+     * Queues downloads only for tracks that do not already have a COMPLETED readable file.
+     * Returns the number of tracks actually scheduled (excluding already-downloaded tracks).
+     */
+    suspend fun downloadTracksSkippingCompleted(
+        tracks: List<Track>,
+        allowInternalFallback: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        val existingById = downloadedTrackDao.getAll().associateBy { it.videoId }
+        val missing = DownloadStorageHelper.filterTracksNeedingDownload(
+            tracks = tracks,
+            existingById = existingById,
+            isFileReadable = ::isLocalFileReadable
+        )
+        missing.forEach { track ->
+            downloadTrack(track, allowInternalFallback = allowInternalFallback)
         }
+        missing.size
     }
 
-    fun retryDownload(record: DownloadedTrackEntity) {
-        downloadTrack(record.toTrack())
+    fun retryDownload(record: DownloadedTrackEntity, allowInternalFallback: Boolean = false) {
+        downloadTrack(record.toTrack(), allowInternalFallback = allowInternalFallback)
     }
 
     fun cancelDownload(videoId: String) {
+        cancelledIds.add(videoId)
+        activeCalls.remove(videoId)?.cancel()
         activeJobs.remove(videoId)?.cancel()
+        activeTempFiles.remove(videoId)?.let { f -> runCatching { f.delete() } }
         scope.launch {
-            downloadedTrackDao.deleteByVideoId(videoId)
+            cleanupOrphanTempFiles(videoId)
+            val existing = downloadedTrackDao.getByVideoId(videoId)
+            val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
+            if (!DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
+                downloadedTrackDao.deleteByVideoId(videoId)
+            }
         }
     }
 
     fun deleteDownload(videoId: String) {
+        cancelledIds.add(videoId)
+        activeCalls.remove(videoId)?.cancel()
         activeJobs.remove(videoId)?.cancel()
+        activeTempFiles.remove(videoId)?.let { f -> runCatching { f.delete() } }
         scope.launch {
             val existing = downloadedTrackDao.getByVideoId(videoId)
             existing?.localPath?.takeIf { it.isNotBlank() }?.let { path ->
                 runCatching { File(path).delete() }
             }
+            cleanupOrphanTempFiles(videoId)
             downloadedTrackDao.deleteByVideoId(videoId)
         }
     }
 
     fun clearAllDownloads() {
+        activeJobs.keys.forEach { cancelledIds.add(it) }
+        activeCalls.values.forEach { it.cancel() }
+        activeCalls.clear()
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        activeTempFiles.values.forEach { f -> runCatching { f.delete() } }
+        activeTempFiles.clear()
         scope.launch {
             val all = downloadedTrackDao.getAll()
             all.forEach { item ->
@@ -390,7 +549,7 @@ class OfflineDownloadManager(
                     runCatching { File(path).delete() }
                 }
             }
-            // Also sweep any leftover .tmp files in internal & SD download dirs
+            // Also sweep any leftover files in internal & SD download dirs
             val dirs = ContextCompat.getExternalFilesDirs(context, null)
             dirs.filterNotNull().forEach { root ->
                 val dlDir = File(root, DOWNLOADS_DIR_NAME)
@@ -399,6 +558,21 @@ class OfflineDownloadManager(
                 }
             }
             downloadedTrackDao.clearAll()
+        }
+    }
+
+    private fun cleanupOrphanTempFiles(videoId: String) {
+        if (videoId.isBlank()) return
+        val dirs = ContextCompat.getExternalFilesDirs(context, null)
+        dirs.filterNotNull().forEach { root ->
+            val dlDir = File(root, DOWNLOADS_DIR_NAME)
+            if (dlDir.exists()) {
+                dlDir.listFiles()?.forEach { f ->
+                    if (f.name.startsWith("$videoId.") && f.name.endsWith(".tmp")) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
         }
     }
 
