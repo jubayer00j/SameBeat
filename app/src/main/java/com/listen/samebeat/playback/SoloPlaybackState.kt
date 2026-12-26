@@ -61,8 +61,51 @@ object SoloQueueManager {
         return state.copy(queue = updatedQueue)
     }
 
+    fun removeFromQueueAt(state: SoloPlaybackState, index: Int): SoloPlaybackState {
+        if (index !in state.queue.indices) return state
+        val mutable = state.queue.toMutableList()
+        mutable.removeAt(index)
+        return state.copy(queue = mutable)
+    }
+
     fun removeFromQueue(state: SoloPlaybackState, trackId: String): SoloPlaybackState {
-        return state.copy(queue = state.queue.filterNot { it.id == trackId })
+        val idx = state.queue.indexOfFirst { it.id == trackId }
+        return if (idx >= 0) removeFromQueueAt(state, idx) else state
+    }
+
+    /**
+     * Filters [candidates] to exclude the current track, existing queue, and recent history,
+     * then transitions playback to the first fresh track and appends the rest to the solo queue.
+     * Returns a stopped state when no fresh tracks remain.
+     */
+    fun applyAutoplayTracks(
+        state: SoloPlaybackState,
+        candidates: List<Track>,
+        maxToAppend: Int = 10
+    ): SoloPlaybackState {
+        val excludedIds = buildSet {
+            state.currentTrack?.id?.takeIf { it.isNotBlank() }?.let(::add)
+            state.queue.forEach { if (it.id.isNotBlank()) add(it.id) }
+            state.history.forEach { if (it.id.isNotBlank()) add(it.id) }
+        }
+        val fresh = candidates
+            .filter { it.id.isNotBlank() && it.id !in excludedIds }
+            .distinctBy { it.id }
+            .take(maxToAppend.coerceAtLeast(1))
+        if (fresh.isEmpty()) {
+            return state.copy(isPlaying = false, positionMs = 0L)
+        }
+        val nextHistory = state.currentTrack
+            ?.takeIf { it.id.isNotBlank() }
+            ?.let { (state.history + it).takeLast(MAX_HISTORY) }
+            ?: state.history
+        return state.copy(
+            currentTrack = fresh.first(),
+            queue = state.queue + fresh.drop(1),
+            history = nextHistory,
+            isPlaying = true,
+            positionMs = 0L
+        )
     }
 
     fun moveInQueue(state: SoloPlaybackState, fromIndex: Int, toIndex: Int): SoloPlaybackState {

@@ -184,7 +184,7 @@ fun SoloMainShellScreen(
     onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onRemoveTrackFromQueue: (String) -> Unit,
+    onRemoveTrackFromQueue: (Int) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onClosePlaylist: () -> Unit,
     onRetryPlaylist: () -> Unit,

@@ -798,19 +798,19 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         _snackbarMessage.value = if (playNext) "Playing ${track.title} next" else "Added ${track.title} to queue"
     }
 
-    fun removeTrackFromQueue(trackId: String) {
+    fun removeTrackFromQueue(index: Int) {
         val inRoom = activeRoom.value != null
         val currentQueue = if (inRoom) {
             activeRoom.value?.queue?.toList().orEmpty()
         } else {
             soloState.value.queue.toList()
         }
-        if (currentQueue.none { it.id == trackId }) return
+        if (index !in currentQueue.indices) return
         queueUndoBuffer.record(currentQueue, "Track removed")
         if (inRoom) {
-            container.roomSyncRepository.removeTrackFromQueue(trackId)
+            container.roomSyncRepository.removeTrackFromQueueAt(index)
         } else {
-            container.playbackController.removeSoloTrackFromQueue(trackId)
+            container.playbackController.removeSoloTrackFromQueueAt(index)
         }
         _undoSnackbarEvent.value = UndoSnackbarEvent(
             message = "Track removed",
@@ -1042,15 +1042,80 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     // --- Offline Audio Downloads (Phase 2) ---
 
+    data class PendingSdFallbackDownload(
+        val tracks: List<Track>,
+        val label: String? = null
+    )
+
+    private val _pendingSdFallbackDownload = MutableStateFlow<PendingSdFallbackDownload?>(null)
+    val pendingSdFallbackDownload: StateFlow<PendingSdFallbackDownload?> = _pendingSdFallbackDownload.asStateFlow()
+
     fun downloadTrack(track: Track) {
-        container.offlineDownloadManager.downloadTrack(track)
-        _snackbarMessage.value = "Downloading ${track.title}..."
+        startDownloadTrack(track, allowInternalFallback = false)
+    }
+
+    private fun startDownloadTrack(track: Track, allowInternalFallback: Boolean) {
+        if (track.id.isBlank()) return
+        when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback)) {
+            is com.listen.samebeat.data.download.StorageResolutionResult.SdCardUnavailablePromptNeeded -> {
+                _pendingSdFallbackDownload.value = PendingSdFallbackDownload(tracks = listOf(track), label = null)
+                return
+            }
+            is com.listen.samebeat.data.download.StorageResolutionResult.Ready -> Unit
+        }
+        viewModelScope.launch {
+            val queued = container.offlineDownloadManager.downloadTracksSkippingCompleted(
+                tracks = listOf(track),
+                allowInternalFallback = allowInternalFallback
+            )
+            _snackbarMessage.value = if (queued == 0) {
+                "\"${track.title}\" is already downloaded"
+            } else {
+                "Downloading ${track.title}..."
+            }
+        }
     }
 
     fun downloadAllTracks(tracks: List<Track>, label: String) {
-        if (tracks.isEmpty()) return
-        container.offlineDownloadManager.downloadTracks(tracks)
-        _snackbarMessage.value = "Downloading ${tracks.distinctBy { it.id }.size} tracks from $label..."
+        startDownloadAllTracks(tracks, label, allowInternalFallback = false)
+    }
+
+    private fun startDownloadAllTracks(tracks: List<Track>, label: String, allowInternalFallback: Boolean) {
+        val unique = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback)) {
+            is com.listen.samebeat.data.download.StorageResolutionResult.SdCardUnavailablePromptNeeded -> {
+                _pendingSdFallbackDownload.value = PendingSdFallbackDownload(tracks = unique, label = label)
+                return
+            }
+            is com.listen.samebeat.data.download.StorageResolutionResult.Ready -> Unit
+        }
+        viewModelScope.launch {
+            val queued = container.offlineDownloadManager.downloadTracksSkippingCompleted(
+                tracks = unique,
+                allowInternalFallback = allowInternalFallback
+            )
+            val skipped = unique.size - queued
+            _snackbarMessage.value = when {
+                queued == 0 -> "All ${unique.size} tracks in $label are already downloaded"
+                skipped > 0 -> "Downloading $queued tracks from $label ($skipped already offline)"
+                else -> "Downloading $queued tracks from $label..."
+            }
+        }
+    }
+
+    fun confirmDownloadToInternalFallback() {
+        val pending = _pendingSdFallbackDownload.value ?: return
+        _pendingSdFallbackDownload.value = null
+        if (pending.label != null) {
+            startDownloadAllTracks(pending.tracks, pending.label, allowInternalFallback = true)
+        } else {
+            pending.tracks.firstOrNull()?.let { startDownloadTrack(it, allowInternalFallback = true) }
+        }
+    }
+
+    fun dismissSdFallbackDownload() {
+        _pendingSdFallbackDownload.value = null
     }
 
     fun cancelDownload(videoId: String) {
@@ -1059,7 +1124,21 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun retryDownload(record: com.listen.samebeat.data.local.DownloadedTrackEntity) {
-        container.offlineDownloadManager.retryDownload(record)
+        val track = com.listen.samebeat.data.model.Track(
+            id = record.videoId,
+            title = record.title,
+            artist = record.artist,
+            thumbUrl = record.artworkUrl,
+            durationMs = record.durationMs
+        )
+        when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback = false)) {
+            is com.listen.samebeat.data.download.StorageResolutionResult.SdCardUnavailablePromptNeeded -> {
+                _pendingSdFallbackDownload.value = PendingSdFallbackDownload(tracks = listOf(track), label = null)
+                return
+            }
+            is com.listen.samebeat.data.download.StorageResolutionResult.Ready -> Unit
+        }
+        container.offlineDownloadManager.retryDownload(record, allowInternalFallback = false)
         _snackbarMessage.value = "Retrying ${record.title}..."
     }
 

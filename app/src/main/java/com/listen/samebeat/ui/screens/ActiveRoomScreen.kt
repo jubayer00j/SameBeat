@@ -176,7 +176,7 @@ fun ActiveRoomScreen(
     onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onRemoveTrackFromQueue: (String) -> Unit,
+    onRemoveTrackFromQueue: (Int) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onClosePlaylist: () -> Unit,
     onRetryPlaylist: () -> Unit,
@@ -467,7 +467,7 @@ private fun QueueTabContent(
     onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onRemoveTrackFromQueue: (String) -> Unit
+    onRemoveTrackFromQueue: (Int) -> Unit
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -729,7 +729,7 @@ private fun QueueTabContent(
                     onPlayNext = { onAddTrackToQueue(entry.track, true) },
                     onMoveUp = { onMoveTrackInQueue(index, index - 1) },
                     onMoveDown = { onMoveTrackInQueue(index, index + 1) },
-                    onRemove = { onRemoveTrackFromQueue(entry.track.id) }
+                    onRemove = { onRemoveTrackFromQueue(index) }
                 )
             }
         }

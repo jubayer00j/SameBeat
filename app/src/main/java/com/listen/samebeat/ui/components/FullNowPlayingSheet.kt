@@ -103,7 +103,7 @@ fun FullNowPlayingScreen(
     onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onRemoveTrackFromQueue: (String) -> Unit,
+    onRemoveTrackFromQueue: (Int) -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
     onDownloadTrack: (Track) -> Unit = {}
 ) {
@@ -477,7 +477,7 @@ fun FullNowPlayingScreen(
                         onPlayNext = { onAddTrackToQueue(entry.track, true) },
                         onMoveUp = { onMoveTrackInQueue(index, index - 1) },
                         onMoveDown = { onMoveTrackInQueue(index, index + 1) },
-                        onRemove = { onRemoveTrackFromQueue(entry.track.id) }
+                        onRemove = { onRemoveTrackFromQueue(index) }
                     )
                 }
             }

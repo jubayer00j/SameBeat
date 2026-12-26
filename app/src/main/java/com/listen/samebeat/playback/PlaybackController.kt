@@ -56,7 +56,8 @@ class PlaybackController(
     private val currentUserUidProvider: () -> String = { "" },
     private val sleepTimerManager: SleepTimerManager? = null,
     private val offlineDownloadManager: com.listen.samebeat.data.download.OfflineDownloadManager? = null,
-    private val recentlyPlayedDao: com.listen.samebeat.data.local.RecentlyPlayedDao? = null
+    private val recentlyPlayedDao: com.listen.samebeat.data.local.RecentlyPlayedDao? = null,
+    private val innerTubeClient: com.listen.samebeat.data.remote.InnerTubeClient? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -88,6 +89,7 @@ class PlaybackController(
     private var lastChunkErrorMsg: String? = null
     private var lastKnownGoodPositionMs: Long = 0L
     private var lastKnownGoodPositionTrackId: String? = null
+    private var lastAutoplaySeedTrackId: String? = null
 
     private fun nextLoadGeneration(): Long =
         loadGenerationCounter.incrementAndGet().also { activeLoadGeneration = it }
@@ -95,6 +97,7 @@ class PlaybackController(
     private var driftJob: Job? = null
     private var resolveJob: Job? = null
     private var preResolveJob: Job? = null
+    private var soloAutoplayJob: Job? = null
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
@@ -309,8 +312,32 @@ class PlaybackController(
 
     fun playSoloTrackNow(track: Track) {
         isLocallyPausedBySleepTimer = false
+        soloAutoplayJob?.cancel()
+        lastAutoplaySeedTrackId = null
         ensurePlaybackServiceStarted()
-        _soloState.value = SoloQueueManager.playNow(_soloState.value, track)
+        val current = _soloState.value
+        if (current.currentTrack?.id == track.id && track.id.isNotBlank()) {
+            // Tapping the currently playing track restarts it cleanly from 0:00 and plays
+            _positionMs.value = 0L
+            lastKnownGoodPositionTrackId = track.id
+            lastKnownGoodPositionMs = 0L
+            val restarted = current.copy(currentTrack = track, isPlaying = true, positionMs = 0L)
+            _soloState.value = restarted
+            val player = exoPlayer
+            if (player != null && loadedTrackId == track.id) {
+                runCatching {
+                    player.seekTo(0L)
+                    player.playWhenReady = true
+                    player.play()
+                }
+            } else {
+                syncPlayerToSolo(restarted)
+            }
+            publishLiveStateAndDiagnostics()
+            service?.updatePlaybackNotification()
+            return
+        }
+        _soloState.value = SoloQueueManager.playNow(current, track)
     }
 
     fun addSoloTrackToQueue(track: Track, playNext: Boolean = false) {
@@ -319,6 +346,10 @@ class PlaybackController(
             ensurePlaybackServiceStarted()
         }
         _soloState.value = SoloQueueManager.addToQueue(_soloState.value, track, playNext)
+    }
+
+    fun removeSoloTrackFromQueueAt(index: Int) {
+        _soloState.value = SoloQueueManager.removeFromQueueAt(_soloState.value, index)
     }
 
     fun removeSoloTrackFromQueue(trackId: String) {
@@ -598,13 +629,63 @@ class PlaybackController(
                 }
                 _positionMs.value = 0L
                 _soloState.value = solo.copy(positionMs = 0L, isPlaying = true)
-            } else {
+                publishLiveStateAndDiagnostics()
+                return
+            }
+
+            if (solo.queue.isNotEmpty() || solo.repeatMode == RepeatMode.QUEUE) {
+                lastAutoplaySeedTrackId = null
                 val nextSolo = SoloQueueManager.skipToNext(solo, fromTrackEnd = true)
                 _soloState.value = nextSolo
                 if (!nextSolo.isPlaying) {
                     runCatching { exoPlayer?.pause() }
                 }
+                publishLiveStateAndDiagnostics()
+                return
             }
+
+            // Solo queue is empty & repeat is OFF: trigger Solo Autoplay if enabled
+            if (solo.autoplay && current != null && current.id.isNotBlank() &&
+                innerTubeClient != null && lastAutoplaySeedTrackId != current.id
+            ) {
+                lastAutoplaySeedTrackId = current.id
+                runCatching { exoPlayer?.pause() }
+                soloAutoplayJob?.cancel()
+                soloAutoplayJob = scope.launch {
+                    val result = try {
+                        innerTubeClient.fetchRelatedTracks(current.id)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+
+                    // Guard: only apply if still in solo mode on the same finished track with autoplay still ON
+                    if (roomSyncRepository.activeRoom.value != null) return@launch
+                    val latestSolo = _soloState.value
+                    if (!latestSolo.autoplay || latestSolo.currentTrack?.id != current.id || latestSolo.queue.isNotEmpty()) {
+                        return@launch
+                    }
+
+                    val candidates = result.getOrNull().orEmpty()
+                    val updated = SoloQueueManager.applyAutoplayTracks(latestSolo, candidates)
+                    if (updated.isPlaying && updated.currentTrack?.id != current.id) {
+                        lastAutoplaySeedTrackId = null
+                        _soloState.value = updated
+                    } else {
+                        _soloState.value = latestSolo.copy(isPlaying = false, positionMs = 0L)
+                        runCatching { exoPlayer?.pause() }
+                        _statusBanner.value = "Autoplay couldn't find related tracks"
+                    }
+                    publishLiveStateAndDiagnostics()
+                }
+                publishLiveStateAndDiagnostics()
+                return
+            }
+
+            // Autoplay OFF (or already attempted for this seed track) -> stop cleanly
+            _soloState.value = solo.copy(isPlaying = false, positionMs = 0L)
+            runCatching { exoPlayer?.pause() }
             publishLiveStateAndDiagnostics()
             return
         }

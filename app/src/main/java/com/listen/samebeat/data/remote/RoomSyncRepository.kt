@@ -655,9 +655,18 @@ class RoomSyncRepository(
         updateQueue(newQueue)
     }
 
+    fun removeTrackFromQueueAt(index: Int) {
+        val room = _activeRoom.value ?: return
+        if (index !in room.queue.indices) return
+        val mutable = room.queue.toMutableList()
+        mutable.removeAt(index)
+        updateQueue(mutable)
+    }
+
     fun removeTrackFromQueue(trackId: String) {
         val room = _activeRoom.value ?: return
-        updateQueue(room.queue.filterNot { it.id == trackId })
+        val idx = room.queue.indexOfFirst { it.id == trackId }
+        if (idx >= 0) removeTrackFromQueueAt(idx)
     }
 
     fun moveTrackInQueue(fromIndex: Int, toIndex: Int) {
