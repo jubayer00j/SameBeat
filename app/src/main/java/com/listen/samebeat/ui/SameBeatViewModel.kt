@@ -169,11 +169,61 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val sleepTimerState: StateFlow<com.listen.samebeat.playback.SleepTimerState> =
         container.sleepTimerManager.state
 
+    val soloState: StateFlow<com.listen.samebeat.playback.SoloPlaybackState> =
+        container.playbackController.soloState
+
+    val recentlyPlayed: StateFlow<List<Track>> = container.database.recentlyPlayedDao()
+        .observeRecent()
+        .map { list -> list.map { it.toTrack() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val downloadedTracks: StateFlow<List<com.listen.samebeat.data.local.DownloadedTrackEntity>> =
+        container.offlineDownloadManager.downloadsFlow
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _storageRefreshTick = MutableStateFlow(0)
+    val storageSummary: StateFlow<com.listen.samebeat.data.download.StorageSummary> =
+        kotlinx.coroutines.flow.combine(downloadedTracks, _storageRefreshTick) { downloads, _ ->
+            container.offlineDownloadManager.queryStorageSummary(downloads)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            container.offlineDownloadManager.queryStorageSummary()
+        )
+
+    data class LocalPlaylistWithTracks(
+        val playlist: com.listen.samebeat.data.local.LocalPlaylistEntity,
+        val tracks: List<com.listen.samebeat.data.local.LocalPlaylistTrackEntity>
+    )
+
+    val localPlaylists: StateFlow<List<LocalPlaylistWithTracks>> =
+        kotlinx.coroutines.flow.combine(
+            container.database.localPlaylistDao().observePlaylists(),
+            container.database.localPlaylistDao().observeAllTracks()
+        ) { playlists, allTracks ->
+            val grouped = allTracks.groupBy { it.playlistId }
+            playlists.map { pl ->
+                LocalPlaylistWithTracks(
+                    playlist = pl,
+                    tracks = grouped[pl.id].orEmpty()
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _openLocalPlaylistId = MutableStateFlow<String?>(null)
+    val openLocalPlaylist: StateFlow<LocalPlaylistWithTracks?> =
+        kotlinx.coroutines.flow.combine(localPlaylists, _openLocalPlaylistId) { list, id ->
+            if (id == null) null else list.firstOrNull { it.playlist.id == id }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private var searchJob: Job? = null
     private var lyricsJob: Job? = null
     private var playlistDetailJob: Job? = null
     private var bannerAdvanceJob: Job? = null
     private var initialUsernamePromptChecked = false
+
+    private fun activeCurrentTrack(): Track? =
+        activeRoom.value?.currentTrack ?: soloState.value.currentTrack
 
     init {
         observeCachedLibrary()
@@ -200,8 +250,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     private fun observeTrackChangesForLyrics() {
         viewModelScope.launch {
-            activeRoom
-                .map { it?.currentTrack?.id }
+            kotlinx.coroutines.flow.combine(activeRoom, soloState) { room, solo ->
+                room?.currentTrack?.id ?: solo.currentTrack?.id
+            }
                 .distinctUntilChanged()
                 .collect { trackId ->
                     val currentState = _lyricsState.value
@@ -223,7 +274,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         forceRefresh: Boolean = false,
         provider: com.listen.samebeat.data.lyrics.LyricsProvider? = null
     ) {
-        val track = activeRoom.value?.currentTrack ?: return
+        val track = activeCurrentTrack() ?: return
         val videoId = track.id.trim()
         if (videoId.isBlank()) return
 
@@ -256,7 +307,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             }.getOrNull()
 
             // Guard against track having changed while fetching
-            if (activeRoom.value?.currentTrack?.id?.trim() != videoId) return@launch
+            if (activeCurrentTrack()?.id?.trim() != videoId) return@launch
             val resolved = result?.lyrics
             _lyricsState.value = if (resolved != null && resolved.hasContent) {
                 LyricsUiState.Found(
@@ -276,13 +327,13 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun restoreManualLyrics() {
-        val track = activeRoom.value?.currentTrack ?: return
+        val track = activeCurrentTrack() ?: return
         val videoId = track.id.trim()
         if (videoId.isBlank()) return
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             val saved = container.lyricsRepository.restoreSavedLyrics(videoId)
-            if (activeRoom.value?.currentTrack?.id?.trim() != videoId) return@launch
+            if (activeCurrentTrack()?.id?.trim() != videoId) return@launch
             if (saved != null && saved.hasContent) {
                 _lyricsState.value = LyricsUiState.Found(
                     lyrics = saved,
@@ -301,7 +352,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             val saved = container.lyricsRepository.replaceSavedLyrics(previewed)
-            if (activeRoom.value?.currentTrack?.id?.trim() != saved.videoId) return@launch
+            if (activeCurrentTrack()?.id?.trim() != saved.videoId) return@launch
             _lyricsState.value = LyricsUiState.Found(
                 lyrics = saved,
                 isPreviewingOverManual = false,
@@ -333,7 +384,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun saveManualLyrics(rawInput: String) {
-        val track = activeRoom.value?.currentTrack ?: return
+        val track = activeCurrentTrack() ?: return
         val videoId = track.id.trim()
         if (videoId.isBlank() || rawInput.isBlank()) return
 
@@ -477,6 +528,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun startNewRoom(
         roomTitle: String = "",
         roomPassword: String? = _pendingRoomPassword.value,
+        seedFromSolo: Boolean = false,
         onOpened: () -> Unit
     ) {
         val currentCode = activeRoom.value?.code ?: userActiveRoomCode.value
@@ -494,13 +546,22 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 )
                 val defaults = container.preferencesRepository.getDefaultHostSettings()
                 val title = roomTitle.ifBlank { "${effectiveUser.displayName}'s Room" }
+                val seed = if (seedFromSolo && soloState.value.currentTrack != null) {
+                    container.playbackController.buildRoomSeedFromSolo()
+                } else {
+                    null
+                }
                 val result = container.roomSyncRepository.createRoom(
                     title = title,
                     user = effectiveUser,
                     hostSettings = defaults,
-                    roomPassword = roomPassword
+                    roomPassword = roomPassword,
+                    seed = seed
                 )
-                result.onSuccess {
+                result.onSuccess { createdRoom ->
+                    if (seed != null && seed.currentTrack != null) {
+                        _snackbarMessage.value = "Room ${createdRoom.code} live — continuing playback"
+                    }
                     onOpened()
                 }.onFailure { err ->
                     _snackbarMessage.value = when (err) {
@@ -512,6 +573,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 _isBusy.value = false
             }
         }
+    }
+
+    fun startRoomFromSolo(onOpened: () -> Unit) {
+        startNewRoom(seedFromSolo = true, onOpened = onOpened)
     }
 
     fun joinRoomByCode(code: String, providedPassword: String? = null, onJoined: () -> Unit) {
@@ -562,9 +627,18 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    fun leaveRoom() {
-        container.playbackController.stopAndLeaveRoom(userProfile.value.uid)
-        _snackbarMessage.value = "Left room"
+    fun leaveRoom(continueInSolo: Boolean = true) {
+        val hadTrack = activeRoom.value?.currentTrack != null
+        val wasPlaying = isActuallyPlaying.value || activeRoom.value?.isPlaying == true
+        container.playbackController.stopAndLeaveRoom(
+            explicitUid = userProfile.value.uid,
+            continueInSolo = continueInSolo
+        )
+        _snackbarMessage.value = when {
+            hadTrack && continueInSolo && wasPlaying -> "Left room — continuing solo"
+            hadTrack -> "Left room — playback paused"
+            else -> "Left room"
+        }
     }
 
     fun onHomeScreenEntered() {
@@ -588,7 +662,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun deleteRecentRoom(code: String) {
         viewModelScope.launch {
             if (activeRoom.value?.code == code) {
-                container.playbackController.stopAndLeaveRoom(userProfile.value.uid)
+                container.playbackController.stopAndLeaveRoom(userProfile.value.uid, continueInSolo = false)
             }
             container.roomSyncRepository.permanentlyDeleteRoom(code, userProfile.value.uid)
             _snackbarMessage.value = "Room $code permanently deleted"
@@ -612,19 +686,50 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         container.preferencesRepository.update(transform)
     }
 
-    // Playback & Queue actions
+    // Playback & Queue actions (work in BOTH Solo Mode and Room Mode)
     fun togglePlayPause() = container.playbackController.togglePlayPause()
     fun seekTo(ms: Long) = container.playbackController.seekTo(ms)
     fun skipNext() = container.playbackController.skipNext()
     fun skipPrevious() = container.playbackController.skipPrevious()
-    fun toggleAutoplay() = container.roomSyncRepository.toggleAutoplay()
-    fun cycleRepeatMode() = container.roomSyncRepository.cycleRepeatMode()
-    fun shuffleQueue() = container.roomSyncRepository.shuffleQueue()
+
+    fun toggleAutoplay() {
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.toggleAutoplay()
+        } else {
+            container.playbackController.toggleSoloAutoplay()
+        }
+    }
+
+    fun cycleRepeatMode() {
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.cycleRepeatMode()
+        } else {
+            container.playbackController.cycleSoloRepeatMode()
+        }
+    }
+
+    fun shuffleQueue() {
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.shuffleQueue()
+        } else {
+            container.playbackController.shuffleSoloQueue()
+        }
+    }
+
     fun clearQueue() {
-        val currentQueue = activeRoom.value?.queue?.toList().orEmpty()
+        val inRoom = activeRoom.value != null
+        val currentQueue = if (inRoom) {
+            activeRoom.value?.queue?.toList().orEmpty()
+        } else {
+            soloState.value.queue.toList()
+        }
         if (currentQueue.isEmpty()) return
         queueUndoBuffer.record(currentQueue, "Queue cleared")
-        container.roomSyncRepository.clearQueue()
+        if (inRoom) {
+            container.roomSyncRepository.clearQueue()
+        } else {
+            container.playbackController.clearSoloQueue()
+        }
         _undoSnackbarEvent.value = UndoSnackbarEvent(
             message = "Queue cleared",
             actionLabel = "Undo",
@@ -632,8 +737,19 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         )
     }
 
-    fun toggleTrackLike(trackId: String) = container.roomSyncRepository.toggleTrackLike(trackId)
-    fun moveTrackInQueue(fromIndex: Int, toIndex: Int) = container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
+    fun toggleTrackLike(trackId: String) {
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.toggleTrackLike(trackId)
+        }
+    }
+
+    fun moveTrackInQueue(fromIndex: Int, toIndex: Int) {
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
+        } else {
+            container.playbackController.moveSoloTrackInQueue(fromIndex, toIndex)
+        }
+    }
 
     fun setSleepTimerMinutes(minutes: Int) {
         container.sleepTimerManager.setDurationMinutes(minutes)
@@ -656,24 +772,46 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun playTrackNow(track: Track) {
         container.playbackController.clearLocalSleepPause()
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
-        container.roomSyncRepository.playTrackNow(track.copy(addedBy = addedBy))
+        val taggedTrack = track.copy(addedBy = addedBy)
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.playTrackNow(taggedTrack)
+        } else {
+            container.playbackController.playSoloTrackNow(taggedTrack)
+        }
         _snackbarMessage.value = "Loading ${track.title}..."
     }
 
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
-        container.roomSyncRepository.addTrackToQueue(
-            track = track.copy(addedBy = addedBy),
-            playNext = playNext
-        )
+        val taggedTrack = track.copy(addedBy = addedBy)
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.addTrackToQueue(
+                track = taggedTrack,
+                playNext = playNext
+            )
+        } else {
+            container.playbackController.addSoloTrackToQueue(
+                track = taggedTrack,
+                playNext = playNext
+            )
+        }
         _snackbarMessage.value = if (playNext) "Playing ${track.title} next" else "Added ${track.title} to queue"
     }
 
     fun removeTrackFromQueue(trackId: String) {
-        val currentQueue = activeRoom.value?.queue?.toList().orEmpty()
+        val inRoom = activeRoom.value != null
+        val currentQueue = if (inRoom) {
+            activeRoom.value?.queue?.toList().orEmpty()
+        } else {
+            soloState.value.queue.toList()
+        }
         if (currentQueue.none { it.id == trackId }) return
         queueUndoBuffer.record(currentQueue, "Track removed")
-        container.roomSyncRepository.removeTrackFromQueue(trackId)
+        if (inRoom) {
+            container.roomSyncRepository.removeTrackFromQueue(trackId)
+        } else {
+            container.playbackController.removeSoloTrackFromQueue(trackId)
+        }
         _undoSnackbarEvent.value = UndoSnackbarEvent(
             message = "Track removed",
             actionLabel = "Undo",
@@ -683,7 +821,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun undoLastQueueChange() {
         val previousQueue = queueUndoBuffer.consumeIfValid() ?: return
-        container.roomSyncRepository.restoreQueue(previousQueue)
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.restoreQueue(previousQueue)
+        } else {
+            container.playbackController.restoreSoloQueue(previousQueue)
+        }
     }
 
     fun clearUndoSnackbar(eventId: Long) {
@@ -737,15 +879,20 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             _snackbarMessage.value = "No playable songs found in $playlistTitle"
             return
         }
+        container.playbackController.clearLocalSleepPause()
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
         val ordered = if (shuffle) tracks.shuffled() else tracks
-        val batch = ordered.take(50)
-        container.roomSyncRepository.playTrackNow(batch.first().copy(addedBy = addedBy))
-        batch.drop(1).forEach { track ->
-            container.roomSyncRepository.addTrackToQueue(
-                track = track.copy(addedBy = addedBy),
-                playNext = false
-            )
+        val batch = ordered.take(50).map { it.copy(addedBy = addedBy) }
+        if (activeRoom.value != null) {
+            container.roomSyncRepository.playTrackNow(batch.first())
+            batch.drop(1).forEach { track ->
+                container.roomSyncRepository.addTrackToQueue(
+                    track = track,
+                    playNext = false
+                )
+            }
+        } else {
+            container.playbackController.playAllSolo(batch, shuffle = false)
         }
         _snackbarMessage.value = if (shuffle) {
             "Shuffling ${batch.size} songs from $playlistTitle"
@@ -760,15 +907,185 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             return
         }
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
-        val batch = tracks.take(50)
-        batch.forEach { track ->
-            container.roomSyncRepository.addTrackToQueue(
-                track = track.copy(addedBy = addedBy),
-                playNext = false
-            )
+        val batch = tracks.take(50).map { it.copy(addedBy = addedBy) }
+        if (activeRoom.value != null) {
+            batch.forEach { track ->
+                container.roomSyncRepository.addTrackToQueue(
+                    track = track,
+                    playNext = false
+                )
+            }
+        } else {
+            container.playbackController.queueAllSolo(batch)
         }
         _snackbarMessage.value = "Queued ${batch.size} songs from $playlistTitle"
     }
+
+    // --- Local Custom Playlists (Phase 2) ---
+
+    fun createLocalPlaylist(rawName: String, initialTrack: Track? = null) {
+        val clean = rawName.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val id = java.util.UUID.randomUUID().toString()
+            val dao = container.database.localPlaylistDao()
+            dao.upsertPlaylist(
+                com.listen.samebeat.data.local.LocalPlaylistEntity(
+                    id = id,
+                    name = clean,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            if (initialTrack != null) {
+                dao.insertTrack(
+                    com.listen.samebeat.data.local.LocalPlaylistTrackEntity(
+                        playlistId = id,
+                        videoId = initialTrack.id,
+                        title = initialTrack.title,
+                        artist = initialTrack.artist,
+                        durationMs = initialTrack.durationMs,
+                        artworkUrl = initialTrack.thumbUrl,
+                        position = 0,
+                        addedAt = now
+                    )
+                )
+            }
+            _snackbarMessage.value = if (initialTrack != null) {
+                "Created \"$clean\" & added ${initialTrack.title}"
+            } else {
+                "Created playlist \"$clean\""
+            }
+        }
+    }
+
+    fun renameLocalPlaylist(playlistId: String, rawName: String) {
+        val clean = rawName.trim()
+        if (playlistId.isBlank() || clean.isBlank()) return
+        viewModelScope.launch {
+            container.database.localPlaylistDao().renamePlaylist(playlistId, clean)
+            _snackbarMessage.value = "Renamed playlist to \"$clean\""
+        }
+    }
+
+    fun deleteLocalPlaylist(playlistId: String) {
+        if (playlistId.isBlank()) return
+        if (_openLocalPlaylistId.value == playlistId) {
+            _openLocalPlaylistId.value = null
+        }
+        viewModelScope.launch {
+            val dao = container.database.localPlaylistDao()
+            dao.deleteTracksForPlaylist(playlistId)
+            dao.deletePlaylist(playlistId)
+            _snackbarMessage.value = "Playlist deleted"
+        }
+    }
+
+    fun addTrackToLocalPlaylist(playlistId: String, playlistName: String, track: Track) {
+        if (playlistId.isBlank() || track.id.isBlank()) return
+        viewModelScope.launch {
+            val dao = container.database.localPlaylistDao()
+            val nextPos = dao.getMaxPosition(playlistId) + 1
+            val now = System.currentTimeMillis()
+            dao.insertTrack(
+                com.listen.samebeat.data.local.LocalPlaylistTrackEntity(
+                    playlistId = playlistId,
+                    videoId = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    durationMs = track.durationMs,
+                    artworkUrl = track.thumbUrl,
+                    position = nextPos,
+                    addedAt = now
+                )
+            )
+            dao.touchPlaylist(playlistId, now)
+            _snackbarMessage.value = "Added to \"$playlistName\""
+        }
+    }
+
+    fun removeTrackFromLocalPlaylist(playlistId: String, rowId: Long) {
+        viewModelScope.launch {
+            val dao = container.database.localPlaylistDao()
+            val current = dao.getTracksForPlaylist(playlistId)
+            dao.deleteTrackByRowId(rowId)
+            val reindexed = com.listen.samebeat.data.local.LocalPlaylistPolicy.removeTrackByRowId(current, rowId)
+            if (reindexed.isNotEmpty()) {
+                dao.upsertTracks(reindexed)
+            }
+            dao.touchPlaylist(playlistId)
+            _snackbarMessage.value = "Removed from playlist"
+        }
+    }
+
+    fun reorderLocalPlaylistTracks(playlistId: String, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            val dao = container.database.localPlaylistDao()
+            val current = dao.getTracksForPlaylist(playlistId)
+            val reordered = com.listen.samebeat.data.local.LocalPlaylistPolicy.reorderTracks(current, fromIndex, toIndex)
+            if (reordered !== current) {
+                dao.upsertTracks(reordered)
+                dao.touchPlaylist(playlistId)
+            }
+        }
+    }
+
+    fun openLocalPlaylistDetail(playlistId: String) {
+        _playlistDetailState.value = null
+        _openLocalPlaylistId.value = playlistId
+    }
+
+    fun closeLocalPlaylistDetail() {
+        _openLocalPlaylistId.value = null
+    }
+
+    // --- Offline Audio Downloads (Phase 2) ---
+
+    fun downloadTrack(track: Track) {
+        container.offlineDownloadManager.downloadTrack(track)
+        _snackbarMessage.value = "Downloading ${track.title}..."
+    }
+
+    fun downloadAllTracks(tracks: List<Track>, label: String) {
+        if (tracks.isEmpty()) return
+        container.offlineDownloadManager.downloadTracks(tracks)
+        _snackbarMessage.value = "Downloading ${tracks.distinctBy { it.id }.size} tracks from $label..."
+    }
+
+    fun cancelDownload(videoId: String) {
+        container.offlineDownloadManager.cancelDownload(videoId)
+        _snackbarMessage.value = "Download cancelled"
+    }
+
+    fun retryDownload(record: com.listen.samebeat.data.local.DownloadedTrackEntity) {
+        container.offlineDownloadManager.retryDownload(record)
+        _snackbarMessage.value = "Retrying ${record.title}..."
+    }
+
+    fun deleteDownload(videoId: String) {
+        container.offlineDownloadManager.deleteDownload(videoId)
+        _storageRefreshTick.value += 1
+        _snackbarMessage.value = "Removed offline download"
+    }
+
+    fun clearAllDownloads() {
+        container.offlineDownloadManager.clearAllDownloads()
+        _storageRefreshTick.value += 1
+        _snackbarMessage.value = "All offline downloads cleared"
+    }
+
+    fun setDownloadStorageType(type: com.listen.samebeat.data.model.DownloadStorageType) {
+        container.preferencesRepository.update { it.copy(downloadStorageType = type) }
+        _storageRefreshTick.value += 1
+    }
+
+    fun refreshStorageSummary() {
+        _storageRefreshTick.value += 1
+    }
+
+    fun isLocalFileReadable(localPath: String): Boolean =
+        container.offlineDownloadManager.isLocalFileReadable(localPath)
 
     // Chat & Emoji actions
     fun sendChatMessage(text: String) {

@@ -128,6 +128,11 @@ data class UserProfile(
     val provider: AuthProviderType = AuthProviderType.LOCAL_GUEST
 )
 
+enum class DownloadStorageType {
+    INTERNAL,
+    SD_CARD
+}
+
 data class UserPreferences(
     val displayName: String = "Midnight Listener",
     val remoteMode: Boolean = false,
@@ -139,7 +144,8 @@ data class UserPreferences(
     val defaultGuestsRemote: Boolean = false,
     val defaultSignInRequired: Boolean = false,
     val defaultSkipUnavailable: Boolean = true,
-    val lyricsFontScale: Float = LyricsFontScaleUtils.DEFAULT_SCALE
+    val lyricsFontScale: Float = LyricsFontScaleUtils.DEFAULT_SCALE,
+    val downloadStorageType: DownloadStorageType = DownloadStorageType.INTERNAL
 )
 
 object LyricsFontScaleUtils {

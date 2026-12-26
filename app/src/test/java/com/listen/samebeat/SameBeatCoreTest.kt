@@ -857,4 +857,173 @@ class SameBeatCoreTest {
         assertTrue(eotState.isActive)
         assertEquals("End of track", eotState.compactLabel())
     }
+
+    @Test
+    fun soloQueueManager_handlesQueueOpsAndSeamlessRoomHandoffPayload() {
+        val mgr = com.listen.samebeat.playback.SoloQueueManager
+        val t1 = com.listen.samebeat.data.model.Track(id = "s1", title = "Song 1", durationMs = 240_000L)
+        val t2 = com.listen.samebeat.data.model.Track(id = "s2", title = "Song 2", durationMs = 200_000L)
+        val t3 = com.listen.samebeat.data.model.Track(id = "s3", title = "Song 3", durationMs = 180_000L)
+
+        var state = com.listen.samebeat.playback.SoloPlaybackState()
+        // Adding to empty solo player starts playing immediately
+        state = mgr.addToQueue(state, t1, playNext = false)
+        assertEquals(t1, state.currentTrack)
+        assertTrue(state.isPlaying)
+        assertTrue(state.queue.isEmpty())
+
+        // Append & playNext & move & remove & restore
+        state = mgr.addToQueue(state, t2, playNext = false)
+        state = mgr.addToQueue(state, t3, playNext = true)
+        assertEquals(listOf(t3, t2), state.queue)
+
+        state = mgr.moveInQueue(state, fromIndex = 1, toIndex = 0)
+        assertEquals(listOf(t2, t3), state.queue)
+
+        val snapshot = state.queue
+        state = mgr.removeFromQueue(state, t2.id)
+        assertEquals(listOf(t3), state.queue)
+        state = mgr.restoreQueue(state, snapshot)
+        assertEquals(listOf(t2, t3), state.queue)
+
+        // Solo -> Room seed preserves exact live position, playing state, repeat, autoplay & queue
+        state = state.copy(repeatMode = com.listen.samebeat.data.model.RepeatMode.QUEUE, autoplay = false)
+        val seed = mgr.toRoomSeed(state = state, livePositionMs = 95_400L, liveIsPlaying = true)
+        assertEquals(t1, seed.currentTrack)
+        assertEquals(95_400L, seed.positionMs)
+        assertTrue(seed.isPlaying)
+        assertEquals(com.listen.samebeat.data.model.RepeatMode.QUEUE, seed.repeatMode)
+        assertFalse(seed.autoplay)
+        assertEquals(listOf(t2, t3), seed.queue)
+
+        // Skip next & previous
+        val nextState = mgr.skipToNext(state)
+        assertEquals(t2, nextState.currentTrack)
+        assertEquals(listOf(t3, t1), nextState.queue) // RepeatMode.QUEUE wraps t1 to end
+        val prevState = mgr.skipToPrevious(nextState)
+        assertEquals(t1, prevState.currentTrack)
+
+        // Room -> Solo handoff preserves track, queue, live position, and keepPlaying choice
+        val room = com.listen.samebeat.data.model.RoomState(
+            code = "SB-7K2M9",
+            currentTrack = t1,
+            isPlaying = true,
+            positionMs = 40_000L,
+            repeatMode = com.listen.samebeat.data.model.RepeatMode.TRACK,
+            autoplay = true,
+            queue = listOf(t2, t3)
+        )
+        val continuedSolo = mgr.fromRoomState(room, livePositionMs = 112_000L, keepPlaying = true)
+        assertEquals(t1, continuedSolo.currentTrack)
+        assertEquals(112_000L, continuedSolo.positionMs)
+        assertTrue(continuedSolo.isPlaying)
+        assertEquals(listOf(t2, t3), continuedSolo.queue)
+
+        val pausedSolo = mgr.fromRoomState(room, livePositionMs = 112_000L, keepPlaying = false)
+        assertEquals(t1, pausedSolo.currentTrack)
+        assertFalse(pausedSolo.isPlaying)
+    }
+
+    @Test
+    fun phase2_localPlaylistOrderingAndDuplicateSafety() {
+        val policy = com.listen.samebeat.data.local.LocalPlaylistPolicy
+        // Same videoId added twice with distinct auto-gen rowIds
+        val r1 = com.listen.samebeat.data.local.LocalPlaylistTrackEntity(
+            rowId = 1L, playlistId = "pl1", videoId = "dup_vid", title = "Song A",
+            artist = "Artist", durationMs = 200_000L, artworkUrl = "", position = 0
+        )
+        val r2 = com.listen.samebeat.data.local.LocalPlaylistTrackEntity(
+            rowId = 2L, playlistId = "pl1", videoId = "other_vid", title = "Song B",
+            artist = "Artist", durationMs = 180_000L, artworkUrl = "", position = 1
+        )
+        val r3 = com.listen.samebeat.data.local.LocalPlaylistTrackEntity(
+            rowId = 3L, playlistId = "pl1", videoId = "dup_vid", title = "Song A",
+            artist = "Artist", durationMs = 200_000L, artworkUrl = "", position = 2
+        )
+
+        val reordered = policy.reorderTracks(listOf(r1, r2, r3), fromIndex = 2, toIndex = 0)
+        assertEquals(listOf(3L, 1L, 2L), reordered.map { it.rowId })
+        assertEquals(listOf(0, 1, 2), reordered.map { it.position })
+
+        // Removing rowId 1L keeps the duplicate entry rowId 3L intact
+        val afterRemove = policy.removeTrackByRowId(reordered, rowId = 1L)
+        assertEquals(listOf(3L, 2L), afterRemove.map { it.rowId })
+        assertEquals(listOf(0, 1), afterRemove.map { it.position })
+    }
+
+    @Test
+    fun phase2_recentlyPlayedDeduplicatesAndCapsAt50() {
+        val policy = com.listen.samebeat.data.local.RecentlyPlayedPolicy
+        var list = emptyList<com.listen.samebeat.data.model.Track>()
+        for (i in 1..60) {
+            list = policy.recordPlayed(
+                list,
+                com.listen.samebeat.data.model.Track(id = "v$i", title = "Track $i")
+            )
+        }
+        assertEquals(50, list.size)
+        assertEquals("v60", list.first().id)
+        assertEquals("v11", list.last().id)
+
+        // Playing an already-present track moves it to top without duplicating
+        list = policy.recordPlayed(list, com.listen.samebeat.data.model.Track(id = "v25", title = "Track 25"))
+        assertEquals(50, list.size)
+        assertEquals("v25", list.first().id)
+        assertEquals(1, list.count { it.id == "v25" })
+    }
+
+    @Test
+    fun phase2_storageFormattingAndOfflineFirstDecisionHelper() {
+        val helper = com.listen.samebeat.data.download.DownloadStorageHelper
+        val internal = com.listen.samebeat.data.download.StorageVolumeInfo(
+            type = com.listen.samebeat.data.model.DownloadStorageType.INTERNAL,
+            label = "Internal",
+            rootPath = "/data/internal",
+            available = true,
+            freeBytes = 15_247_133_900L // ~14.2 GB
+        )
+        val missingSd = com.listen.samebeat.data.download.StorageVolumeInfo(
+            type = com.listen.samebeat.data.model.DownloadStorageType.SD_CARD,
+            label = "SD Card",
+            rootPath = null,
+            available = false,
+            freeBytes = 0L
+        )
+        assertEquals("Internal • 14.2 GB free", helper.formatVolumeLabel(internal))
+        assertEquals("SD Card not detected", helper.formatVolumeLabel(missingSd))
+
+        val completedSd = com.listen.samebeat.data.local.DownloadedTrackEntity(
+            videoId = "abc123",
+            title = "Offline Song",
+            artist = "Artist",
+            durationMs = 210_000L,
+            artworkUrl = "",
+            storageType = com.listen.samebeat.data.model.DownloadStorageType.SD_CARD.name,
+            localPath = "/storage/sd/downloads/abc123.m4a",
+            mimeType = "audio/mp4",
+            sizeBytes = 4_200_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.COMPLETED,
+            progress = 100
+        )
+
+        // Completed & readable -> PlayLocalFile (zero network calls)
+        val localDecision = helper.decidePlaybackSource(completedSd, fileExistsAndReadable = true)
+        assertTrue(localDecision is com.listen.samebeat.data.download.OfflinePlaybackDecision.PlayLocalFile)
+        assertEquals(
+            "/storage/sd/downloads/abc123.m4a",
+            (localDecision as com.listen.samebeat.data.download.OfflinePlaybackDecision.PlayLocalFile).localPath
+        )
+
+        // Completed on SD_CARD but unmounted/unreadable -> FallbackOnline with sdCardUnavailable = true
+        val sdMissingDecision = helper.decidePlaybackSource(completedSd, fileExistsAndReadable = false)
+        assertTrue(sdMissingDecision is com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline)
+        assertTrue((sdMissingDecision as com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline).sdCardUnavailable)
+        assertTrue(helper.isSdCardTrackUnavailable(completedSd, fileReadable = false))
+
+        // Still downloading -> FallbackOnline without SD error
+        val inProgress = completedSd.copy(status = com.listen.samebeat.data.download.DownloadStatus.DOWNLOADING, progress = 42)
+        val dlDecision = helper.decidePlaybackSource(inProgress, fileExistsAndReadable = false)
+        assertTrue(dlDecision is com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline)
+        assertFalse((dlDecision as com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline).sdCardUnavailable)
+    }
 }

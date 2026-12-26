@@ -31,7 +31,13 @@ class PreferencesRepository(context: Context) {
         defaultSkipUnavailable = prefs.getBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, true),
         lyricsFontScale = com.listen.samebeat.data.model.LyricsFontScaleUtils.clamp(
             prefs.getFloat(KEY_LYRICS_FONT_SCALE, com.listen.samebeat.data.model.LyricsFontScaleUtils.DEFAULT_SCALE)
-        )
+        ),
+        downloadStorageType = runCatching {
+            com.listen.samebeat.data.model.DownloadStorageType.valueOf(
+                prefs.getString(KEY_DOWNLOAD_STORAGE_TYPE, com.listen.samebeat.data.model.DownloadStorageType.INTERNAL.name)
+                    ?: com.listen.samebeat.data.model.DownloadStorageType.INTERNAL.name
+            )
+        }.getOrDefault(com.listen.samebeat.data.model.DownloadStorageType.INTERNAL)
     )
 
     fun update(transform: (UserPreferences) -> UserPreferences) {
@@ -53,6 +59,7 @@ class PreferencesRepository(context: Context) {
             .putBoolean(KEY_DEFAULT_SIGN_IN_REQUIRED, updated.defaultSignInRequired)
             .putBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, updated.defaultSkipUnavailable)
             .putFloat(KEY_LYRICS_FONT_SCALE, updated.lyricsFontScale)
+            .putString(KEY_DOWNLOAD_STORAGE_TYPE, updated.downloadStorageType.name)
             .apply()
         _preferences.value = updated
     }
@@ -89,5 +96,6 @@ class PreferencesRepository(context: Context) {
         private const val KEY_DEFAULT_SIGN_IN_REQUIRED = "default_sign_in_required"
         private const val KEY_DEFAULT_SKIP_UNAVAILABLE = "default_skip_unavailable"
         private const val KEY_LYRICS_FONT_SCALE = "lyrics_font_scale"
+        private const val KEY_DOWNLOAD_STORAGE_TYPE = "download_storage_type"
     }
 }

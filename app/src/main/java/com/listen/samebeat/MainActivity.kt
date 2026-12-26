@@ -143,6 +143,13 @@ class MainActivity : ComponentActivity() {
 
                 val undoSnackbarEvent by viewModel.undoSnackbarEvent.collectAsState()
                 val sleepTimerState by viewModel.sleepTimerState.collectAsState()
+                val soloState by viewModel.soloState.collectAsState()
+                val recentlyPlayed by viewModel.recentlyPlayed.collectAsState()
+                val localPlaylists by viewModel.localPlaylists.collectAsState()
+                val openLocalPlaylist by viewModel.openLocalPlaylist.collectAsState()
+                val downloadedTracks by viewModel.downloadedTracks.collectAsState()
+                val storageSummary by viewModel.storageSummary.collectAsState()
+                var showLeaveRoomChoiceDialog by remember { mutableStateOf(false) }
 
                 LaunchedEffect(snackbarMessage) {
                     val msg = snackbarMessage ?: return@LaunchedEffect
@@ -170,6 +177,8 @@ class MainActivity : ComponentActivity() {
 
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
+                val hasMiniPlayerOnHome = currentRoute == ROUTE_HOME &&
+                    (activeRoom?.currentTrack != null || soloState.currentTrack != null)
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     val forceUpdateConfig = mandatoryRelease
@@ -191,7 +200,13 @@ class MainActivity : ComponentActivity() {
                                 hostState = snackbarHostState,
                                 modifier = Modifier
                                     .navigationBarsPadding()
-                                    .padding(bottom = if (currentRoute == ROUTE_ROOM) 88.dp else 12.dp)
+                                    .padding(
+                                        bottom = when {
+                                            hasMiniPlayerOnHome -> 162.dp
+                                            currentRoute == ROUTE_HOME || currentRoute == ROUTE_ROOM -> 88.dp
+                                            else -> 12.dp
+                                        }
+                                    )
                             ) { data ->
                                 Snackbar(
                                     snackbarData = data,
@@ -212,12 +227,36 @@ class MainActivity : ComponentActivity() {
                                 startDestination = ROUTE_HOME
                             ) {
                             composable(ROUTE_HOME) {
-                                HomeScreen(
+                                com.listen.samebeat.ui.screens.SoloMainShellScreen(
                                     userProfile = userProfile,
                                     claimedUsername = claimedUsername,
                                     preferences = preferences,
                                     activeRoom = activeRoom,
                                     userActiveRoomCode = userActiveRoomCode,
+                                    soloState = soloState,
+                                    positionMs = positionMs,
+                                    durationMs = durationMs,
+                                    isActuallyPlaying = isActuallyPlaying,
+                                    isBuffering = isBuffering,
+                                    lyricsState = lyricsState,
+                                    sleepTimerState = sleepTimerState,
+                                    playlistDetailState = playlistDetailState,
+                                    ytMusicStatus = ytMusicStatus,
+                                    ytMusicError = ytMusicError,
+                                    isSyncingYtm = isSyncingYtm,
+                                    likedSongs = likedSongs,
+                                    playlists = playlists,
+                                    listenAgain = listenAgain,
+                                    recentlyPlayed = recentlyPlayed,
+                                    localPlaylists = localPlaylists,
+                                    openLocalPlaylist = openLocalPlaylist,
+                                    downloadedTracks = downloadedTracks,
+                                    isLocalFileReadable = viewModel::isLocalFileReadable,
+                                    searchQuery = searchQuery,
+                                    searchHistory = searchHistory,
+                                    searchResults = searchResults,
+                                    searchError = searchError,
+                                    isSearching = isSearching,
                                     pendingRoomPassword = pendingRoomPassword,
                                     pendingPasswordJoin = pendingPasswordJoin,
                                     showInitialUsernamePrompt = showInitialUsernamePrompt,
@@ -232,6 +271,11 @@ class MainActivity : ComponentActivity() {
                                     onStopObservingRecentRooms = viewModel::stopObservingRecentRooms,
                                     onStartRoom = {
                                         viewModel.startNewRoom {
+                                            navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                        }
+                                    },
+                                    onStartRoomFromSolo = {
+                                        viewModel.startRoomFromSolo {
                                             navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
                                         }
                                     },
@@ -257,12 +301,67 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     },
-                                    onLeaveActiveRoom = viewModel::leaveRoom,
+                                    onLeaveActiveRoom = {
+                                        if (activeRoom?.currentTrack != null && (isActuallyPlaying || activeRoom?.isPlaying == true)) {
+                                            showLeaveRoomChoiceDialog = true
+                                        } else {
+                                            viewModel.leaveRoom(continueInSolo = false)
+                                        }
+                                    },
                                     onSaveRoomDefaults = viewModel::saveRoomDefaults,
                                     onDeleteRecentRoom = viewModel::deleteRecentRoom,
                                     onOpenSettings = {
+                                        viewModel.refreshStorageSummary()
                                         navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
-                                    }
+                                    },
+                                    onConnectYouTubeMusic = {
+                                        navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
+                                    },
+                                    onRefreshYouTubeMusic = viewModel::refreshYouTubeMusicLibrary,
+                                    onTogglePlayPause = viewModel::togglePlayPause,
+                                    onSeek = viewModel::seekTo,
+                                    onSkipNext = viewModel::skipNext,
+                                    onSkipPrevious = viewModel::skipPrevious,
+                                    onToggleAutoplay = viewModel::toggleAutoplay,
+                                    onCycleRepeat = viewModel::cycleRepeatMode,
+                                    onShuffleQueue = viewModel::shuffleQueue,
+                                    onClearQueue = viewModel::clearQueue,
+                                    onMoveTrackInQueue = viewModel::moveTrackInQueue,
+                                    onPlayTrackNow = viewModel::playTrackNow,
+                                    onAddTrackToQueue = viewModel::addTrackToQueue,
+                                    onRemoveTrackFromQueue = viewModel::removeTrackFromQueue,
+                                    onOpenPlaylist = viewModel::openPlaylistDetail,
+                                    onClosePlaylist = viewModel::closePlaylistDetail,
+                                    onRetryPlaylist = viewModel::retryPlaylistDetail,
+                                    onPlayAllFromPlaylist = viewModel::playAllTracks,
+                                    onQueueAllFromPlaylist = viewModel::queueAllTracks,
+                                    onCreateLocalPlaylist = viewModel::createLocalPlaylist,
+                                    onRenameLocalPlaylist = viewModel::renameLocalPlaylist,
+                                    onDeleteLocalPlaylist = viewModel::deleteLocalPlaylist,
+                                    onAddTrackToLocalPlaylist = viewModel::addTrackToLocalPlaylist,
+                                    onRemoveTrackFromLocalPlaylist = viewModel::removeTrackFromLocalPlaylist,
+                                    onReorderLocalPlaylistTracks = viewModel::reorderLocalPlaylistTracks,
+                                    onOpenLocalPlaylist = viewModel::openLocalPlaylistDetail,
+                                    onCloseLocalPlaylist = viewModel::closeLocalPlaylistDetail,
+                                    onDownloadTrack = viewModel::downloadTrack,
+                                    onDownloadAllTracks = viewModel::downloadAllTracks,
+                                    onCancelDownload = viewModel::cancelDownload,
+                                    onRetryDownload = viewModel::retryDownload,
+                                    onDeleteDownload = viewModel::deleteDownload,
+                                    onSearchQueryChange = viewModel::onSearchQueryChange,
+                                    onSubmitSearchQuery = viewModel::submitSearchQuery,
+                                    onRemoveSearchHistoryItem = viewModel::removeSearchHistoryItem,
+                                    onClearSearchHistory = viewModel::clearSearchHistory,
+                                    onLoadLyrics = { force -> viewModel.loadLyricsForCurrentTrack(forceRefresh = force) },
+                                    onSelectLyricsProvider = viewModel::selectLyricsProvider,
+                                    onAdjustLyricsOffset = viewModel::adjustLyricsSyncOffset,
+                                    onResetLyricsOffset = viewModel::resetLyricsSyncOffset,
+                                    onRestoreManualLyrics = viewModel::restoreManualLyrics,
+                                    onReplaceManualWithPreview = viewModel::replaceManualWithPreviewedLyrics,
+                                    onSaveManualLyrics = viewModel::saveManualLyrics,
+                                    onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+                                    onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
+                                    onCancelSleepTimer = viewModel::cancelSleepTimer
                                 )
                             }
 
@@ -299,6 +398,7 @@ class MainActivity : ComponentActivity() {
                                         imageLoader = container.imageLoader,
                                         onBack = { navController.popBackStack() },
                                         onOpenSettings = {
+                                            viewModel.refreshStorageSummary()
                                             navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
                                         },
                                         onShareInvite = ::shareRoomInvite,
@@ -360,8 +460,12 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onInviteFriends = ::shareRoomInvite,
                                     onLeaveRoom = {
-                                        viewModel.leaveRoom()
-                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                        if (activeRoom?.currentTrack != null && (isActuallyPlaying || activeRoom?.isPlaying == true)) {
+                                            showLeaveRoomChoiceDialog = true
+                                        } else {
+                                            viewModel.leaveRoom(continueInSolo = false)
+                                            navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                        }
                                     },
                                     onClaimUsername = { raw -> viewModel.claimUsername(raw) },
                                     onClearUsernameError = viewModel::clearUsernameError,
@@ -379,7 +483,10 @@ class MainActivity : ComponentActivity() {
                                     sleepTimerState = sleepTimerState,
                                     onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
                                     onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
-                                    onCancelSleepTimer = viewModel::cancelSleepTimer
+                                    onCancelSleepTimer = viewModel::cancelSleepTimer,
+                                    storageSummary = storageSummary,
+                                    onSetDownloadStorageType = viewModel::setDownloadStorageType,
+                                    onClearAllDownloads = viewModel::clearAllDownloads
                                 )
                             }
 
@@ -390,6 +497,55 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
+
+                    if (showLeaveRoomChoiceDialog) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showLeaveRoomChoiceDialog = false },
+                            containerColor = SameBeatColors.SurfaceCard,
+                            titleContentColor = SameBeatColors.PrimaryText,
+                            textContentColor = SameBeatColors.SecondaryText,
+                            title = {
+                                androidx.compose.material3.Text(
+                                    text = "Leave room?",
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                androidx.compose.material3.Text(
+                                    text = "Keep playing \"${activeRoom?.currentTrack?.title.orEmpty()}\" solo in your mini-player, or pause playback?"
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        showLeaveRoomChoiceDialog = false
+                                        viewModel.leaveRoom(continueInSolo = true)
+                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                    }
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = "Continue solo",
+                                        color = SameBeatColors.AuroraCyan,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        showLeaveRoomChoiceDialog = false
+                                        viewModel.leaveRoom(continueInSolo = false)
+                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                    }
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = "Pause & leave",
+                                        color = SameBeatColors.SecondaryText
+                                    )
+                                }
+                            }
+                        )
                     }
 
                     if (showAuthModal) {

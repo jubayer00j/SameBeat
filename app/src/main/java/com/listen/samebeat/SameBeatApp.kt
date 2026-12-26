@@ -77,6 +77,14 @@ class SameBeatContainer(context: Context) {
     val sleepTimerManager: com.listen.samebeat.playback.SleepTimerManager =
         com.listen.samebeat.playback.SleepTimerManager(appContext)
 
+    val offlineDownloadManager: com.listen.samebeat.data.download.OfflineDownloadManager =
+        com.listen.samebeat.data.download.OfflineDownloadManager(
+            context = appContext,
+            downloadedTrackDao = database.downloadedTrackDao(),
+            preferencesRepository = preferencesRepository,
+            streamExtractor = streamExtractor
+        )
+
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,
         roomSyncRepository = roomSyncRepository,
@@ -84,7 +92,9 @@ class SameBeatContainer(context: Context) {
         streamExtractor = streamExtractor,
         listenAgainDao = database.listenAgainDao(),
         currentUserUidProvider = { authRepository.currentUser.value.uid },
-        sleepTimerManager = sleepTimerManager
+        sleepTimerManager = sleepTimerManager,
+        offlineDownloadManager = offlineDownloadManager,
+        recentlyPlayedDao = database.recentlyPlayedDao()
     )
 }
 

@@ -115,12 +115,16 @@ fun SettingsScreen(
     sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
     onSetSleepTimerMinutes: (Int) -> Unit = {},
     onSetSleepTimerEndOfTrack: () -> Unit = {},
-    onCancelSleepTimer: () -> Unit = {}
+    onCancelSleepTimer: () -> Unit = {},
+    storageSummary: com.listen.samebeat.data.download.StorageSummary? = null,
+    onSetDownloadStorageType: (com.listen.samebeat.data.model.DownloadStorageType) -> Unit = {},
+    onClearAllDownloads: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val usernameFocusRequester = remember { FocusRequester() }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showClearDownloadsConfirm by remember { mutableStateOf(false) }
     val currentHandle = claimedUsername.ifBlank { userProfile.displayName }
     var editableUsername by remember(claimedUsername, userProfile.displayName) {
         mutableStateOf(claimedUsername.ifBlank { userProfile.displayName.lowercase().filter { it.isLetterOrDigit() || it == '_' } })
@@ -681,6 +685,164 @@ fun SettingsScreen(
                 }
             }
 
+            if (storageSummary != null) {
+                item {
+                    SettingsSectionCard(title = "Downloads") {
+                        Text(
+                            text = "Download location",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        val internalSelected = preferences.downloadStorageType == com.listen.samebeat.data.model.DownloadStorageType.INTERNAL
+                        val sdSelected = preferences.downloadStorageType == com.listen.samebeat.data.model.DownloadStorageType.SD_CARD
+                        val sdAvailable = storageSummary.sdCard.available
+
+                        // Internal Storage Option
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (internalSelected) SameBeatColors.AuroraCyan.copy(alpha = 0.14f)
+                                    else SameBeatColors.ElevatedSurface
+                                )
+                                .border(
+                                    1.dp,
+                                    if (internalSelected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    onSetDownloadStorageType(com.listen.samebeat.data.model.DownloadStorageType.INTERNAL)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = com.listen.samebeat.data.download.DownloadStorageHelper.formatVolumeLabel(storageSummary.internal),
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "Default app storage",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            if (internalSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = SameBeatColors.AuroraCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // External SD Card Option
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (sdSelected && sdAvailable) SameBeatColors.AuroraCyan.copy(alpha = 0.14f)
+                                    else SameBeatColors.ElevatedSurface
+                                )
+                                .border(
+                                    1.dp,
+                                    if (sdSelected && sdAvailable) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = sdAvailable) {
+                                    onSetDownloadStorageType(com.listen.samebeat.data.model.DownloadStorageType.SD_CARD)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = com.listen.samebeat.data.download.DownloadStorageHelper.formatVolumeLabel(storageSummary.sdCard),
+                                    color = if (sdAvailable) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = if (sdAvailable) "External removable storage" else "Insert a mounted SD card to use",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            if (sdSelected && sdAvailable) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = SameBeatColors.AuroraCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Switching location applies to new downloads. Existing downloads stay playable from where they were saved.",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 11.5.sp
+                        )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            color = SameBeatColors.BorderSubtle
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Space used by SameBeat",
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = com.listen.samebeat.data.download.DownloadStorageHelper.formatBytes(storageSummary.totalUsedBytes),
+                                    color = SameBeatColors.AuroraCyan,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            TextButton(
+                                onClick = { showClearDownloadsConfirm = true },
+                                enabled = storageSummary.totalUsedBytes > 0L
+                            ) {
+                                Text(
+                                    text = "Clear all downloads",
+                                    color = if (storageSummary.totalUsedBytes > 0L) SameBeatColors.DangerCoral
+                                    else SameBeatColors.SecondaryText.copy(alpha = 0.45f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 SettingsSectionCard(title = "Notifications & Hosting") {
                     SettingsToggleRow(
@@ -929,6 +1091,32 @@ fun SettingsScreen(
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+
+    if (showClearDownloadsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearDownloadsConfirm = false },
+            containerColor = SameBeatColors.SurfaceCard,
+            titleContentColor = SameBeatColors.PrimaryText,
+            textContentColor = SameBeatColors.SecondaryText,
+            title = { Text("Clear all downloads?", fontWeight = FontWeight.Bold) },
+            text = { Text("This deletes all offline audio files downloaded by SameBeat from Internal storage and SD Card.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearDownloadsConfirm = false
+                        onClearAllDownloads()
+                    }
+                ) {
+                    Text("Clear all", color = SameBeatColors.DangerCoral, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDownloadsConfirm = false }) {
+                    Text("Cancel", color = SameBeatColors.SecondaryText)
+                }
+            }
+        )
     }
 
     if (showSleepTimerSheet) {

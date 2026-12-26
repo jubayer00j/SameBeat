@@ -296,7 +296,8 @@ class RoomSyncRepository(
         title: String,
         user: UserProfile,
         hostSettings: HostSettings,
-        roomPassword: String? = null
+        roomPassword: String? = null,
+        seed: com.listen.samebeat.playback.RoomSeedPayload? = null
     ): Result<RoomState> {
         val safeUid = sanitizeKey(user.uid)
 
@@ -350,13 +351,13 @@ class RoomSyncRepository(
             hostUid = safeUid,
             createdAtMs = now,
             isPasswordProtected = isProtected,
-            currentTrack = null,
-            isPlaying = false,
-            positionMs = 0L,
+            currentTrack = seed?.currentTrack,
+            isPlaying = seed?.isPlaying ?: false,
+            positionMs = seed?.positionMs ?: 0L,
             serverUpdatedAt = now,
-            repeatMode = RepeatMode.OFF,
-            autoplay = true,
-            queue = emptyList(),
+            repeatMode = seed?.repeatMode ?: RepeatMode.OFF,
+            autoplay = seed?.autoplay ?: true,
+            queue = seed?.queue ?: emptyList(),
             members = listOf(hostMember),
             hostSettings = hostSettings,
             chatMessages = emptyList()

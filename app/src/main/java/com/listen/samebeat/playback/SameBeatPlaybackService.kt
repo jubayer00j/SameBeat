@@ -327,14 +327,20 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
         applyRemoteModeVolume(remoteMode)
 
-        val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
-            userAgent = userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT },
-            headers = headers
-        )
-        val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
-        val mediaSource = ProgressiveMediaSource.Factory(cachedFactory)
-            .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-            .createMediaSource(mediaItem)
+        val isLocalFile = mediaItem.localConfiguration?.uri?.scheme?.equals("file", ignoreCase = true) == true
+        val mediaSource = if (isLocalFile) {
+            ProgressiveMediaSource.Factory(androidx.media3.datasource.FileDataSource.Factory())
+                .createMediaSource(mediaItem)
+        } else {
+            val chunkedFactory = ChunkedRangeHttpDataSource.Factory(
+                userAgent = userAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT },
+                headers = headers
+            )
+            val cachedFactory = MediaCacheManager.wrapWithCache(this, chunkedFactory)
+            ProgressiveMediaSource.Factory(cachedFactory)
+                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                .createMediaSource(mediaItem)
+        }
         exo.setMediaSource(mediaSource, seekPositionMs.coerceAtLeast(0L))
         exo.playWhenReady = playWhenReady
         exo.prepare()

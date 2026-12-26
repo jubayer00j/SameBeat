@@ -54,7 +54,9 @@ class PlaybackController(
     private val streamExtractor: StreamExtractor,
     private val listenAgainDao: ListenAgainDao,
     private val currentUserUidProvider: () -> String = { "" },
-    private val sleepTimerManager: SleepTimerManager? = null
+    private val sleepTimerManager: SleepTimerManager? = null,
+    private val offlineDownloadManager: com.listen.samebeat.data.download.OfflineDownloadManager? = null,
+    private val recentlyPlayedDao: com.listen.samebeat.data.local.RecentlyPlayedDao? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -110,12 +112,19 @@ class PlaybackController(
     private val _diagnostics = MutableStateFlow(PlaybackDiagnostics())
     val diagnostics: StateFlow<PlaybackDiagnostics> = _diagnostics.asStateFlow()
 
+    private val _soloState = MutableStateFlow(SoloPlaybackState())
+    val soloState: StateFlow<SoloPlaybackState> = _soloState.asStateFlow()
+
     init {
         sleepTimerManager?.setOnTimerFiredListener { pauseLocallyForSleepTimer() }
         observeRoomState()
+        observeSoloState()
         observePreferences()
         startPositionAndDriftLoop()
     }
+
+    private fun activeCurrentTrack(): Track? =
+        roomSyncRepository.activeRoom.value?.currentTrack ?: _soloState.value.currentTrack
 
     private fun isRoomAuthority(room: RoomState): Boolean {
         if (room.members.size <= 1) return true
@@ -128,6 +137,7 @@ class PlaybackController(
         return exoDur
             ?: cachedSource?.durationMs?.takeIf { it > 0L }
             ?: room?.currentTrack?.durationMs?.takeIf { it > 0L }
+            ?: _soloState.value.currentTrack?.durationMs?.takeIf { it > 0L }
             ?: _durationMs.value.takeIf { it > 0L }
             ?: 0L
     }
@@ -176,7 +186,12 @@ class PlaybackController(
             recordKnownGoodPosition(currentMediaId, currentPos)
         }
         publishLiveStateAndDiagnostics()
-        roomSyncRepository.activeRoom.value?.let { syncPlayerToRoom(it) }
+        val room = roomSyncRepository.activeRoom.value
+        if (room != null) {
+            syncPlayerToRoom(room)
+        } else if (_soloState.value.currentTrack != null) {
+            syncPlayerToSolo(_soloState.value)
+        }
     }
 
     fun detachService(service: SameBeatPlaybackService) {
@@ -288,11 +303,92 @@ class PlaybackController(
         isLocallyPausedBySleepTimer = false
     }
 
+    // --- Solo Playback & Queue Controls (used when not in a Firebase room) ---
+
+    fun playSoloTrackNow(track: Track) {
+        isLocallyPausedBySleepTimer = false
+        ensurePlaybackServiceStarted()
+        _soloState.value = SoloQueueManager.playNow(_soloState.value, track)
+    }
+
+    fun addSoloTrackToQueue(track: Track, playNext: Boolean = false) {
+        if (_soloState.value.currentTrack == null) {
+            isLocallyPausedBySleepTimer = false
+            ensurePlaybackServiceStarted()
+        }
+        _soloState.value = SoloQueueManager.addToQueue(_soloState.value, track, playNext)
+    }
+
+    fun removeSoloTrackFromQueue(trackId: String) {
+        _soloState.value = SoloQueueManager.removeFromQueue(_soloState.value, trackId)
+    }
+
+    fun moveSoloTrackInQueue(fromIndex: Int, toIndex: Int) {
+        _soloState.value = SoloQueueManager.moveInQueue(_soloState.value, fromIndex, toIndex)
+    }
+
+    fun shuffleSoloQueue() {
+        _soloState.value = SoloQueueManager.shuffleQueue(_soloState.value)
+    }
+
+    fun clearSoloQueue() {
+        _soloState.value = SoloQueueManager.clearQueue(_soloState.value)
+    }
+
+    fun restoreSoloQueue(previousQueue: List<Track>) {
+        _soloState.value = SoloQueueManager.restoreQueue(_soloState.value, previousQueue)
+    }
+
+    fun toggleSoloAutoplay() {
+        _soloState.value = _soloState.value.copy(autoplay = !_soloState.value.autoplay)
+    }
+
+    fun cycleSoloRepeatMode() {
+        _soloState.value = _soloState.value.copy(repeatMode = _soloState.value.repeatMode.next())
+    }
+
+    fun playAllSolo(tracks: List<Track>, shuffle: Boolean) {
+        if (tracks.isEmpty()) return
+        isLocallyPausedBySleepTimer = false
+        ensurePlaybackServiceStarted()
+        _soloState.value = SoloQueueManager.playAll(_soloState.value, tracks, shuffle)
+    }
+
+    fun queueAllSolo(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        if (_soloState.value.currentTrack == null) {
+            isLocallyPausedBySleepTimer = false
+            ensurePlaybackServiceStarted()
+        }
+        _soloState.value = SoloQueueManager.queueAll(_soloState.value, tracks)
+    }
+
+    /**
+     * Captures live solo playback state (exact ExoPlayer position + queue) to seed a newly
+     * created Firebase room without restarting the song from 0:00.
+     */
+    fun buildRoomSeedFromSolo(): RoomSeedPayload {
+        val solo = _soloState.value
+        val livePos = runCatching { exoPlayer?.currentPosition?.takeIf { it > 0L } }.getOrNull()
+            ?: _positionMs.value.takeIf { it > 0L }
+            ?: solo.positionMs
+        val livePlaying = _isActuallyPlaying.value || solo.isPlaying
+        return SoloQueueManager.toRoomSeed(
+            state = solo,
+            livePositionMs = livePos,
+            liveIsPlaying = livePlaying
+        )
+    }
+
     fun togglePlayPause() {
-        val room = roomSyncRepository.activeRoom.value ?: return
+        val room = roomSyncRepository.activeRoom.value
+        if (room == null) {
+            toggleSoloPlayPause()
+            return
+        }
         val track = room.currentTrack
         if (track == null) {
-            _statusBanner.value = "Add a song from Discover to start listening."
+            _statusBanner.value = "Pick a song to start listening."
             return
         }
         val prefs = preferencesRepository.preferences.value
@@ -366,8 +462,62 @@ class PlaybackController(
         service?.updatePlaybackNotification()
     }
 
+    private fun toggleSoloPlayPause() {
+        val solo = _soloState.value
+        val track = solo.currentTrack ?: return
+        isLocallyPausedBySleepTimer = false
+        val nextPlaying = !_isActuallyPlaying.value
+        val currentPos = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value
+        _soloState.value = solo.copy(isPlaying = nextPlaying, positionMs = currentPos)
+
+        if (nextPlaying) {
+            ensurePlaybackServiceStarted()
+            val player = exoPlayer
+            service?.applyRemoteModeVolume(false)
+            if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
+                retryCountForCurrentTrack = 0
+                failedClientsForCurrentTrack.clear()
+                streamExtractor.clearTrackCooldowns(track.id)
+                val gen = nextLoadGeneration()
+                resolveJob?.cancel()
+                resolveJob = scope.launch {
+                    loadTrackStream(
+                        track = track,
+                        seekPositionMs = if (player.playbackState == Player.STATE_ENDED) 0L else currentPos,
+                        shouldPlayLocally = true,
+                        bypassCache = true,
+                        attemptNumber = 0,
+                        requestGeneration = gen
+                    )
+                }
+            } else {
+                runCatching {
+                    player?.playWhenReady = true
+                    player?.play()
+                }
+            }
+        } else {
+            runCatching {
+                exoPlayer?.playWhenReady = false
+                exoPlayer?.pause()
+            }
+        }
+        publishLiveStateAndDiagnostics()
+        service?.updatePlaybackNotification()
+    }
+
     fun seekTo(positionMs: Long) {
-        val room = roomSyncRepository.activeRoom.value ?: return
+        val room = roomSyncRepository.activeRoom.value
+        if (room == null) {
+            val track = _soloState.value.currentTrack ?: return
+            val clamped = positionMs.coerceAtLeast(0L)
+            recordKnownGoodPosition(track.id, clamped)
+            _positionMs.value = clamped
+            _soloState.value = _soloState.value.copy(positionMs = clamped)
+            runCatching { exoPlayer?.seekTo(clamped) }
+            publishLiveStateAndDiagnostics()
+            return
+        }
         val track = room.currentTrack ?: return
         val clamped = positionMs.coerceAtLeast(0L)
         val knownDur = resolveKnownDurationMs(room)
@@ -386,6 +536,18 @@ class PlaybackController(
 
     fun skipNext() {
         isLocallyPausedBySleepTimer = false
+        val room = roomSyncRepository.activeRoom.value
+        if (room == null) {
+            val nextSolo = SoloQueueManager.skipToNext(_soloState.value, fromTrackEnd = false)
+            _soloState.value = nextSolo
+            if (nextSolo.isPlaying && nextSolo.currentTrack != null) {
+                ensurePlaybackServiceStarted()
+            } else {
+                runCatching { exoPlayer?.pause() }
+            }
+            publishLiveStateAndDiagnostics()
+            return
+        }
         val next = roomSyncRepository.skipToNext()
         if (next != null) {
             ensurePlaybackServiceStarted()
@@ -400,17 +562,48 @@ class PlaybackController(
         val currentPos = runCatching { exoPlayer?.currentPosition }.getOrNull() ?: _positionMs.value
         if (currentPos > 3_500L) {
             seekTo(0L)
-        } else {
-            roomSyncRepository.skipToPrevious()
+            return
         }
+        val room = roomSyncRepository.activeRoom.value
+        if (room == null) {
+            val prevSolo = SoloQueueManager.skipToPrevious(_soloState.value)
+            _soloState.value = prevSolo
+            if (prevSolo.currentTrack != null) {
+                ensurePlaybackServiceStarted()
+            }
+            publishLiveStateAndDiagnostics()
+            return
+        }
+        roomSyncRepository.skipToPrevious()
     }
 
     fun onTrackEnded() {
-        val room = roomSyncRepository.activeRoom.value ?: return
         if (sleepTimerManager?.consumeEndOfTrackIfActive() == true) {
             // Sleep timer ("End of current track") fired: pause strictly locally,
             // do NOT pause the room for others and do NOT leave the room.
             pauseLocallyForSleepTimer()
+            return
+        }
+        val room = roomSyncRepository.activeRoom.value
+        if (room == null) {
+            val solo = _soloState.value
+            val current = solo.currentTrack
+            if (solo.repeatMode == RepeatMode.TRACK && current != null) {
+                runCatching {
+                    exoPlayer?.seekTo(0L)
+                    exoPlayer?.playWhenReady = true
+                    exoPlayer?.play()
+                }
+                _positionMs.value = 0L
+                _soloState.value = solo.copy(positionMs = 0L, isPlaying = true)
+            } else {
+                val nextSolo = SoloQueueManager.skipToNext(solo, fromTrackEnd = true)
+                _soloState.value = nextSolo
+                if (!nextSolo.isPlaying) {
+                    runCatching { exoPlayer?.pause() }
+                }
+            }
+            publishLiveStateAndDiagnostics()
             return
         }
         if (room.autoplay || room.queue.isNotEmpty() || room.repeatMode != RepeatMode.OFF) {
@@ -435,7 +628,7 @@ class PlaybackController(
     fun onPlayerError(errorInfo: PlaybackErrorInfo) {
         lastPlaybackErrorMsg = errorInfo.message
         val room = roomSyncRepository.activeRoom.value
-        val track = room?.currentTrack
+        val track = room?.currentTrack ?: _soloState.value.currentTrack
         val failedClient = cachedSource?.clientId
         val isHttpAccessDenied = errorInfo.httpStatusCode == 403 || errorInfo.httpStatusCode == 410
 
@@ -454,7 +647,7 @@ class PlaybackController(
             .buildOrderedClientPlan(preferredClient = null, excludedClients = failedClientsForCurrentTrack)
             .isNotEmpty()
 
-        if (room != null && track != null && errorInfo.isRecoverableIo &&
+        if (track != null && errorInfo.isRecoverableIo &&
             retryCountForCurrentTrack < MAX_SILENT_RETRIES &&
             (hasRemainingClients || !isHttpAccessDenied)
         ) {
@@ -491,8 +684,8 @@ class PlaybackController(
                     // Fast switch on HTTP 403/410 (150ms), brief backoff on transient IO
                     delay(if (isHttpAccessDenied) 150L else 300L * currentRetry)
                     if (gen != activeLoadGeneration) return@launch
-                    val latestRoom = roomSyncRepository.activeRoom.value ?: return@launch
-                    val latestTrack = latestRoom.currentTrack ?: return@launch
+                    val latestRoom = roomSyncRepository.activeRoom.value
+                    val latestTrack = latestRoom?.currentTrack ?: _soloState.value.currentTrack ?: return@launch
                     if (latestTrack.id != track.id) return@launch
 
                     val latestResumePos = computeResumePositionMs(
@@ -500,7 +693,11 @@ class PlaybackController(
                         trackId = latestTrack.id,
                         explicitPosMs = resumePositionMs
                     )
-                    val shouldPlayLocally = latestRoom.isPlaying && !preferencesRepository.preferences.value.remoteMode
+                    val shouldPlayLocally = if (latestRoom != null) {
+                        latestRoom.isPlaying && !preferencesRepository.preferences.value.remoteMode && !isLocallyPausedBySleepTimer
+                    } else {
+                        _soloState.value.isPlaying && !isLocallyPausedBySleepTimer
+                    }
                     loadTrackStream(
                         track = latestTrack,
                         seekPositionMs = latestResumePos,
@@ -537,39 +734,69 @@ class PlaybackController(
             TAG,
             "[SameBeatPlayback] Terminal failure (#$consecutiveFailedTracks) track=${track?.id} reason=$reason"
         )
-        val canAutoSkip = room != null &&
+        val canAutoSkipRoom = room != null &&
             room.queue.isNotEmpty() &&
             consecutiveFailedTracks < MAX_CONSECUTIVE_FAILED_TRACKS
-        if (canAutoSkip) {
+        val canAutoSkipSolo = room == null &&
+            _soloState.value.queue.isNotEmpty() &&
+            consecutiveFailedTracks < MAX_CONSECUTIVE_FAILED_TRACKS
+        if (canAutoSkipRoom) {
             _statusBanner.value = "Skipped \"$trackTitle\" — $conciseReason"
             roomSyncRepository.skipToNext()
+        } else if (canAutoSkipSolo) {
+            _statusBanner.value = "Skipped \"$trackTitle\" — $conciseReason"
+            _soloState.value = SoloQueueManager.skipToNext(_soloState.value, fromTrackEnd = false)
         } else {
             consecutiveFailedTracks = 0
             service?.resetPlayerCleanly()
             _statusBanner.value = "Couldn't play \"$trackTitle\": $conciseReason"
-            room?.let {
+            if (room != null) {
                 roomSyncRepository.updatePlaybackState(
                     isPlaying = false,
                     positionMs = _positionMs.value,
-                    durationMs = resolveKnownDurationMs(it)
+                    durationMs = resolveKnownDurationMs(room)
                 )
+            } else {
+                _soloState.value = _soloState.value.copy(isPlaying = false)
             }
         }
         publishLiveStateAndDiagnostics()
     }
 
-    fun stopAndLeaveRoom(explicitUid: String? = null) {
+    fun stopAndLeaveRoom(explicitUid: String? = null, continueInSolo: Boolean = false) {
         isLocallyPausedBySleepTimer = false
-        nextLoadGeneration()
-        resolveJob?.cancel()
-        preResolveJob?.cancel()
-        isResolvingStream = false
-        _isBuffering.value = false
-        service?.resetPlayerCleanly()
-        clearLoadedTrackState()
-        _positionMs.value = 0L
-        _durationMs.value = 0L
-        service?.stopForegroundSafely()
+        val room = roomSyncRepository.activeRoom.value
+        val hasTrack = room?.currentTrack != null
+
+        if (room != null && hasTrack) {
+            val livePos = runCatching { exoPlayer?.currentPosition?.takeIf { it > 0L } }.getOrNull()
+                ?: _positionMs.value
+            val wasPlaying = _isActuallyPlaying.value || room.isPlaying
+            val keepPlaying = continueInSolo && wasPlaying
+            _soloState.value = SoloQueueManager.fromRoomState(
+                room = room,
+                livePositionMs = livePos,
+                keepPlaying = keepPlaying
+            )
+            if (!keepPlaying) {
+                runCatching {
+                    exoPlayer?.playWhenReady = false
+                    exoPlayer?.pause()
+                }
+            }
+        } else {
+            nextLoadGeneration()
+            resolveJob?.cancel()
+            preResolveJob?.cancel()
+            isResolvingStream = false
+            _isBuffering.value = false
+            service?.resetPlayerCleanly()
+            clearLoadedTrackState()
+            _positionMs.value = 0L
+            _durationMs.value = 0L
+            service?.stopForegroundSafely()
+        }
+
         publishLiveStateAndDiagnostics()
         scope.launch {
             roomSyncRepository.leaveRoom(explicitUid)
@@ -601,6 +828,14 @@ class PlaybackController(
         scope.launch {
             roomSyncRepository.activeRoom.collectLatest { room ->
                 if (room == null) {
+                    val solo = _soloState.value
+                    if (solo.currentTrack != null) {
+                        // Room ended/left with solo state preserved: transition cleanly without killing ExoPlayer
+                        syncPlayerToSolo(solo)
+                        publishLiveStateAndDiagnostics()
+                        service?.updatePlaybackNotification()
+                        return@collectLatest
+                    }
                     resolveJob?.cancel()
                     preResolveJob?.cancel()
                     service?.resetPlayerCleanly()
@@ -626,6 +861,118 @@ class PlaybackController(
                 }
                 publishLiveStateAndDiagnostics()
                 service?.updatePlaybackNotification()
+            }
+        }
+    }
+
+    private fun observeSoloState() {
+        scope.launch {
+            _soloState.collectLatest { solo ->
+                if (roomSyncRepository.activeRoom.value != null) return@collectLatest
+                val track = solo.currentTrack
+                if (track == null) {
+                    resolveJob?.cancel()
+                    preResolveJob?.cancel()
+                    service?.resetPlayerCleanly()
+                    clearLoadedTrackState()
+                    _positionMs.value = 0L
+                    _durationMs.value = 0L
+                    publishLiveStateAndDiagnostics()
+                    return@collectLatest
+                }
+                if (track.durationMs > 0L && _durationMs.value == 0L) {
+                    _durationMs.value = track.durationMs
+                }
+                ensurePlaybackServiceStarted()
+                syncPlayerToSolo(solo)
+                maybePreResolveNextSoloTrack(solo, forceOnQueueAdd = true)
+                publishLiveStateAndDiagnostics()
+                service?.updatePlaybackNotification()
+            }
+        }
+    }
+
+    private fun syncPlayerToSolo(solo: SoloPlaybackState) {
+        val track = solo.currentTrack ?: return
+        if (track.id.isBlank()) return
+        val player = exoPlayer ?: return
+
+        val activeMediaId = runCatching { player.currentMediaItem?.mediaId }.getOrNull()
+        val activeState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+        if (activeMediaId == track.id && (activeState == Player.STATE_READY || activeState == Player.STATE_BUFFERING)) {
+            if (loadedTrackId != track.id) {
+                loadedTrackId = track.id
+            }
+        }
+
+        if (loadedTrackId != track.id) {
+            val initialSeekPos = solo.positionMs.coerceAtLeast(0L)
+            lastKnownGoodPositionTrackId = track.id
+            lastKnownGoodPositionMs = initialSeekPos
+            retryCountForCurrentTrack = 0
+            failedClientsForCurrentTrack.clear()
+            streamExtractor.clearTrackCooldowns(track.id)
+            cachedSource = null
+            lastPlaybackErrorMsg = null
+            lastAudioTrackSelected = false
+            lastSelectedAudioMime = null
+            streamExtractor.resetDiagnostics()
+            trackReadyWallMs = 0L
+            trackLoadedWallMs = System.currentTimeMillis()
+            pendingRoomClockAnchorTrackId = null
+            _durationMs.value = track.durationMs.coerceAtLeast(0L)
+            _positionMs.value = initialSeekPos
+            service?.resetPlayerCleanly()
+            publishLiveStateAndDiagnostics()
+
+            loadedTrackId = track.id
+            val gen = nextLoadGeneration()
+            resolveJob?.cancel()
+            resolveJob = scope.launch {
+                loadTrackStream(
+                    track = track,
+                    seekPositionMs = initialSeekPos,
+                    shouldPlayLocally = solo.isPlaying && !isLocallyPausedBySleepTimer,
+                    bypassCache = false,
+                    attemptNumber = 0,
+                    requestGeneration = gen
+                )
+            }
+        } else {
+            runCatching {
+                val shouldPlayLocally = solo.isPlaying && !isLocallyPausedBySleepTimer
+                service?.applyRemoteModeVolume(false)
+                if (player.playWhenReady != shouldPlayLocally) {
+                    player.playWhenReady = shouldPlayLocally
+                }
+            }
+        }
+    }
+
+    private fun maybePreResolveNextSoloTrack(solo: SoloPlaybackState, forceOnQueueAdd: Boolean) {
+        val nextTrack = solo.queue.firstOrNull() ?: return
+        if (nextTrack.id.isBlank() || nextTrack.id == preResolvedNextTrackId) return
+        if (!forceOnQueueAdd) {
+            val dur = resolveKnownDurationMs(null)
+            if (dur <= 0L || _positionMs.value < (dur * 0.30).toLong()) return
+        }
+        preResolvedNextTrackId = nextTrack.id
+        preResolveJob?.cancel()
+        preResolveJob = scope.launch(Dispatchers.IO) {
+            try {
+                val prefs = preferencesRepository.preferences.value
+                resolveStreamRethrowingCancellation {
+                    streamExtractor.resolve(
+                        track = nextTrack,
+                        dataSaver = prefs.dataSaver,
+                        excludedClients = emptySet(),
+                        bypassCache = false
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Best-effort pre-resolve
             }
         }
     }
@@ -815,6 +1162,74 @@ class PlaybackController(
         val liveService = service ?: return
         val prefs = preferencesRepository.preferences.value
 
+        // Offline-first playback: check downloaded_tracks before making ANY network/StreamExtractor call
+        if (attemptNumber == 0 && offlineDownloadManager != null) {
+            val offlineDecision = offlineDownloadManager.resolveOfflinePlaybackDecision(track.id)
+            if (requestGeneration != activeLoadGeneration || activeCurrentTrack()?.id != track.id) {
+                return
+            }
+            when (offlineDecision) {
+                is com.listen.samebeat.data.download.OfflinePlaybackDecision.PlayLocalFile -> {
+                    val localFile = java.io.File(offlineDecision.localPath)
+                    val localUri = Uri.fromFile(localFile)
+                    val localSource = StreamSource(
+                        trackId = track.id,
+                        audioUri = localUri,
+                        durationMs = track.durationMs,
+                        mimeType = offlineDecision.mimeType,
+                        clientId = StreamClientId.DIRECT_URL,
+                        probeHttpCode = 200
+                    )
+                    cachedSource = localSource
+                    lastPlaybackErrorMsg = null
+                    lastSelectedAudioMime = offlineDecision.mimeType
+                    val artUri = track.thumbUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(track.title.ifBlank { "SameBeat" })
+                        .setArtist(track.artist.ifBlank { "Unknown Artist" })
+                        .setArtworkUri(artUri)
+                        .build()
+                    val item = MediaItem.Builder()
+                        .setMediaId(track.id)
+                        .setUri(localUri)
+                        .setMediaMetadata(metadata)
+                        .build()
+                    trackLoadedWallMs = System.currentTimeMillis()
+                    trackReadyWallMs = 0L
+                    lastAutoResyncWallMs = System.currentTimeMillis()
+                    val effectiveRemoteMode = roomSyncRepository.activeRoom.value != null && prefs.remoteMode
+                    runCatching {
+                        liveService.loadMediaWithHeaders(
+                            mediaItem = item,
+                            userAgent = "",
+                            headers = emptyMap(),
+                            seekPositionMs = seekPositionMs,
+                            playWhenReady = shouldPlayLocally,
+                            remoteMode = effectiveRemoteMode
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        if (requestGeneration != activeLoadGeneration) return@onFailure
+                        loadedTrackId = null
+                        handleTerminalPlaybackFailure(
+                            roomSyncRepository.activeRoom.value,
+                            track,
+                            err.localizedMessage ?: "Offline playback failed"
+                        )
+                    }
+                    publishLiveStateAndDiagnostics()
+                    recordTrackPlayedLocally(track, track.durationMs)
+                    return
+                }
+                is com.listen.samebeat.data.download.OfflinePlaybackDecision.FallbackOnline -> {
+                    if (offlineDecision.sdCardUnavailable && !offlineDecision.reason.isNullOrBlank()) {
+                        _statusBanner.value = offlineDecision.reason
+                    }
+                }
+            }
+        }
+
         val resolved = try {
             isResolvingStream = true
             if (attemptNumber == 0) {
@@ -840,7 +1255,7 @@ class PlaybackController(
 
         // Guard: superseded or cancelled generation must NEVER overwrite active track state/diagnostics
         if (requestGeneration != activeLoadGeneration ||
-            roomSyncRepository.activeRoom.value?.currentTrack?.id != track.id
+            activeCurrentTrack()?.id != track.id
         ) {
             return
         }
@@ -890,6 +1305,7 @@ class PlaybackController(
             trackReadyWallMs = 0L
             lastAutoResyncWallMs = System.currentTimeMillis()
 
+            val effectiveRemoteMode = roomSyncRepository.activeRoom.value != null && prefs.remoteMode
             runCatching {
                 liveService.loadMediaWithHeaders(
                     mediaItem = item,
@@ -897,7 +1313,7 @@ class PlaybackController(
                     headers = source.headers,
                     seekPositionMs = seekPositionMs,
                     playWhenReady = shouldPlayLocally,
-                    remoteMode = prefs.remoteMode
+                    remoteMode = effectiveRemoteMode
                 )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -910,20 +1326,7 @@ class PlaybackController(
                 )
             }
             publishLiveStateAndDiagnostics()
-
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    listenAgainDao.upsert(
-                        ListenAgainEntity(
-                            id = track.id,
-                            title = track.title,
-                            artist = track.artist,
-                            thumbUrl = track.thumbUrl,
-                            durationMs = source.durationMs.takeIf { it > 0L } ?: track.durationMs
-                        )
-                    )
-                }
-            }
+            recordTrackPlayedLocally(track, source.durationMs.takeIf { it > 0L } ?: track.durationMs)
         }.onFailure { err ->
             if (err is CancellationException) throw err
             if (requestGeneration != activeLoadGeneration) return@onFailure
@@ -944,7 +1347,7 @@ class PlaybackController(
                 publishLiveStateAndDiagnostics()
                 delay(250L)
                 if (requestGeneration == activeLoadGeneration &&
-                    roomSyncRepository.activeRoom.value?.currentTrack?.id == track.id
+                    activeCurrentTrack()?.id == track.id
                 ) {
                     loadTrackStream(
                         track = track,
@@ -970,6 +1373,40 @@ class PlaybackController(
                 track,
                 errMsg
             )
+        }
+    }
+
+    private fun recordTrackPlayedLocally(track: Track, durationMs: Long) {
+        if (track.id.isBlank()) return
+        val now = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                listenAgainDao.upsert(
+                    ListenAgainEntity(
+                        id = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        thumbUrl = track.thumbUrl,
+                        durationMs = durationMs,
+                        playedAtMs = now
+                    )
+                )
+            }
+            recentlyPlayedDao?.let { dao ->
+                runCatching {
+                    dao.upsert(
+                        com.listen.samebeat.data.local.RecentlyPlayedEntity(
+                            videoId = track.id,
+                            title = track.title,
+                            artist = track.artist,
+                            durationMs = durationMs,
+                            artworkUrl = track.thumbUrl,
+                            playedAt = now
+                        )
+                    )
+                    dao.trimToLimit(com.listen.samebeat.data.local.RecentlyPlayedPolicy.MAX_ENTRIES)
+                }
+            }
         }
     }
 
@@ -1030,6 +1467,28 @@ class PlaybackController(
                             _positionMs.value = 0L
                         }
                     }
+                } else {
+                    val solo = _soloState.value
+                    val soloTrack = solo.currentTrack
+                    if (soloTrack != null && player != null) {
+                        val trackDur = resolveKnownDurationMs(null)
+                        if (trackDur > 0L) _durationMs.value = trackDur
+                        val state = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+                        if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
+                            val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                            _positionMs.value = currentPos
+                            recordKnownGoodPosition(soloTrack.id, currentPos)
+                            maybePreResolveNextSoloTrack(solo, forceOnQueueAdd = false)
+                        } else if (state == Player.STATE_BUFFERING) {
+                            val currentPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                            if (currentPos > 0L) {
+                                _positionMs.value = currentPos
+                                recordKnownGoodPosition(soloTrack.id, currentPos)
+                            }
+                        } else if (state == Player.STATE_IDLE && !isResolvingStream && loadedTrackId == null) {
+                            _positionMs.value = 0L
+                        }
+                    }
                 }
                 publishLiveStateAndDiagnostics()
                 delay(500L)
@@ -1041,6 +1500,7 @@ class PlaybackController(
         val player = exoPlayer
         val room = roomSyncRepository.activeRoom.value
         val prefs = preferencesRepository.preferences.value
+        val effectiveRemote = room != null && prefs.remoteMode
 
         val rawState = runCatching { player?.playbackState }.getOrNull()
         val stateLabel = when (rawState) {
@@ -1058,11 +1518,11 @@ class PlaybackController(
             roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
         } else 0L
 
-        val bufferingNow = !prefs.remoteMode && (
+        val bufferingNow = !effectiveRemote && (
             isResolvingStream ||
                 rawState == Player.STATE_BUFFERING
             )
-        val playingNow = if (prefs.remoteMode) {
+        val playingNow = if (effectiveRemote) {
             room?.isPlaying == true
         } else {
             exoPlaying
@@ -1076,7 +1536,7 @@ class PlaybackController(
             isPlaying = exoPlaying,
             isBuffering = bufferingNow,
             volume = exoVol,
-            remoteMode = prefs.remoteMode,
+            remoteMode = effectiveRemote,
             audioTrackSelected = lastAudioTrackSelected,
             exoPositionMs = exoPos,
             roomSyncPositionMs = roomSyncPos,

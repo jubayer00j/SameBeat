@@ -215,6 +215,207 @@ interface SearchHistoryDao {
     suspend fun trimToLimit(limit: Int = SearchHistoryPolicy.MAX_ENTRIES)
 }
 
+@Entity(tableName = "local_playlists")
+data class LocalPlaylistEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "local_playlist_tracks",
+    indices = [androidx.room.Index(value = ["playlistId"])]
+)
+data class LocalPlaylistTrackEntity(
+    @PrimaryKey(autoGenerate = true) val rowId: Long = 0L,
+    val playlistId: String,
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val artworkUrl: String,
+    val position: Int,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "recently_played")
+data class RecentlyPlayedEntity(
+    @PrimaryKey val videoId: String,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val artworkUrl: String,
+    val playedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "downloaded_tracks")
+data class DownloadedTrackEntity(
+    @PrimaryKey val videoId: String,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val artworkUrl: String,
+    val storageType: String, // "INTERNAL" | "SD_CARD"
+    val localPath: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val status: String, // "DOWNLOADING" | "COMPLETED" | "FAILED"
+    val progress: Int, // 0..100
+    val downloadedAt: Long = System.currentTimeMillis()
+)
+
+fun LocalPlaylistTrackEntity.toTrack(): Track = Track(
+    id = videoId,
+    title = title,
+    artist = artist,
+    thumbUrl = artworkUrl,
+    durationMs = durationMs
+)
+
+fun RecentlyPlayedEntity.toTrack(): Track = Track(
+    id = videoId,
+    title = title,
+    artist = artist,
+    thumbUrl = artworkUrl,
+    durationMs = durationMs
+)
+
+fun DownloadedTrackEntity.toTrack(): Track = Track(
+    id = videoId,
+    title = title,
+    artist = artist,
+    thumbUrl = artworkUrl,
+    durationMs = durationMs
+)
+
+object LocalPlaylistPolicy {
+    fun reorderTracks(
+        tracks: List<LocalPlaylistTrackEntity>,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<LocalPlaylistTrackEntity> {
+        if (fromIndex !in tracks.indices || toIndex !in tracks.indices || fromIndex == toIndex) {
+            return tracks
+        }
+        val mutable = tracks.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return mutable.mapIndexed { idx, item -> item.copy(position = idx) }
+    }
+
+    fun removeTrackByRowId(
+        tracks: List<LocalPlaylistTrackEntity>,
+        rowId: Long
+    ): List<LocalPlaylistTrackEntity> {
+        return tracks
+            .filterNot { it.rowId == rowId }
+            .mapIndexed { idx, item -> item.copy(position = idx) }
+    }
+}
+
+object RecentlyPlayedPolicy {
+    const val MAX_ENTRIES = 50
+
+    fun recordPlayed(
+        existing: List<Track>,
+        track: Track,
+        maxEntries: Int = MAX_ENTRIES
+    ): List<Track> {
+        if (track.id.isBlank()) return existing
+        val filtered = existing.filterNot { it.id == track.id }
+        return (listOf(track) + filtered).take(maxEntries.coerceAtLeast(1))
+    }
+}
+
+@Dao
+interface LocalPlaylistDao {
+    @Query("SELECT * FROM local_playlists ORDER BY updatedAt DESC")
+    fun observePlaylists(): Flow<List<LocalPlaylistEntity>>
+
+    @Query("SELECT * FROM local_playlist_tracks ORDER BY playlistId ASC, position ASC, rowId ASC")
+    fun observeAllTracks(): Flow<List<LocalPlaylistTrackEntity>>
+
+    @Query("SELECT * FROM local_playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC, rowId ASC")
+    fun observeTracksForPlaylist(playlistId: String): Flow<List<LocalPlaylistTrackEntity>>
+
+    @Query("SELECT * FROM local_playlist_tracks WHERE playlistId = :playlistId ORDER BY position ASC, rowId ASC")
+    suspend fun getTracksForPlaylist(playlistId: String): List<LocalPlaylistTrackEntity>
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM local_playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getMaxPosition(playlistId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaylist(playlist: LocalPlaylistEntity)
+
+    @Query("UPDATE local_playlists SET name = :name, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun renamePlaylist(id: String, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE local_playlists SET updatedAt = :updatedAt WHERE id = :id")
+    suspend fun touchPlaylist(id: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM local_playlists WHERE id = :id")
+    suspend fun deletePlaylist(id: String)
+
+    @Query("DELETE FROM local_playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deleteTracksForPlaylist(playlistId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrack(track: LocalPlaylistTrackEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTracks(tracks: List<LocalPlaylistTrackEntity>)
+
+    @Query("DELETE FROM local_playlist_tracks WHERE rowId = :rowId")
+    suspend fun deleteTrackByRowId(rowId: Long)
+}
+
+@Dao
+interface RecentlyPlayedDao {
+    @Query("SELECT * FROM recently_played ORDER BY playedAt DESC LIMIT 50")
+    fun observeRecent(): Flow<List<RecentlyPlayedEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: RecentlyPlayedEntity)
+
+    @Query(
+        """
+        DELETE FROM recently_played
+        WHERE videoId NOT IN (
+            SELECT videoId FROM recently_played ORDER BY playedAt DESC LIMIT :limit
+        )
+        """
+    )
+    suspend fun trimToLimit(limit: Int = RecentlyPlayedPolicy.MAX_ENTRIES)
+}
+
+@Dao
+interface DownloadedTrackDao {
+    @Query("SELECT * FROM downloaded_tracks ORDER BY downloadedAt DESC")
+    fun observeAll(): Flow<List<DownloadedTrackEntity>>
+
+    @Query("SELECT * FROM downloaded_tracks")
+    suspend fun getAll(): List<DownloadedTrackEntity>
+
+    @Query("SELECT * FROM downloaded_tracks WHERE videoId = :videoId LIMIT 1")
+    suspend fun getByVideoId(videoId: String): DownloadedTrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DownloadedTrackEntity)
+
+    @Query("UPDATE downloaded_tracks SET progress = :progress, sizeBytes = :sizeBytes WHERE videoId = :videoId")
+    suspend fun updateProgress(videoId: String, progress: Int, sizeBytes: Long)
+
+    @Query("UPDATE downloaded_tracks SET status = :status, progress = :progress WHERE videoId = :videoId")
+    suspend fun updateStatus(videoId: String, status: String, progress: Int)
+
+    @Query("DELETE FROM downloaded_tracks WHERE videoId = :videoId")
+    suspend fun deleteByVideoId(videoId: String)
+
+    @Query("DELETE FROM downloaded_tracks")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         LikedSongEntity::class,
@@ -222,9 +423,13 @@ interface SearchHistoryDao {
         RecentEmojiEntity::class,
         RecentRoomEntity::class,
         CachedLyricsEntity::class,
-        SearchHistoryEntity::class
+        SearchHistoryEntity::class,
+        LocalPlaylistEntity::class,
+        LocalPlaylistTrackEntity::class,
+        RecentlyPlayedEntity::class,
+        DownloadedTrackEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SameBeatDatabase : RoomDatabase() {
@@ -234,6 +439,9 @@ abstract class SameBeatDatabase : RoomDatabase() {
     abstract fun recentRoomDao(): RecentRoomDao
     abstract fun lyricsDao(): LyricsDao
     abstract fun searchHistoryDao(): SearchHistoryDao
+    abstract fun localPlaylistDao(): LocalPlaylistDao
+    abstract fun recentlyPlayedDao(): RecentlyPlayedDao
+    abstract fun downloadedTrackDao(): DownloadedTrackDao
 
     companion object {
         @Volatile
@@ -278,6 +486,72 @@ abstract class SameBeatDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_playlists` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_playlist_tracks` (
+                        `rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `playlistId` TEXT NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `artworkUrl` TEXT NOT NULL,
+                        `position` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_local_playlist_tracks_playlistId` ON `local_playlist_tracks` (`playlistId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recently_played` (
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `artworkUrl` TEXT NOT NULL,
+                        `playedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `downloaded_tracks` (
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `artworkUrl` TEXT NOT NULL,
+                        `storageType` TEXT NOT NULL,
+                        `localPath` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `progress` INTEGER NOT NULL,
+                        `downloadedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SameBeatDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -285,7 +559,7 @@ abstract class SameBeatDatabase : RoomDatabase() {
                     SameBeatDatabase::class.java,
                     "samebeat.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }
