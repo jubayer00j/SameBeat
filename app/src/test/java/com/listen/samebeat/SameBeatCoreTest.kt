@@ -1118,4 +1118,112 @@ class SameBeatCoreTest {
         )
         assertEquals("chunkErr=HTTP 403 @ byte 524288 (c=ANDROID_VR, itag=140)", details.toConciseSummary())
     }
+
+    @Test
+    fun downloadStorageHelper_skipsCompletedDownloadsAndPromptsWhenSdUnavailable() {
+        val helper = com.listen.samebeat.data.download.DownloadStorageHelper
+        val t1 = com.listen.samebeat.data.model.Track(id = "v1", title = "Already Offline")
+        val t2 = com.listen.samebeat.data.model.Track(id = "v2", title = "Missing File")
+        val t3 = com.listen.samebeat.data.model.Track(id = "v3", title = "Not Downloaded")
+
+        val completedOk = com.listen.samebeat.data.local.DownloadedTrackEntity(
+            videoId = "v1",
+            title = "Already Offline",
+            artist = "A",
+            durationMs = 180_000L,
+            artworkUrl = "",
+            storageType = com.listen.samebeat.data.model.DownloadStorageType.INTERNAL.name,
+            localPath = "/offline/v1.m4a",
+            mimeType = "audio/mp4",
+            sizeBytes = 3_000_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.COMPLETED,
+            progress = 100
+        )
+        val completedMissingFile = completedOk.copy(videoId = "v2", localPath = "/offline/v2_deleted.m4a")
+
+        val existingMap = mapOf("v1" to completedOk, "v2" to completedMissingFile)
+        val missing = helper.filterTracksNeedingDownload(
+            tracks = listOf(t1, t2, t3, t3),
+            existingById = existingMap,
+            isFileReadable = { path -> path == "/offline/v1.m4a" }
+        )
+        // v1 is skipped (completed + readable); v2 (missing file) & v3 (new, deduped) are scheduled
+        assertEquals(listOf("v2", "v3"), missing.map { it.id })
+
+        // SD Card selected but unavailable -> MUST prompt, never silently fall back to Internal
+        val summarySdMissing = com.listen.samebeat.data.download.StorageSummary(
+            internal = com.listen.samebeat.data.download.StorageVolumeInfo(
+                type = com.listen.samebeat.data.model.DownloadStorageType.INTERNAL,
+                label = "Internal",
+                rootPath = "/data/internal",
+                available = true,
+                freeBytes = 10_000_000_000L
+            ),
+            sdCard = com.listen.samebeat.data.download.StorageVolumeInfo(
+                type = com.listen.samebeat.data.model.DownloadStorageType.SD_CARD,
+                label = "SD Card",
+                rootPath = null,
+                available = false,
+                freeBytes = 0L
+            ),
+            totalUsedBytes = 0L
+        )
+        val promptNeeded = helper.resolveDownloadVolume(
+            preferred = com.listen.samebeat.data.model.DownloadStorageType.SD_CARD,
+            summary = summarySdMissing,
+            allowInternalFallback = false
+        )
+        assertTrue(promptNeeded is com.listen.samebeat.data.download.StorageResolutionResult.SdCardUnavailablePromptNeeded)
+
+        // After user explicitly confirms "Download to Internal", allowInternalFallback = true resolves Internal
+        val confirmedFallback = helper.resolveDownloadVolume(
+            preferred = com.listen.samebeat.data.model.DownloadStorageType.SD_CARD,
+            summary = summarySdMissing,
+            allowInternalFallback = true
+        )
+        assertTrue(confirmedFallback is com.listen.samebeat.data.download.StorageResolutionResult.Ready)
+        assertEquals(
+            com.listen.samebeat.data.model.DownloadStorageType.INTERNAL,
+            (confirmedFallback as com.listen.samebeat.data.download.StorageResolutionResult.Ready).volume.type
+        )
+    }
+
+    @Test
+    fun soloQueueManager_autoplayDeduplicatesHistoryAndSingleRowRemovalKeepsDuplicates() {
+        val mgr = com.listen.samebeat.playback.SoloQueueManager
+        val t1 = com.listen.samebeat.data.model.Track(id = "t1", title = "Seed Track")
+        val t2 = com.listen.samebeat.data.model.Track(id = "t2", title = "Past Track")
+        val t3 = com.listen.samebeat.data.model.Track(id = "t3", title = "Related 1")
+        val t4 = com.listen.samebeat.data.model.Track(id = "t4", title = "Related 2")
+
+        // Bug 5b: Queue the same track 3 times, remove middle row (index 1) -> other 2 remain
+        var state = com.listen.samebeat.playback.SoloPlaybackState(
+            currentTrack = t1,
+            queue = listOf(t3, t3.copy(addedBy = "middle"), t3.copy(addedBy = "last")),
+            isPlaying = true
+        )
+        state = mgr.removeFromQueueAt(state, index = 1)
+        assertEquals(2, state.queue.size)
+        assertEquals("", state.queue[0].addedBy)
+        assertEquals("last", state.queue[1].addedBy)
+
+        // Bug 3: Solo Autoplay skips currentTrack (t1) and history (t2), plays t3 and queues t4
+        val finishedSolo = com.listen.samebeat.playback.SoloPlaybackState(
+            currentTrack = t1,
+            queue = emptyList(),
+            history = listOf(t2),
+            isPlaying = true,
+            autoplay = true
+        )
+        val afterAutoplay = mgr.applyAutoplayTracks(finishedSolo, listOf(t1, t2, t3, t4, t3))
+        assertTrue(afterAutoplay.isPlaying)
+        assertEquals("t3", afterAutoplay.currentTrack?.id)
+        assertEquals(listOf("t4"), afterAutoplay.queue.map { it.id })
+        assertEquals(listOf("t2", "t1"), afterAutoplay.history.map { it.id })
+
+        // When no fresh tracks remain, stops gracefully
+        val emptyAutoplay = mgr.applyAutoplayTracks(finishedSolo, listOf(t1, t2))
+        assertFalse(emptyAutoplay.isPlaying)
+        assertEquals("t1", emptyAutoplay.currentTrack?.id)
+    }
 }
