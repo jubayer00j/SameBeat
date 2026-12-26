@@ -42,10 +42,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mood
@@ -76,6 +78,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,9 +89,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -416,6 +425,7 @@ private fun RoomTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueueTabContent(
     room: RoomState,
@@ -440,13 +450,31 @@ private fun QueueTabContent(
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onRemoveTrackFromQueue: (String) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    val haptics = LocalHapticFeedback.current
+    var localEntries by remember {
+        mutableStateOf(com.listen.samebeat.ui.components.QueueDragMath.assignStableKeys(room.queue))
+    }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var initialDragIndex by remember { mutableStateOf<Int?>(null) }
+    var currentDragIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var itemHeightPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(room.queue, draggingKey) {
+        if (draggingKey == null) {
+            localEntries = com.listen.samebeat.ui.components.QueueDragMath.assignStableKeys(room.queue)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // Large Rounded Midnight Aurora Now Playing Card (Audio-Only)
-        item {
+        // Large Rounded Midnight Aurora Now Playing Card (Audio-Only, NOT draggable)
+        item(key = "now_playing_card") {
             AuroraNowPlayingCard(
                 track = room.currentTrack,
                 isPlaying = isActuallyPlaying,
@@ -461,17 +489,28 @@ private fun QueueTabContent(
                 onOpenDiscover = onOpenDiscover,
                 onOpenLyrics = onOpenLyrics
             )
+            Spacer(modifier = Modifier.height(14.dp))
         }
 
-        // Tidy Frosted "Up Next" Card Container
-        item {
+        // Frosted "Up Next" Header & Queue Controls Card Top
+        item(key = "up_next_header") {
+            val headerShape = if (localEntries.isEmpty()) {
+                RoundedCornerShape(22.dp)
+            } else {
+                RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(headerShape)
                     .background(SameBeatColors.SurfaceCard)
-                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(22.dp))
-                    .padding(14.dp),
+                    .border(1.dp, SameBeatColors.BorderSubtle, headerShape)
+                    .padding(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 14.dp,
+                        bottom = if (localEntries.isEmpty()) 14.dp else 10.dp
+                    ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -487,9 +526,10 @@ private fun QueueTabContent(
                         maxLines = 1
                     )
                     Text(
-                        text = "${room.queue.size} queued",
+                        text = if (localEntries.size > 1) "${localEntries.size} queued • hold ≡ to drag"
+                        else "${localEntries.size} queued",
                         color = SameBeatColors.SecondaryText,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -536,7 +576,7 @@ private fun QueueTabContent(
                     )
                 }
 
-                if (room.queue.isEmpty()) {
+                if (localEntries.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -556,24 +596,120 @@ private fun QueueTabContent(
                             fontSize = 12.sp
                         )
                     }
-                } else {
-                    room.queue.forEachIndexed { index, itemTrack ->
-                        QueueTrackRow(
-                            track = itemTrack,
-                            index = index,
-                            totalCount = room.queue.size,
-                            imageLoader = imageLoader,
-                            onClick = { onPlayTrackNow(itemTrack) },
-                            onPlayNext = { onAddTrackToQueue(itemTrack, true) },
-                            onMoveUp = { onMoveTrackInQueue(index, index - 1) },
-                            onMoveDown = { onMoveTrackInQueue(index, index + 1) },
-                            onRemove = { onRemoveTrackFromQueue(itemTrack.id) }
-                        )
-                        if (index < room.queue.lastIndex) {
-                            HorizontalDivider(color = SameBeatColors.BorderSubtle, thickness = 0.8.dp)
+                }
+            }
+        }
+
+        // Reorderable Up Next Queue Rows
+        itemsIndexed(
+            items = localEntries,
+            key = { _, entry -> entry.stableKey }
+        ) { index, entry ->
+            val isDragging = draggingKey == entry.stableKey
+            val isLast = index == localEntries.lastIndex
+            val rowShape = when {
+                isDragging -> RoundedCornerShape(16.dp)
+                isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                else -> RoundedCornerShape(0.dp)
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                    .zIndex(if (isDragging) 1f else 0f)
+                    .graphicsLayer {
+                        if (isDragging) {
+                            translationY = dragOffsetY
+                            scaleX = 1.02f
+                            scaleY = 1.02f
+                            shadowElevation = 14f
                         }
                     }
-                }
+                    .onSizeChanged { size ->
+                        if (size.height > 0) {
+                            itemHeightPx = size.height.toFloat()
+                        }
+                    }
+                    .clip(rowShape)
+                    .background(if (isDragging) SameBeatColors.ElevatedSurface else SameBeatColors.SurfaceCard)
+                    .border(
+                        width = 1.dp,
+                        color = if (isDragging) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                        shape = rowShape
+                    )
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+            ) {
+                QueueTrackRow(
+                    track = entry.track,
+                    index = index,
+                    totalCount = localEntries.size,
+                    isDragging = isDragging,
+                    imageLoader = imageLoader,
+                    dragHandleModifier = Modifier.pointerInput(entry.stableKey) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                val startIdx = localEntries.indexOfFirst { it.stableKey == entry.stableKey }
+                                if (startIdx >= 0) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggingKey = entry.stableKey
+                                    initialDragIndex = startIdx
+                                    currentDragIndex = startIdx
+                                    dragOffsetY = 0f
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                if (draggingKey != entry.stableKey) return@detectDragGesturesAfterLongPress
+                                dragOffsetY += dragAmount.y
+                                val liveIdx = localEntries.indexOfFirst { it.stableKey == entry.stableKey }
+                                if (liveIdx >= 0) {
+                                    val swapTarget = com.listen.samebeat.ui.components.QueueDragMath.computeSwapTarget(
+                                        currentIndex = liveIdx,
+                                        dragOffsetPx = dragOffsetY,
+                                        itemHeightPx = itemHeightPx,
+                                        totalItems = localEntries.size
+                                    )
+                                    if (swapTarget != liveIdx) {
+                                        val delta = swapTarget - liveIdx
+                                        localEntries = com.listen.samebeat.ui.components.QueueDragMath.moveItem(
+                                            localEntries,
+                                            liveIdx,
+                                            swapTarget
+                                        )
+                                        currentDragIndex = swapTarget
+                                        dragOffsetY -= delta * itemHeightPx
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                val from = initialDragIndex
+                                val to = currentDragIndex
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggingKey = null
+                                initialDragIndex = null
+                                currentDragIndex = null
+                                dragOffsetY = 0f
+                                if (from != null && to != null && from != to) {
+                                    onMoveTrackInQueue(from, to)
+                                }
+                            },
+                            onDragCancel = {
+                                draggingKey = null
+                                initialDragIndex = null
+                                currentDragIndex = null
+                                dragOffsetY = 0f
+                                localEntries = com.listen.samebeat.ui.components.QueueDragMath.assignStableKeys(room.queue)
+                            }
+                        )
+                    },
+                    onClick = { onPlayTrackNow(entry.track) },
+                    onPlayNext = { onAddTrackToQueue(entry.track, true) },
+                    onMoveUp = { onMoveTrackInQueue(index, index - 1) },
+                    onMoveDown = { onMoveTrackInQueue(index, index + 1) },
+                    onRemove = { onRemoveTrackFromQueue(entry.track.id) }
+                )
             }
         }
     }
@@ -616,7 +752,9 @@ private fun QueueTrackRow(
     track: Track,
     index: Int,
     totalCount: Int,
+    isDragging: Boolean,
     imageLoader: ImageLoader,
+    dragHandleModifier: Modifier,
     onClick: () -> Unit,
     onPlayNext: () -> Unit,
     onMoveUp: () -> Unit,
@@ -629,9 +767,22 @@ private fun QueueTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = dragHandleModifier
+                .size(width = 28.dp, height = 40.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DragHandle,
+                contentDescription = "Long press and drag to reorder",
+                tint = if (isDragging) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText.copy(alpha = 0.7f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
         SameBeatArtwork(
             url = track.thumbUrl,
             contentDescription = track.title,

@@ -802,4 +802,31 @@ class SameBeatCoreTest {
         buffer.record(original, "Queue cleared", nowMs = t0)
         assertNull(buffer.consumeIfValid(nowMs = t0 + 5_001L))
     }
+
+    @Test
+    fun queueDragMath_assignsUniqueKeysAndComputesSwapsCleanly() {
+        val math = com.listen.samebeat.ui.components.QueueDragMath
+        val t1 = com.listen.samebeat.data.model.Track(id = "dup", title = "Song 1")
+        val t2 = com.listen.samebeat.data.model.Track(id = "dup", title = "Song 1 again")
+        val t3 = com.listen.samebeat.data.model.Track(id = "other", title = "Song 2")
+
+        // Duplicate track IDs get distinct stable keys
+        val entries = math.assignStableKeys(listOf(t1, t2, t3))
+        assertEquals(3, entries.map { it.stableKey }.toSet().size)
+        assertEquals("dup#0", entries[0].stableKey)
+        assertEquals("dup#1", entries[1].stableKey)
+        assertEquals("other#0", entries[2].stableKey)
+
+        // Swap target crosses half item height
+        assertEquals(1, math.computeSwapTarget(currentIndex = 1, dragOffsetPx = 20f, itemHeightPx = 100f, totalItems = 3))
+        assertEquals(2, math.computeSwapTarget(currentIndex = 1, dragOffsetPx = 60f, itemHeightPx = 100f, totalItems = 3))
+        assertEquals(0, math.computeSwapTarget(currentIndex = 1, dragOffsetPx = -60f, itemHeightPx = 100f, totalItems = 3))
+        // Clamped at list boundaries
+        assertEquals(0, math.computeSwapTarget(currentIndex = 0, dragOffsetPx = -120f, itemHeightPx = 100f, totalItems = 3))
+        assertEquals(2, math.computeSwapTarget(currentIndex = 2, dragOffsetPx = 120f, itemHeightPx = 100f, totalItems = 3))
+
+        // Move preserves all items in exact new order
+        val moved = math.moveItem(listOf("A", "B", "C", "D"), fromIndex = 3, toIndex = 1)
+        assertEquals(listOf("A", "D", "B", "C"), moved)
+    }
 }
