@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
                 val playlists by viewModel.playlists.collectAsState()
                 val listenAgain by viewModel.listenAgain.collectAsState()
                 val searchQuery by viewModel.searchQuery.collectAsState()
+                val searchHistory by viewModel.searchHistory.collectAsState()
                 val searchResults by viewModel.searchResults.collectAsState()
                 val searchError by viewModel.searchError.collectAsState()
                 val isSearching by viewModel.isSearching.collectAsState()
@@ -269,6 +270,7 @@ class MainActivity : ComponentActivity() {
                                         playlists = playlists,
                                         listenAgain = listenAgain,
                                         searchQuery = searchQuery,
+                                        searchHistory = searchHistory,
                                         searchResults = searchResults,
                                         searchError = searchError,
                                         isSearching = isSearching,
@@ -305,6 +307,9 @@ class MainActivity : ComponentActivity() {
                                         onPlayAllFromPlaylist = viewModel::playAllTracks,
                                         onQueueAllFromPlaylist = viewModel::queueAllTracks,
                                         onSearchQueryChange = viewModel::onSearchQueryChange,
+                                        onSubmitSearchQuery = viewModel::submitSearchQuery,
+                                        onRemoveSearchHistoryItem = viewModel::removeSearchHistoryItem,
+                                        onClearSearchHistory = viewModel::clearSearchHistory,
                                         onConnectYouTubeMusic = {
                                             navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
                                         },

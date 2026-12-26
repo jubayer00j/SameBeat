@@ -44,7 +44,9 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
@@ -66,8 +68,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,10 +83,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +139,7 @@ fun ActiveRoomScreen(
     playlists: List<PlaylistSummary>,
     listenAgain: List<Track>,
     searchQuery: String,
+    searchHistory: List<String> = emptyList(),
     searchResults: List<Track>,
     searchError: String?,
     isSearching: Boolean,
@@ -166,6 +174,9 @@ fun ActiveRoomScreen(
     onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSubmitSearchQuery: (String) -> Unit = {},
+    onRemoveSearchHistoryItem: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
     onConnectYouTubeMusic: () -> Unit,
     onRefreshYouTubeMusic: () -> Unit,
     onSendChat: (String) -> Unit,
@@ -252,11 +263,15 @@ fun ActiveRoomScreen(
                         playlistDetailState = playlistDetailState,
                         listenAgain = listenAgain,
                         searchQuery = searchQuery,
+                        searchHistory = searchHistory,
                         searchResults = searchResults,
                         searchError = searchError,
                         isSearching = isSearching,
                         imageLoader = imageLoader,
                         onSearchQueryChange = onSearchQueryChange,
+                        onSubmitSearchQuery = onSubmitSearchQuery,
+                        onRemoveSearchHistoryItem = onRemoveSearchHistoryItem,
+                        onClearSearchHistory = onClearSearchHistory,
                         onConnectYouTubeMusic = onConnectYouTubeMusic,
                         onRefreshYouTubeMusic = onRefreshYouTubeMusic,
                         onPlayTrackNow = onPlayTrackNow,
@@ -715,11 +730,15 @@ private fun DiscoverTabContent(
     playlistDetailState: PlaylistDetailState?,
     listenAgain: List<Track>,
     searchQuery: String,
+    searchHistory: List<String>,
     searchResults: List<Track>,
     searchError: String?,
     isSearching: Boolean,
     imageLoader: ImageLoader,
     onSearchQueryChange: (String) -> Unit,
+    onSubmitSearchQuery: (String) -> Unit,
+    onRemoveSearchHistoryItem: (String) -> Unit,
+    onClearSearchHistory: () -> Unit,
     onConnectYouTubeMusic: () -> Unit,
     onRefreshYouTubeMusic: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
@@ -731,8 +750,10 @@ private fun DiscoverTabContent(
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     var showAllLiked by remember { mutableStateOf(false) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
+    var isSearchFocused by remember { mutableStateOf(false) }
 
     if (playlistDetailState != null) {
         PlaylistDetailView(
@@ -760,14 +781,19 @@ private fun DiscoverTabContent(
                     .height(48.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(SameBeatColors.SurfaceCard)
-                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                    .border(
+                        1.dp,
+                        if (isSearchFocused) SameBeatColors.AuroraCyan.copy(alpha = 0.6f)
+                        else SameBeatColors.BorderSubtle,
+                        RoundedCornerShape(999.dp)
+                    )
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = "Search",
-                    tint = SameBeatColors.SecondaryText,
+                    tint = if (isSearchFocused) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -784,12 +810,23 @@ private fun DiscoverTabContent(
                         value = searchQuery,
                         onValueChange = onSearchQueryChange,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (searchQuery.isNotBlank()) {
+                                    onSubmitSearchQuery(searchQuery)
+                                    focusManager.clearFocus()
+                                }
+                            }
+                        ),
                         textStyle = TextStyle(
                             color = SameBeatColors.PrimaryText,
                             fontSize = 14.5.sp
                         ),
                         cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isSearchFocused = it.isFocused }
                     )
                 }
                 if (isSearching || isSyncingYtm) {
@@ -798,6 +835,18 @@ private fun DiscoverTabContent(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
+                } else if (searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onSearchQueryChange("") },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = SameBeatColors.SecondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 } else if (ytMusicStatus == YtMusicStatus.CONNECTED && searchQuery.isBlank()) {
                     IconButton(onClick = onRefreshYouTubeMusic, modifier = Modifier.size(28.dp)) {
                         Icon(
@@ -806,6 +855,123 @@ private fun DiscoverTabContent(
                             tint = SameBeatColors.AuroraCyan,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        // Recent Search History (shown when search field is focused & empty)
+        if (isSearchFocused && searchQuery.isEmpty() && searchHistory.isNotEmpty()) {
+            item(key = "recent_searches_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Recent searches",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Clear all",
+                            color = SameBeatColors.AuroraCyan,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onClearSearchHistory() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    searchHistory.forEach { pastQuery ->
+                        androidx.compose.runtime.key(pastQuery) {
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                                        onRemoveSearchHistoryItem(pastQuery)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                            )
+                            SwipeToDismissBox(
+                                state = dismissState,
+                                enableDismissFromStartToEnd = false,
+                                enableDismissFromEndToStart = true,
+                                backgroundContent = {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(SameBeatColors.DangerCoral.copy(alpha = 0.18f))
+                                            .padding(end = 14.dp),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        Text(
+                                            text = "Remove",
+                                            color = SameBeatColors.DangerCoral,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(SameBeatColors.SurfaceCard)
+                                        .clickable {
+                                            onSubmitSearchQuery(pastQuery)
+                                            focusManager.clearFocus()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = SameBeatColors.SecondaryText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = pastQuery,
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onRemoveSearchHistoryItem(pastQuery) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove recent search",
+                                            tint = SameBeatColors.SecondaryText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

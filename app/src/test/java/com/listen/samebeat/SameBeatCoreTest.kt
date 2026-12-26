@@ -752,4 +752,33 @@ class SameBeatCoreTest {
         assertTrue(utils.labelFor(1.15f).startsWith("Large"))
         assertTrue(utils.labelFor(1.30f).startsWith("Extra Large"))
     }
+
+    @Test
+    fun searchHistoryPolicy_deduplicatesCapsAndRemovesCleanly() {
+        val policy = com.listen.samebeat.data.local.SearchHistoryPolicy
+        var history = emptyList<String>()
+
+        // Blank queries ignored
+        history = policy.recordQuery(history, "   ")
+        assertTrue(history.isEmpty())
+
+        // Insert & deduplicate case-insensitively, moving latest to top
+        history = policy.recordQuery(history, "Arijit Singh")
+        history = policy.recordQuery(history, "Artcell")
+        history = policy.recordQuery(history, "  arijit   singh ")
+        assertEquals(listOf("arijit singh", "Artcell"), history)
+
+        // Cap at 15 entries, most recent first
+        for (i in 1..20) {
+            history = policy.recordQuery(history, "query $i")
+        }
+        assertEquals(15, history.size)
+        assertEquals("query 20", history.first())
+        assertEquals("query 6", history.last())
+
+        // Single-item removal is case-insensitive
+        val afterRemove = policy.removeQuery(history, "QUERY 20")
+        assertEquals(14, afterRemove.size)
+        assertEquals("query 19", afterRemove.first())
+    }
 }

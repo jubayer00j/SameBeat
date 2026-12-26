@@ -96,6 +96,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    val searchHistory: StateFlow<List<String>> = container.database.searchHistoryDao()
+        .observeRecent()
+        .map { list -> list.map { it.query } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     private val _searchResults = MutableStateFlow<List<Track>>(emptyList())
     val searchResults: StateFlow<List<Track>> = _searchResults.asStateFlow()
 
@@ -730,16 +735,57 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         searchJob = viewModelScope.launch {
             _isSearching.value = true
             delay(320L)
-            val result = container.innerTubeClient.searchSongs(query)
-            result.onSuccess { list ->
-                _searchResults.value = list
-                _searchError.value = if (list.isEmpty()) "No songs matched \"$query\"." else null
-            }.onFailure { err ->
-                _searchResults.value = emptyList()
-                _searchError.value = err.localizedMessage ?: "Search failed. Check your connection."
-            }
-            _isSearching.value = false
+            executeSearch(query)
         }
+    }
+
+    fun submitSearchQuery(rawQuery: String) {
+        val cleaned = com.listen.samebeat.data.local.SearchHistoryPolicy.cleanQuery(rawQuery)
+        if (cleaned.isBlank()) return
+        _searchQuery.value = cleaned
+        _searchError.value = null
+        searchJob?.cancel()
+        viewModelScope.launch {
+            val dao = container.database.searchHistoryDao()
+            dao.upsert(
+                com.listen.samebeat.data.local.SearchHistoryEntity(
+                    normalizedKey = com.listen.samebeat.data.local.SearchHistoryPolicy.normalizeKey(cleaned),
+                    query = cleaned,
+                    searchedAtMs = System.currentTimeMillis()
+                )
+            )
+            dao.trimToLimit(com.listen.samebeat.data.local.SearchHistoryPolicy.MAX_ENTRIES)
+        }
+        searchJob = viewModelScope.launch {
+            _isSearching.value = true
+            executeSearch(cleaned)
+        }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        val key = com.listen.samebeat.data.local.SearchHistoryPolicy.normalizeKey(query)
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            container.database.searchHistoryDao().deleteByKey(key)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            container.database.searchHistoryDao().clearAll()
+        }
+    }
+
+    private suspend fun executeSearch(query: String) {
+        val result = container.innerTubeClient.searchSongs(query)
+        result.onSuccess { list ->
+            _searchResults.value = list
+            _searchError.value = if (list.isEmpty()) "No songs matched \"$query\"." else null
+        }.onFailure { err ->
+            _searchResults.value = emptyList()
+            _searchError.value = err.localizedMessage ?: "Search failed. Check your connection."
+        }
+        _isSearching.value = false
     }
 
     /**

@@ -64,6 +64,41 @@ data class CachedLyricsEntity(
     val cachedAtMs: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey val normalizedKey: String,
+    val query: String,
+    val searchedAtMs: Long = System.currentTimeMillis()
+)
+
+object SearchHistoryPolicy {
+    const val MAX_ENTRIES = 15
+
+    fun normalizeKey(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ROOT)
+
+    fun cleanQuery(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ")
+
+    fun recordQuery(
+        existing: List<String>,
+        rawQuery: String,
+        maxEntries: Int = MAX_ENTRIES
+    ): List<String> {
+        val cleaned = cleanQuery(rawQuery)
+        if (cleaned.isBlank()) return existing
+        val key = normalizeKey(cleaned)
+        val filtered = existing.filterNot { normalizeKey(it) == key }
+        return (listOf(cleaned) + filtered).take(maxEntries.coerceAtLeast(1))
+    }
+
+    fun removeQuery(existing: List<String>, targetQuery: String): List<String> {
+        val key = normalizeKey(targetQuery)
+        if (key.isBlank()) return existing
+        return existing.filterNot { normalizeKey(it) == key }
+    }
+}
+
 fun LikedSongEntity.toTrack(): Track = Track(
     id = id,
     title = title,
@@ -155,15 +190,41 @@ interface LyricsDao {
     suspend fun deleteByVideoId(videoId: String)
 }
 
+@Dao
+interface SearchHistoryDao {
+    @Query("SELECT * FROM search_history ORDER BY searchedAtMs DESC LIMIT 15")
+    fun observeRecent(): Flow<List<SearchHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history WHERE normalizedKey = :normalizedKey")
+    suspend fun deleteByKey(normalizedKey: String)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearAll()
+
+    @Query(
+        """
+        DELETE FROM search_history
+        WHERE normalizedKey NOT IN (
+            SELECT normalizedKey FROM search_history ORDER BY searchedAtMs DESC LIMIT :limit
+        )
+        """
+    )
+    suspend fun trimToLimit(limit: Int = SearchHistoryPolicy.MAX_ENTRIES)
+}
+
 @Database(
     entities = [
         LikedSongEntity::class,
         ListenAgainEntity::class,
         RecentEmojiEntity::class,
         RecentRoomEntity::class,
-        CachedLyricsEntity::class
+        CachedLyricsEntity::class,
+        SearchHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SameBeatDatabase : RoomDatabase() {
@@ -172,6 +233,7 @@ abstract class SameBeatDatabase : RoomDatabase() {
     abstract fun recentEmojiDao(): RecentEmojiDao
     abstract fun recentRoomDao(): RecentRoomDao
     abstract fun lyricsDao(): LyricsDao
+    abstract fun searchHistoryDao(): SearchHistoryDao
 
     companion object {
         @Volatile
@@ -201,6 +263,21 @@ abstract class SameBeatDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `search_history` (
+                        `normalizedKey` TEXT NOT NULL,
+                        `query` TEXT NOT NULL,
+                        `searchedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`normalizedKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SameBeatDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -208,7 +285,7 @@ abstract class SameBeatDatabase : RoomDatabase() {
                     SameBeatDatabase::class.java,
                     "samebeat.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }
