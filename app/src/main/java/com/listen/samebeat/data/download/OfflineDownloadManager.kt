@@ -20,6 +20,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -29,6 +31,7 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 object DownloadStatus {
     const val DOWNLOADING = "DOWNLOADING"
@@ -199,6 +202,31 @@ object DownloadStorageHelper {
 }
 
 /**
+ * Pure per-track monotonic token guard ensuring a cancelled or stale download job's cleanup
+ * can never overwrite or delete a newer retry job's active state, temp file, or DB row.
+ */
+class DownloadJobTokenGuard {
+    private val counter = AtomicLong(0L)
+    private val latestTokens = ConcurrentHashMap<String, Long>()
+
+    fun issueToken(videoId: String): Long {
+        val token = counter.incrementAndGet()
+        latestTokens[videoId] = token
+        return token
+    }
+
+    fun isCurrent(videoId: String, token: Long): Boolean {
+        return latestTokens[videoId] == token
+    }
+
+    fun invalidateAll() {
+        latestTokens.keys.forEach { key ->
+            latestTokens[key] = counter.incrementAndGet()
+        }
+    }
+}
+
+/**
  * Manages offline audio downloads to either Internal app storage or External SD Card
  * via `ContextCompat.getExternalFilesDirs(context, null)` — zero extra runtime permissions
  * required on Android 8.1+ (API 26) through Android 15+.
@@ -209,11 +237,22 @@ class OfflineDownloadManager(
     private val preferencesRepository: PreferencesRepository,
     private val streamExtractor: StreamExtractor
 ) {
+    private class ActiveDownloadHandle(
+        val token: Long,
+        @Volatile var job: Job? = null,
+        @Volatile var call: Call? = null,
+        @Volatile var tempFile: File? = null,
+        @Volatile var cancelled: Boolean = false
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val activeCalls = ConcurrentHashMap<String, Call>()
-    private val activeTempFiles = ConcurrentHashMap<String, File>()
-    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
+    private val tokenGuard = DownloadJobTokenGuard()
+    private val activeDownloads = ConcurrentHashMap<String, ActiveDownloadHandle>()
+    private val trackMutexes = ConcurrentHashMap<String, Mutex>()
+    private val pendingDeletes = ConcurrentHashMap.newKeySet<String>()
+
+    private fun mutexFor(videoId: String): Mutex =
+        trackMutexes.computeIfAbsent(videoId) { Mutex() }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -305,47 +344,69 @@ class OfflineDownloadManager(
 
     fun downloadTrack(track: Track, allowInternalFallback: Boolean = false) {
         if (track.id.isBlank()) return
-        if (activeJobs[track.id]?.isActive == true) return
+        val existingHandle = activeDownloads[track.id]
+        if (existingHandle != null && !existingHandle.cancelled && existingHandle.job?.isActive == true) {
+            return
+        }
 
         val storageResult = resolveTargetStorage(allowInternalFallback = allowInternalFallback)
         val chosenVolume = (storageResult as? StorageResolutionResult.Ready)?.volume ?: return
 
-        cancelledIds.remove(track.id)
+        val myToken = tokenGuard.issueToken(track.id)
+        val handle = ActiveDownloadHandle(token = myToken)
+        activeDownloads[track.id] = handle
 
         val job = scope.launch {
-            val existing = downloadedTrackDao.getByVideoId(track.id)
-            val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
-            if (DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
-                // Already downloaded and readable offline — never overwrite or re-download.
-                return@launch
+            val mutex = mutexFor(track.id)
+            var shouldProceed = true
+            mutex.withLock {
+                if (!tokenGuard.isCurrent(track.id, myToken) || handle.cancelled) {
+                    shouldProceed = false
+                    return@withLock
+                }
+                if (pendingDeletes.remove(track.id)) {
+                    val prev = downloadedTrackDao.getByVideoId(track.id)
+                    prev?.localPath?.takeIf { it.isNotBlank() }?.let { path ->
+                        runCatching { File(path).delete() }
+                    }
+                    downloadedTrackDao.deleteByVideoId(track.id)
+                }
+
+                val existing = downloadedTrackDao.getByVideoId(track.id)
+                val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
+                if (DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
+                    // Already downloaded and readable offline — never overwrite or re-download.
+                    shouldProceed = false
+                    return@withLock
+                }
+
+                // Safe to insert/update DOWNLOADING row only when there is no valid completed copy.
+                downloadedTrackDao.upsert(
+                    DownloadedTrackEntity(
+                        videoId = track.id,
+                        title = track.title.ifBlank { "Untitled" },
+                        artist = track.artist,
+                        durationMs = track.durationMs,
+                        artworkUrl = track.thumbUrl,
+                        storageType = chosenVolume.type.name,
+                        localPath = "",
+                        mimeType = "audio/mp4",
+                        sizeBytes = 0L,
+                        status = DownloadStatus.DOWNLOADING,
+                        progress = 0,
+                        downloadedAt = System.currentTimeMillis()
+                    )
+                )
             }
+            if (!shouldProceed) return@launch
 
             val rootPath = chosenVolume.rootPath ?: context.filesDir.absolutePath
             val downloadsDir = File(rootPath, DOWNLOADS_DIR_NAME).apply { mkdirs() }
 
-            // Safe to insert/update DOWNLOADING row only when there is no valid completed copy.
-            downloadedTrackDao.upsert(
-                DownloadedTrackEntity(
-                    videoId = track.id,
-                    title = track.title.ifBlank { "Untitled" },
-                    artist = track.artist,
-                    durationMs = track.durationMs,
-                    artworkUrl = track.thumbUrl,
-                    storageType = chosenVolume.type.name,
-                    localPath = "",
-                    mimeType = "audio/mp4",
-                    sizeBytes = 0L,
-                    status = DownloadStatus.DOWNLOADING,
-                    progress = 0,
-                    downloadedAt = System.currentTimeMillis()
-                )
-            )
-
             var tempFile: File? = null
-            var activeCall: Call? = null
             try {
                 ensureActive()
-                if (cancelledIds.contains(track.id)) {
+                if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
                     throw CancellationException("Download cancelled before resolve")
                 }
 
@@ -358,15 +419,16 @@ class OfflineDownloadManager(
                 ).getOrThrow()
 
                 ensureActive()
-                if (cancelledIds.contains(track.id)) {
+                if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
                     throw CancellationException("Download cancelled after resolve")
                 }
 
                 val ext = DownloadStorageHelper.extensionForMime(resolved.mimeType)
                 val finalFile = File(downloadsDir, "${track.id}.$ext")
-                tempFile = File(downloadsDir, "${track.id}.$ext.tmp")
+                // Token-scoped temp filename ensures an old job can never delete a newer job's temp file
+                tempFile = File(downloadsDir, "${track.id}.$ext.$myToken.tmp")
                 if (tempFile.exists()) tempFile.delete()
-                activeTempFiles[track.id] = tempFile
+                handle.tempFile = tempFile
 
                 val reqBuilder = Request.Builder()
                     .url(resolved.audioUri.toString())
@@ -378,10 +440,9 @@ class OfflineDownloadManager(
                 }
 
                 val call = httpClient.newCall(reqBuilder.build())
-                activeCall = call
-                activeCalls[track.id] = call
+                handle.call = call
 
-                if (!isActive || cancelledIds.contains(track.id)) {
+                if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
                     call.cancel()
                     throw CancellationException("Download cancelled before HTTP execute")
                 }
@@ -399,7 +460,7 @@ class OfflineDownloadManager(
                         FileOutputStream(tempFile).use { output ->
                             val buffer = ByteArray(16 * 1024)
                             while (true) {
-                                if (!isActive || cancelledIds.contains(track.id)) {
+                                if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
                                     call.cancel()
                                     throw CancellationException("Download cancelled mid-stream")
                                 }
@@ -414,70 +475,83 @@ class OfflineDownloadManager(
                                 }
                                 if (pct != lastReportedProgress && (pct - lastReportedProgress >= 4 || lastReportedProgress < 0)) {
                                     lastReportedProgress = pct
-                                    downloadedTrackDao.updateProgress(track.id, pct, downloadedBytes)
+                                    if (tokenGuard.isCurrent(track.id, myToken) && !handle.cancelled) {
+                                        downloadedTrackDao.updateProgress(track.id, pct, downloadedBytes)
+                                    }
                                 }
                             }
                             output.flush()
                         }
                     }
 
-                    if (!isActive || cancelledIds.contains(track.id)) {
+                    if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
                         throw CancellationException("Download cancelled before commit")
                     }
                     if (downloadedBytes <= 0L) {
                         throw IllegalStateException("Downloaded 0 bytes")
                     }
 
-                    // Atomically swap tempFile -> finalFile only after full download succeeded
-                    if (finalFile.exists()) finalFile.delete()
-                    if (!tempFile.renameTo(finalFile)) {
-                        tempFile.copyTo(finalFile, overwrite = true)
-                        tempFile.delete()
-                    }
+                    // Atomically swap tempFile -> finalFile & commit DB under per-track mutex
+                    mutex.withLock {
+                        if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
+                            runCatching { tempFile.delete() }
+                            throw CancellationException("Download superseded before commit")
+                        }
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!tempFile.renameTo(finalFile)) {
+                            tempFile.copyTo(finalFile, overwrite = true)
+                            tempFile.delete()
+                        }
 
-                    downloadedTrackDao.upsert(
-                        DownloadedTrackEntity(
-                            videoId = track.id,
-                            title = track.title.ifBlank { "Untitled" },
-                            artist = track.artist,
-                            durationMs = resolved.durationMs.takeIf { it > 0L } ?: track.durationMs,
-                            artworkUrl = track.thumbUrl,
-                            storageType = chosenVolume.type.name,
-                            localPath = finalFile.absolutePath,
-                            mimeType = resolved.mimeType.ifBlank { "audio/mp4" },
-                            sizeBytes = finalFile.length(),
-                            status = DownloadStatus.COMPLETED,
-                            progress = 100,
-                            downloadedAt = System.currentTimeMillis()
+                        downloadedTrackDao.upsert(
+                            DownloadedTrackEntity(
+                                videoId = track.id,
+                                title = track.title.ifBlank { "Untitled" },
+                                artist = track.artist,
+                                durationMs = resolved.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                                artworkUrl = track.thumbUrl,
+                                storageType = chosenVolume.type.name,
+                                localPath = finalFile.absolutePath,
+                                mimeType = resolved.mimeType.ifBlank { "audio/mp4" },
+                                sizeBytes = finalFile.length(),
+                                status = DownloadStatus.COMPLETED,
+                                progress = 100,
+                                downloadedAt = System.currentTimeMillis()
+                            )
                         )
-                    )
+                    }
                 }
             } catch (ce: CancellationException) {
                 runCatching { tempFile?.delete() }
-                cleanupOrphanTempFiles(track.id)
-                downloadedTrackDao.deleteByVideoId(track.id)
+                // Only touch DB/orphans if no newer job/action superseded this token
+                if (tokenGuard.isCurrent(track.id, myToken)) {
+                    mutex.withLock {
+                        if (tokenGuard.isCurrent(track.id, myToken)) {
+                            cleanupOrphanTempFiles(track.id)
+                            downloadedTrackDao.deleteByVideoId(track.id)
+                        }
+                    }
+                }
                 throw ce
             } catch (_: Exception) {
                 runCatching { tempFile?.delete() }
-                if (cancelledIds.contains(track.id) || !coroutineContext.isActive) {
-                    // OkHttp Call.cancel() surfaces as IOException("Canceled") — clean up completely
-                    cleanupOrphanTempFiles(track.id)
-                    downloadedTrackDao.deleteByVideoId(track.id)
-                } else {
-                    downloadedTrackDao.updateStatus(track.id, DownloadStatus.FAILED, 0)
+                mutex.withLock {
+                    if (tokenGuard.isCurrent(track.id, myToken)) {
+                        if (handle.cancelled || !coroutineContext.isActive) {
+                            // OkHttp Call.cancel() surfaces as IOException("Canceled") — clean up completely
+                            cleanupOrphanTempFiles(track.id)
+                            downloadedTrackDao.deleteByVideoId(track.id)
+                        } else {
+                            downloadedTrackDao.updateStatus(track.id, DownloadStatus.FAILED, 0)
+                        }
+                    }
                 }
             } finally {
-                if (activeCall != null) {
-                    activeCalls.remove(track.id, activeCall)
-                } else {
-                    activeCalls.remove(track.id)
-                }
-                activeTempFiles.remove(track.id)
-                activeJobs.remove(track.id)
-                cancelledIds.remove(track.id)
+                // Reference-equality removal guarantees a stale job NEVER removes a newer job's handle
+                activeDownloads.remove(track.id, handle)
             }
         }
-        activeJobs[track.id] = job
+        handle.job = job
     }
 
     /**
@@ -505,43 +579,63 @@ class OfflineDownloadManager(
     }
 
     fun cancelDownload(videoId: String) {
-        cancelledIds.add(videoId)
-        activeCalls.remove(videoId)?.cancel()
-        activeJobs.remove(videoId)?.cancel()
-        activeTempFiles.remove(videoId)?.let { f -> runCatching { f.delete() } }
+        val cancelToken = tokenGuard.issueToken(videoId)
+        val handle = activeDownloads.remove(videoId)
+        if (handle != null) {
+            handle.cancelled = true
+            handle.call?.cancel()
+            handle.job?.cancel()
+            handle.tempFile?.let { f -> runCatching { f.delete() } }
+        }
         scope.launch {
-            cleanupOrphanTempFiles(videoId)
-            val existing = downloadedTrackDao.getByVideoId(videoId)
-            val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
-            if (!DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
-                downloadedTrackDao.deleteByVideoId(videoId)
+            mutexFor(videoId).withLock {
+                // If the user already started a new download/retry after cancel, do NOT touch its files or DB row
+                if (!tokenGuard.isCurrent(videoId, cancelToken)) return@withLock
+                cleanupOrphanTempFiles(videoId)
+                val existing = downloadedTrackDao.getByVideoId(videoId)
+                val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
+                if (!DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
+                    downloadedTrackDao.deleteByVideoId(videoId)
+                }
             }
         }
     }
 
     fun deleteDownload(videoId: String) {
-        cancelledIds.add(videoId)
-        activeCalls.remove(videoId)?.cancel()
-        activeJobs.remove(videoId)?.cancel()
-        activeTempFiles.remove(videoId)?.let { f -> runCatching { f.delete() } }
+        val deleteToken = tokenGuard.issueToken(videoId)
+        pendingDeletes.add(videoId)
+        val handle = activeDownloads.remove(videoId)
+        if (handle != null) {
+            handle.cancelled = true
+            handle.call?.cancel()
+            handle.job?.cancel()
+            handle.tempFile?.let { f -> runCatching { f.delete() } }
+        }
         scope.launch {
-            val existing = downloadedTrackDao.getByVideoId(videoId)
-            existing?.localPath?.takeIf { it.isNotBlank() }?.let { path ->
-                runCatching { File(path).delete() }
+            mutexFor(videoId).withLock {
+                // If a newer retry already took over, it will handle removing the old file via pendingDeletes
+                if (!tokenGuard.isCurrent(videoId, deleteToken)) return@withLock
+                pendingDeletes.remove(videoId)
+                val existing = downloadedTrackDao.getByVideoId(videoId)
+                existing?.localPath?.takeIf { it.isNotBlank() }?.let { path ->
+                    runCatching { File(path).delete() }
+                }
+                cleanupOrphanTempFiles(videoId)
+                downloadedTrackDao.deleteByVideoId(videoId)
             }
-            cleanupOrphanTempFiles(videoId)
-            downloadedTrackDao.deleteByVideoId(videoId)
         }
     }
 
     fun clearAllDownloads() {
-        activeJobs.keys.forEach { cancelledIds.add(it) }
-        activeCalls.values.forEach { it.cancel() }
-        activeCalls.clear()
-        activeJobs.values.forEach { it.cancel() }
-        activeJobs.clear()
-        activeTempFiles.values.forEach { f -> runCatching { f.delete() } }
-        activeTempFiles.clear()
+        tokenGuard.invalidateAll()
+        val handles = activeDownloads.values.toList()
+        activeDownloads.clear()
+        handles.forEach { handle ->
+            handle.cancelled = true
+            handle.call?.cancel()
+            handle.job?.cancel()
+            handle.tempFile?.let { f -> runCatching { f.delete() } }
+        }
         scope.launch {
             val all = downloadedTrackDao.getAll()
             all.forEach { item ->
