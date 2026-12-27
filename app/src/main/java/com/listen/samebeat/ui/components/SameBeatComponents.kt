@@ -1,6 +1,14 @@
 package com.listen.samebeat.ui.components
 
+import android.graphics.drawable.BitmapDrawable
+import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -54,7 +63,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,13 +80,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun SameBeatArtwork(
@@ -383,12 +402,66 @@ fun AuroraNowPlayingCard(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Smooth Cyan Line Scrubber matching Option B Screen 2
+            // Extract dynamic vibrant accent color from current track artwork (smooth fallback to Aurora Cyan)
+            val context = LocalContext.current
+            var rawAccentColor by remember(track?.thumbUrl) { mutableStateOf(SameBeatColors.AuroraCyan) }
+            LaunchedEffect(track?.thumbUrl) {
+                val url = track?.thumbUrl?.takeIf { it.isNotBlank() }
+                if (url == null) {
+                    rawAccentColor = SameBeatColors.AuroraCyan
+                    return@LaunchedEffect
+                }
+                val extracted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val req = ImageRequest.Builder(context)
+                            .data(url)
+                            .size(96, 96)
+                            .allowHardware(false)
+                            .build()
+                        val res = imageLoader.execute(req) as? SuccessResult
+                        val bmp = (res?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                        val palette = Palette.from(bmp).maximumColorCount(12).generate()
+                        val swatchRgb = palette.vibrantSwatch?.rgb
+                            ?: palette.lightVibrantSwatch?.rgb
+                            ?: palette.dominantSwatch?.rgb
+                            ?: return@runCatching null
+                        // Lift luminance if too dark so the accent always glows cleanly on #000000 OLED
+                        val hsl = FloatArray(3)
+                        ColorUtils.colorToHSL(swatchRgb, hsl)
+                        hsl[1] = hsl[1].coerceIn(0.45f, 0.92f)
+                        hsl[2] = hsl[2].coerceIn(0.55f, 0.74f)
+                        Color(ColorUtils.HSLToColor(hsl))
+                    }.getOrNull()
+                }
+                rawAccentColor = extracted ?: SameBeatColors.AuroraCyan
+            }
+            val dynamicAccent by animateColorAsState(
+                targetValue = rawAccentColor,
+                animationSpec = tween(durationMillis = 550),
+                label = "artworkAccentCrossfade"
+            )
+            val moodWaveEnergy = remember(track?.title, track?.artist) {
+                val hint = "${track?.title.orEmpty()} ${track?.artist.orEmpty()}".lowercase()
+                when {
+                    hint.contains("remix") || hint.contains("party") || hint.contains("workout") ||
+                        hint.contains("energize") || hint.contains("edm") || hint.contains("dance") ||
+                        hint.contains("club") || hint.contains("phonk") -> 1.0f
+                    hint.contains("lofi") || hint.contains("lo-fi") || hint.contains("relax") ||
+                        hint.contains("acoustic") || hint.contains("sleep") || hint.contains("unplugged") ||
+                        hint.contains("piano") -> 0.42f
+                    else -> 0.68f
+                }
+            }
+
+            // Dynamic Artwork-Accent + Mood-Reactive Wave Scrubber
             CyanLineScrubber(
                 positionMs = if (track != null) positionMs else 0L,
                 durationMs = if (track != null) durationMs.takeIf { it > 0L } ?: track.durationMs else 0L,
                 enabled = track != null,
-                onSeek = onSeek
+                onSeek = onSeek,
+                isPlaying = isPlaying && !isBuffering,
+                accentColor = dynamicAccent,
+                waveEnergy = moodWaveEnergy
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -577,8 +650,22 @@ fun CyanLineScrubber(
     durationMs: Long,
     enabled: Boolean,
     onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPlaying: Boolean = false,
+    accentColor: Color = SameBeatColors.AuroraCyan,
+    waveEnergy: Float = 0.65f
 ) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+
     val safeDuration = durationMs.coerceAtLeast(1L)
     var isDragging by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableLongStateOf(0L) }
@@ -596,8 +683,32 @@ fun CyanLineScrubber(
         animationSpec = tween(durationMillis = 150),
         label = "scrubberTooltipAlpha"
     )
+    val shouldAnimateWave = isPlaying && enabled && !isDragging && !reducedMotion && durationMs > 0L
+    val waveAmpFactor by animateFloatAsState(
+        targetValue = if (shouldAnimateWave) waveEnergy.coerceIn(0.3f, 1.0f) else 0f,
+        animationSpec = tween(durationMillis = 320),
+        label = "scrubberWaveAmp"
+    )
+    val wavePhase = if (shouldAnimateWave) {
+        val infiniteTransition = rememberInfiniteTransition(label = "scrubberWaveTransition")
+        val cycleMs = (1650f - (waveEnergy.coerceIn(0.3f, 1.0f) * 550f)).roundToInt().coerceIn(950, 1800)
+        val phase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = cycleMs, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "scrubberWavePhase"
+        )
+        phase
+    } else {
+        0f
+    }
+
     val density = LocalDensity.current
     val tooltipOffsetYPx = with(density) { 34.dp.roundToPx() }
+    val wavePath = remember { Path() }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
@@ -608,7 +719,7 @@ fun CyanLineScrubber(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(22.dp)
+                    .height(24.dp)
                     .then(
                         if (enabled && durationMs > 0L) {
                             Modifier
@@ -652,6 +763,9 @@ fun CyanLineScrubber(
                 val cy = size.height / 2f
                 val trackH = 3.5.dp.toPx()
                 val activeW = size.width * displayProgress
+                val activeBrush = Brush.horizontalGradient(
+                    listOf(SameBeatColors.AuroraLavender, accentColor, SameBeatColors.AuroraEmerald)
+                )
 
                 // Unplayed track
                 drawLine(
@@ -661,28 +775,53 @@ fun CyanLineScrubber(
                     strokeWidth = trackH,
                     cap = StrokeCap.Round
                 )
-                // Played glowing cyan-to-emerald line
+
+                // Played segment: smooth mood-reactive wave when playing, flat crisp line when paused/dragging
                 if (activeW > 0f) {
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            listOf(SameBeatColors.AuroraLavender, SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald)
-                        ),
-                        start = Offset(0f, cy),
-                        end = Offset(activeW, cy),
-                        strokeWidth = trackH,
-                        cap = StrokeCap.Round
-                    )
+                    if (waveAmpFactor > 0.02f && activeW > 12f) {
+                        val maxAmp = 3.2.dp.toPx() * waveAmpFactor
+                        val wavelength = 24.dp.toPx()
+                        val stepPx = 4.dp.toPx()
+                        wavePath.reset()
+                        wavePath.moveTo(0f, cy)
+                        var x = stepPx
+                        while (x < activeW) {
+                            // Taper cleanly near both ends so wave meets start & thumb seamlessly
+                            val edgeTaper = minOf(x / 18f, (activeW - x) / 18f, 1f).coerceIn(0f, 1f)
+                            val y = cy + sin((x / wavelength) * 2f * PI.toFloat() - wavePhase) * maxAmp * edgeTaper
+                            wavePath.lineTo(x, y)
+                            x += stepPx
+                        }
+                        wavePath.lineTo(activeW, cy)
+                        drawPath(
+                            path = wavePath,
+                            brush = activeBrush,
+                            style = Stroke(
+                                width = trackH,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    } else {
+                        drawLine(
+                            brush = activeBrush,
+                            start = Offset(0f, cy),
+                            end = Offset(activeW, cy),
+                            strokeWidth = trackH,
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
                 if (enabled) {
-                    // Soft glow halo
+                    // Soft glow halo synced to artwork accent
                     drawCircle(
-                        color = SameBeatColors.AuroraCyan.copy(alpha = if (isDragging) 0.38f else 0.28f),
+                        color = accentColor.copy(alpha = if (isDragging) 0.40f else 0.28f),
                         radius = (if (isDragging) 13.dp else 10.dp).toPx(),
                         center = Offset(activeW, cy)
                     )
-                    // Crisp cyan thumb dot
+                    // Crisp thumb dot synced to artwork accent
                     drawCircle(
-                        color = SameBeatColors.AuroraCyan,
+                        color = accentColor,
                         radius = (if (isDragging) 7.dp else 5.5.dp).toPx(),
                         center = Offset(activeW, cy)
                     )
@@ -702,12 +841,12 @@ fun CyanLineScrubber(
                         .shadow(
                             elevation = 10.dp,
                             shape = RoundedCornerShape(999.dp),
-                            ambientColor = SameBeatColors.AuroraCyan,
-                            spotColor = SameBeatColors.AuroraCyan
+                            ambientColor = accentColor,
+                            spotColor = accentColor
                         )
                         .clip(RoundedCornerShape(999.dp))
                         .background(SameBeatColors.SurfaceCard)
-                        .border(1.dp, SameBeatColors.AuroraCyan, RoundedCornerShape(999.dp))
+                        .border(1.dp, accentColor, RoundedCornerShape(999.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {

@@ -83,6 +83,28 @@ class PlaybackController(
     private var isResolvingStream: Boolean = false
     @Volatile
     private var isLocallyPausedBySleepTimer: Boolean = false
+
+    @Volatile
+    var isTrackLikedProvider: ((String) -> Boolean)? = null
+
+    @Volatile
+    var onToggleTrackLike: ((Track) -> Unit)? = null
+
+    fun isTrackLiked(videoId: String): Boolean {
+        if (videoId.isBlank()) return false
+        return isTrackLikedProvider?.invoke(videoId) == true
+    }
+
+    fun toggleCurrentTrackLike() {
+        val track = roomSyncRepository.activeRoom.value?.currentTrack
+            ?: _soloState.value.currentTrack
+            ?: return
+        onToggleTrackLike?.invoke(track)
+    }
+
+    fun notifyLikedStateChanged() {
+        service?.updatePlaybackNotification()
+    }
     private var trackLoadedWallMs: Long = 0L
     private var trackReadyWallMs: Long = 0L
     private var lastAutoResyncWallMs: Long = 0L

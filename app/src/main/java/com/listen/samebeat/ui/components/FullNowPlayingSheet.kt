@@ -108,7 +108,8 @@ fun FullNowPlayingScreen(
     onDownloadTrack: (Track) -> Unit = {},
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
-    onOpenArtist: (Track) -> Unit = {}
+    onOpenArtist: (Track) -> Unit = {},
+    onOpenEqualizer: () -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -226,6 +227,13 @@ fun FullNowPlayingScreen(
                         onDismissRequest = { currentTrackMenuExpanded = false },
                         modifier = Modifier.background(SameBeatColors.ElevatedSurface)
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Equalizer", color = SameBeatColors.AuroraLavender) },
+                            onClick = {
+                                currentTrackMenuExpanded = false
+                                onOpenEqualizer()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Add to playlist", color = SameBeatColors.PrimaryText) },
                             onClick = {

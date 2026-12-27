@@ -56,6 +56,11 @@ data class SimilarArtistItem(
     val thumbUrl: String = ""
 )
 
+data class SearchResults(
+    val artists: List<SimilarArtistItem> = emptyList(),
+    val tracks: List<Track> = emptyList()
+)
+
 data class ArtistChannelDetails(
     val channelId: String,
     val name: String,
@@ -242,7 +247,11 @@ data class UserPreferences(
     val defaultSignInRequired: Boolean = false,
     val defaultSkipUnavailable: Boolean = true,
     val lyricsFontScale: Float = LyricsFontScaleUtils.DEFAULT_SCALE,
-    val downloadStorageType: DownloadStorageType = DownloadStorageType.INTERNAL
+    val downloadStorageType: DownloadStorageType = DownloadStorageType.INTERNAL,
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "Flat",
+    val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0),
+    val eqBassBoost: Int = 0
 )
 
 object LyricsFontScaleUtils {

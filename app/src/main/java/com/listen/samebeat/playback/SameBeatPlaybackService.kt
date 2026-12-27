@@ -36,6 +36,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -138,7 +139,13 @@ class SameBeatPlaybackService : MediaSessionService() {
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
 
+        container?.audioEqualizerManager?.attachToAudioSession(exoPlayer.audioSessionId)
+
         exoPlayer.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                (application as? SameBeatApp)?.container?.audioEqualizerManager?.attachToAudioSession(audioSessionId)
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     acquirePartialWakeLock()
@@ -414,6 +421,7 @@ class SameBeatPlaybackService : MediaSessionService() {
         releasePartialWakeLock()
         stopForegroundSafely()
         (application as? SameBeatApp)?.container?.sleepTimerManager?.detachServiceScope()
+        (application as? SameBeatApp)?.container?.audioEqualizerManager?.release()
         (application as? SameBeatApp)?.container?.playbackController?.detachService(this)
         runCatching { mediaSession?.release() }
         mediaSession = null
@@ -510,6 +518,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             ACTION_PREVIOUS -> controller.skipPrevious()
             ACTION_PLAY_PAUSE -> controller.togglePlayPause()
             ACTION_NEXT -> controller.skipNext()
+            ACTION_TOGGLE_LIKE -> controller.toggleCurrentTrackLike()
             ACTION_CLOSE_ROOM -> {
                 controller.stopAndLeaveRoom()
                 stopForegroundSafely()
@@ -518,13 +527,29 @@ class SameBeatPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun refreshSessionCustomLayout(session: MediaSession, isLiked: Boolean) {
+        val likeButton = CommandButton.Builder()
+            .setSessionCommand(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
+            .setIconResId(if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline)
+            .setDisplayName(if (isLiked) "Unlike" else "Like")
+            .build()
+        runCatching {
+            session.setCustomLayout(ImmutableList.of(likeButton))
+        }
+    }
+
     private fun buildSameBeatNotification(session: MediaSession): Notification {
         val exo = session.player
         val container = (application as? SameBeatApp)?.container
         val room = container?.roomSyncRepository?.activeRoom?.value
-        val track = room?.currentTrack
+        val track = room?.currentTrack ?: container?.playbackController?.soloState?.value?.currentTrack
         val remoteMode = container?.preferencesRepository?.preferences?.value?.remoteMode ?: false
         val isPlaying = if (remoteMode) (room?.isPlaying == true) else exo.isPlaying
+        val isLiked = track?.id?.takeIf { it.isNotBlank() }?.let {
+            container?.playbackController?.isTrackLiked(it)
+        } == true
+
+        refreshSessionCustomLayout(session, isLiked)
 
         val title = track?.title?.ifBlank { "SameBeat" }
             ?: exo.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
@@ -559,6 +584,11 @@ class SameBeatPlaybackService : MediaSessionService() {
             "Next",
             servicePendingIntent(ACTION_NEXT, 203)
         )
+        val likeAction = NotificationCompat.Action(
+            if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline,
+            if (isLiked) "Unlike" else "Like",
+            servicePendingIntent(ACTION_TOGGLE_LIKE, 204)
+        )
         val closeAction = NotificationCompat.Action(
             R.drawable.ic_notif_close,
             getString(R.string.action_close_room),
@@ -586,6 +616,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             .addAction(prevAction)
             .addAction(playPauseAction)
             .addAction(nextAction)
+            .addAction(likeAction)
             .addAction(closeAction)
             .setStyle(mediaStyle)
             .build()
@@ -687,6 +718,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_CLOSE_ROOM, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -715,6 +747,7 @@ class SameBeatPlaybackService : MediaSessionService() {
         const val ACTION_PREVIOUS = "com.listen.samebeat.action.PREVIOUS"
         const val ACTION_PLAY_PAUSE = "com.listen.samebeat.action.PLAY_PAUSE"
         const val ACTION_NEXT = "com.listen.samebeat.action.NEXT"
+        const val ACTION_TOGGLE_LIKE = "com.listen.samebeat.action.TOGGLE_LIKE"
         const val ACTION_CLOSE_ROOM = "com.listen.samebeat.action.CLOSE_ROOM"
 
         private val DEFAULT_NOTIFICATION_BG = Color.parseColor("#0E1015")

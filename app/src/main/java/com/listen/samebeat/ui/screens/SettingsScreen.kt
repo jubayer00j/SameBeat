@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Close
@@ -119,7 +120,9 @@ fun SettingsScreen(
     onCancelSleepTimer: () -> Unit = {},
     storageSummary: com.listen.samebeat.data.download.StorageSummary? = null,
     onSetDownloadStorageType: (com.listen.samebeat.data.model.DownloadStorageType) -> Unit = {},
-    onClearAllDownloads: () -> Unit = {}
+    onClearAllDownloads: () -> Unit = {},
+    equalizerSummary: String = "Off",
+    onOpenEqualizer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -650,6 +653,37 @@ fun SettingsScreen(
                             color = if (sleepTimerState.isActive) SameBeatColors.AuroraLavender else SameBeatColors.SecondaryText,
                             fontSize = 13.5.sp,
                             fontWeight = if (sleepTimerState.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenEqualizer() }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = if (equalizerSummary != "Off") SameBeatColors.AuroraEmerald else SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Equalizer",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 14.5.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = equalizerSummary,
+                            color = if (equalizerSummary != "Off") SameBeatColors.AuroraEmerald else SameBeatColors.SecondaryText,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (equalizerSummary != "Off") FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1
                         )
                     }

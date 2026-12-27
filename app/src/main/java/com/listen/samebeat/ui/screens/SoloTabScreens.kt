@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
@@ -226,7 +227,9 @@ fun SoloMainShellScreen(
     onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
     homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
     onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
-    onRefreshHomeFeed: () -> Unit = {}
+    onRefreshHomeFeed: () -> Unit = {},
+    searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
+    onOpenEqualizer: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var showFullNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -360,6 +363,7 @@ fun SoloMainShellScreen(
                 SoloSearchTab(
                     searchQuery = searchQuery,
                     searchHistory = searchHistory,
+                    searchArtists = searchArtists,
                     searchResults = searchResults,
                     searchError = searchError,
                     isSearching = isSearching,
@@ -372,7 +376,8 @@ fun SoloMainShellScreen(
                     onPlayTrackNow = onPlayTrackNow,
                     onAddTrackToQueue = onAddTrackToQueue,
                     onOpenTrackOptions = { optionsTrack = it },
-                    onOpenArtist = onOpenArtist
+                    onOpenArtist = onOpenArtist,
+                    onOpenArtistChannel = onOpenArtistChannel
                 )
             }
 
@@ -458,6 +463,7 @@ fun SoloMainShellScreen(
                     activeRoomCode = liveRoomCode,
                     imageLoader = imageLoader,
                     onExpand = { showFullNowPlaying = true },
+                    onSkipPrevious = onSkipPrevious,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipNext = onSkipNext
                 )
@@ -516,6 +522,7 @@ fun SoloMainShellScreen(
                     onLoadLyrics(false)
                 },
                 onOpenSleepTimer = { showSleepTimerSheet = true },
+                onOpenEqualizer = onOpenEqualizer,
                 onToggleAutoplay = onToggleAutoplay,
                 onCycleRepeat = onCycleRepeat,
                 onShuffleQueue = onShuffleQueue,
@@ -1328,6 +1335,7 @@ private fun SoloHomeTab(
 private fun SoloSearchTab(
     searchQuery: String,
     searchHistory: List<String>,
+    searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
     searchResults: List<Track>,
     searchError: String?,
     isSearching: Boolean,
@@ -1340,7 +1348,8 @@ private fun SoloSearchTab(
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onOpenTrackOptions: (Track) -> Unit,
-    onOpenArtist: (Track) -> Unit = {}
+    onOpenArtist: (Track) -> Unit = {},
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> }
 ) {
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -1555,11 +1564,91 @@ private fun SoloSearchTab(
         }
 
         if (searchQuery.isNotBlank()) {
-            if (!searchError.isNullOrBlank() && searchResults.isEmpty() && !isSearching) {
+            if (!searchError.isNullOrBlank() && searchArtists.isEmpty() && searchResults.isEmpty() && !isSearching) {
                 item(key = "search_error") {
                     EmptySectionCard(title = "No results", subtitle = searchError)
                 }
             } else {
+                if (searchArtists.isNotEmpty()) {
+                    item(key = "search_artists_header") {
+                        Text(
+                            text = if (searchArtists.size == 1) "Top Artist" else "Artists",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    items(searchArtists, key = { "artist_${it.channelId}" }) { artist ->
+                        val isTopArtist = artist.channelId == searchArtists.firstOrNull()?.channelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(SameBeatColors.SurfaceCard)
+                                .border(
+                                    1.dp,
+                                    if (isTopArtist) SameBeatColors.AuroraCyan.copy(alpha = 0.45f)
+                                    else SameBeatColors.BorderSubtle,
+                                    RoundedCornerShape(18.dp)
+                                )
+                                .clickable { onOpenArtistChannel(artist.channelId, artist.name) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SameBeatArtwork(
+                                url = artist.thumbUrl,
+                                contentDescription = artist.name,
+                                imageLoader = imageLoader,
+                                cornerRadius = 999.dp,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        1.dp,
+                                        if (isTopArtist) SameBeatColors.AuroraCyan.copy(alpha = 0.6f)
+                                        else SameBeatColors.BorderSubtle,
+                                        CircleShape
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = artist.name,
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = artist.subscriberText.ifBlank { "Artist" },
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Open artist channel",
+                                tint = SameBeatColors.AuroraCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    if (searchResults.isNotEmpty()) {
+                        item(key = "search_songs_header") {
+                            Text(
+                                text = "Songs",
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 items(searchResults, key = { it.id }) { track ->
                     Row(
                         modifier = Modifier

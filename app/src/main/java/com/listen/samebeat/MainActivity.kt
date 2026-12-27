@@ -116,6 +116,9 @@ class MainActivity : ComponentActivity() {
                 val searchQuery by viewModel.searchQuery.collectAsState()
                 val searchHistory by viewModel.searchHistory.collectAsState()
                 val searchResults by viewModel.searchResults.collectAsState()
+                val searchArtists by viewModel.searchArtists.collectAsState()
+                val equalizerState by viewModel.equalizerState.collectAsState()
+                var showEqualizerSheet by remember { mutableStateOf(false) }
                 val searchError by viewModel.searchError.collectAsState()
                 val isSearching by viewModel.isSearching.collectAsState()
                 val recentEmojis by viewModel.recentEmojis.collectAsState()
@@ -258,6 +261,8 @@ class MainActivity : ComponentActivity() {
                                     searchQuery = searchQuery,
                                     searchHistory = searchHistory,
                                     searchResults = searchResults,
+                                    searchArtists = searchArtists,
+                                    onOpenEqualizer = { showEqualizerSheet = true },
                                     searchError = searchError,
                                     isSearching = isSearching,
                                     pendingRoomPassword = pendingRoomPassword,
@@ -499,7 +504,9 @@ class MainActivity : ComponentActivity() {
                                     onCancelSleepTimer = viewModel::cancelSleepTimer,
                                     storageSummary = storageSummary,
                                     onSetDownloadStorageType = viewModel::setDownloadStorageType,
-                                    onClearAllDownloads = viewModel::clearAllDownloads
+                                    onClearAllDownloads = viewModel::clearAllDownloads,
+                                    equalizerSummary = if (equalizerState.enabled) equalizerState.preset else "Off",
+                                    onOpenEqualizer = { showEqualizerSheet = true }
                                 )
                             }
 
@@ -510,6 +517,18 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
+
+                    if (showEqualizerSheet) {
+                        com.listen.samebeat.ui.components.EqualizerBottomSheet(
+                            state = equalizerState,
+                            onToggleEnabled = viewModel::setEqualizerEnabled,
+                            onSelectPreset = viewModel::selectEqualizerPreset,
+                            onSetBandLevel = viewModel::setEqualizerBandLevel,
+                            onSetBassBoost = viewModel::setEqualizerBassBoost,
+                            onResetFlat = viewModel::resetEqualizerFlat,
+                            onDismiss = { showEqualizerSheet = false }
+                        )
                     }
 
                     if (showLeaveRoomChoiceDialog) {

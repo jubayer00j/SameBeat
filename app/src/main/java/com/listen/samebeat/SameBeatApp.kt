@@ -77,6 +77,9 @@ class SameBeatContainer(context: Context) {
     val sleepTimerManager: com.listen.samebeat.playback.SleepTimerManager =
         com.listen.samebeat.playback.SleepTimerManager(appContext)
 
+    val audioEqualizerManager: com.listen.samebeat.playback.AudioEqualizerManager =
+        com.listen.samebeat.playback.AudioEqualizerManager(preferencesRepository)
+
     val offlineDownloadManager: com.listen.samebeat.data.download.OfflineDownloadManager =
         com.listen.samebeat.data.download.OfflineDownloadManager(
             context = appContext,

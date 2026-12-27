@@ -37,14 +37,24 @@ class PreferencesRepository(context: Context) {
                 prefs.getString(KEY_DOWNLOAD_STORAGE_TYPE, com.listen.samebeat.data.model.DownloadStorageType.INTERNAL.name)
                     ?: com.listen.samebeat.data.model.DownloadStorageType.INTERNAL.name
             )
-        }.getOrDefault(com.listen.samebeat.data.model.DownloadStorageType.INTERNAL)
+        }.getOrDefault(com.listen.samebeat.data.model.DownloadStorageType.INTERNAL),
+        eqEnabled = prefs.getBoolean(KEY_EQ_ENABLED, false),
+        eqPreset = prefs.getString(KEY_EQ_PRESET, com.listen.samebeat.playback.EqualizerPresetEngine.PRESET_FLAT)
+            ?: com.listen.samebeat.playback.EqualizerPresetEngine.PRESET_FLAT,
+        eqBandLevelsMb = com.listen.samebeat.playback.EqualizerPresetEngine.decodeLevels(
+            prefs.getString(KEY_EQ_BAND_LEVELS, null)
+        ).ifEmpty { listOf(0, 0, 0, 0, 0) },
+        eqBassBoost = com.listen.samebeat.playback.EqualizerPresetEngine.clampBassBoost(
+            prefs.getInt(KEY_EQ_BASS_BOOST, 0)
+        )
     )
 
     fun update(transform: (UserPreferences) -> UserPreferences) {
         val updated = transform(_preferences.value).let {
             it.copy(
                 toleratedGapSec = it.toleratedGapSec.coerceIn(0.5f, 5.0f),
-                lyricsFontScale = com.listen.samebeat.data.model.LyricsFontScaleUtils.clamp(it.lyricsFontScale)
+                lyricsFontScale = com.listen.samebeat.data.model.LyricsFontScaleUtils.clamp(it.lyricsFontScale),
+                eqBassBoost = com.listen.samebeat.playback.EqualizerPresetEngine.clampBassBoost(it.eqBassBoost)
             )
         }
         prefs.edit()
@@ -60,6 +70,13 @@ class PreferencesRepository(context: Context) {
             .putBoolean(KEY_DEFAULT_SKIP_UNAVAILABLE, updated.defaultSkipUnavailable)
             .putFloat(KEY_LYRICS_FONT_SCALE, updated.lyricsFontScale)
             .putString(KEY_DOWNLOAD_STORAGE_TYPE, updated.downloadStorageType.name)
+            .putBoolean(KEY_EQ_ENABLED, updated.eqEnabled)
+            .putString(KEY_EQ_PRESET, updated.eqPreset)
+            .putString(
+                KEY_EQ_BAND_LEVELS,
+                com.listen.samebeat.playback.EqualizerPresetEngine.encodeLevels(updated.eqBandLevelsMb)
+            )
+            .putInt(KEY_EQ_BASS_BOOST, updated.eqBassBoost)
             .apply()
         _preferences.value = updated
     }
@@ -97,5 +114,9 @@ class PreferencesRepository(context: Context) {
         private const val KEY_DEFAULT_SKIP_UNAVAILABLE = "default_skip_unavailable"
         private const val KEY_LYRICS_FONT_SCALE = "lyrics_font_scale"
         private const val KEY_DOWNLOAD_STORAGE_TYPE = "download_storage_type"
+        private const val KEY_EQ_ENABLED = "eq_enabled"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_EQ_BAND_LEVELS = "eq_band_levels_mb"
+        private const val KEY_EQ_BASS_BOOST = "eq_bass_boost"
     }
 }

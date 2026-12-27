@@ -176,6 +176,50 @@ class InnerTubeClient(
         }
     }
 
+    /**
+     * Unfiltered YouTube Music search returning both Artist Channel cards (`UC...`)
+     * from `musicCardShelfRenderer` / artist shelves AND matching tracks.
+     * Falls back to `searchSongs` if the unfiltered response returns zero tracks.
+     */
+    suspend fun search(query: String): Result<com.listen.samebeat.data.model.SearchResults> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            return@withContext Result.success(com.listen.samebeat.data.model.SearchResults())
+        }
+
+        val creds = cookieStore.getCredentials()
+        ensureWebRemixBootstrap(creds?.rawCookieHeader)
+
+        val payload = JsonObject().apply {
+            add("context", buildInnerTubeContext())
+            addProperty("query", clean)
+        }
+
+        try {
+            val responseJson = postInnerTube(
+                endpoint = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                operationLabel = "searchAll($clean)",
+                payload = payload,
+                cookieHeader = creds?.rawCookieHeader,
+                sapisid = creds?.sapisid,
+                requireAuthenticated = false
+            )
+            var parsed = parseSearchResultsJson(responseJson)
+            if (parsed.tracks.isEmpty()) {
+                val fallbackTracks = searchSongs(clean).getOrDefault(emptyList())
+                if (fallbackTracks.isNotEmpty()) {
+                    parsed = parsed.copy(tracks = fallbackTracks)
+                }
+            }
+            Result.success(parsed)
+        } catch (e: AuthExpiredException) {
+            cookieStore.markExpired()
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun searchSongs(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isEmpty()) return@withContext Result.success(emptyList())
@@ -1323,6 +1367,130 @@ class InnerTubeClient(
                 albums = albums.distinctBy { it.browseId },
                 singles = singles.distinctBy { it.browseId },
                 similarArtists = similarArtists.distinctBy { it.channelId }
+            )
+        }
+
+        /**
+         * Parses an unfiltered InnerTube `/youtubei/v1/search` response into both Artist Channel
+         * results (`UC...` from `musicCardShelfRenderer` top-result cards and artist rows/shelves)
+         * and matching songs/tracks.
+         */
+        fun parseSearchResultsJson(root: JsonObject): com.listen.samebeat.data.model.SearchResults {
+            val topArtists = mutableListOf<SimilarArtistItem>()
+            val shelfArtists = mutableListOf<SimilarArtistItem>()
+            val tracks = mutableListOf<Track>()
+
+            walkJson(root) { obj ->
+                obj.getAsJsonObject("musicCardShelfRenderer")?.let { card ->
+                    val titleObj = card.getAsJsonObject("title")
+                    val browseId = extractArtistChannelIdFromRuns(titleObj)
+                        .ifBlank {
+                            card.getAsJsonObject("onTap")
+                                ?.getAsJsonObject("browseEndpoint")
+                                ?.get("browseId")?.asString
+                                ?.takeIf { it.startsWith("UC") }.orEmpty()
+                        }
+                    if (browseId.startsWith("UC")) {
+                        val name = readRunsText(titleObj).orEmpty()
+                        if (name.isNotBlank()) {
+                            val subtitle = readRunsText(card.getAsJsonObject("subtitle")).orEmpty()
+                            val thumb = readThumbnailUrl(card)
+                            topArtists.add(
+                                SimilarArtistItem(
+                                    channelId = browseId,
+                                    name = name,
+                                    subscriberText = subtitle,
+                                    thumbUrl = thumb
+                                )
+                            )
+                        }
+                    } else {
+                        val videoId = card.getAsJsonObject("onTap")
+                            ?.getAsJsonObject("watchEndpoint")
+                            ?.get("videoId")?.asString
+                            ?: titleObj?.getAsJsonArray("runs")?.firstOrNull()?.asJsonObject
+                                ?.getAsJsonObject("navigationEndpoint")
+                                ?.getAsJsonObject("watchEndpoint")
+                                ?.get("videoId")?.asString
+                        val title = readRunsText(titleObj)
+                        if (!videoId.isNullOrBlank() && !title.isNullOrBlank()) {
+                            val subtitleObj = card.getAsJsonObject("subtitle")
+                            val subtitleParts = readRunsText(subtitleObj)
+                                ?.split("•")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                            val artist = subtitleParts.firstOrNull {
+                                !it.equals("Song", ignoreCase = true) && !it.equals("Video", ignoreCase = true)
+                            }.orEmpty().ifBlank { "YouTube Music" }
+                            val durationMs = parseDurationMs(subtitleParts.lastOrNull { it.contains(":") })
+                            tracks.add(
+                                Track(
+                                    id = videoId,
+                                    title = title,
+                                    artist = artist,
+                                    thumbUrl = readThumbnailUrl(card).ifBlank { fallbackThumbUrl(videoId) },
+                                    durationMs = durationMs,
+                                    artistChannelId = extractArtistChannelIdFromRuns(subtitleObj)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                obj.getAsJsonObject("musicResponsiveListItemRenderer")?.let { item ->
+                    val browseId = item.getAsJsonObject("navigationEndpoint")
+                        ?.getAsJsonObject("browseEndpoint")
+                        ?.get("browseId")?.asString
+                    if (!browseId.isNullOrBlank() && browseId.startsWith("UC")) {
+                        val flexColumns = item.getAsJsonArray("flexColumns")
+                        val name = flexColumns?.getOrNull(0)?.asJsonObject
+                            ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                            ?.getAsJsonObject("text")?.let { readRunsText(it) }.orEmpty()
+                        val subtitle = flexColumns?.getOrNull(1)?.asJsonObject
+                            ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                            ?.getAsJsonObject("text")?.let { readRunsText(it) }.orEmpty()
+                        if (name.isNotBlank()) {
+                            shelfArtists.add(
+                                SimilarArtistItem(
+                                    channelId = browseId,
+                                    name = name,
+                                    subscriberText = subtitle,
+                                    thumbUrl = readThumbnailUrl(item)
+                                )
+                            )
+                        }
+                    } else {
+                        parseResponsiveTrackJson(item)?.let { tracks.add(it) }
+                    }
+                }
+
+                obj.getAsJsonObject("musicTwoRowItemRenderer")?.let { item ->
+                    val browseId = item.getAsJsonObject("navigationEndpoint")
+                        ?.getAsJsonObject("browseEndpoint")
+                        ?.get("browseId")?.asString
+                    if (!browseId.isNullOrBlank() && browseId.startsWith("UC")) {
+                        val name = readRunsText(item.getAsJsonObject("title")).orEmpty()
+                        val subtitle = readRunsText(item.getAsJsonObject("subtitle")).orEmpty()
+                        if (name.isNotBlank()) {
+                            shelfArtists.add(
+                                SimilarArtistItem(
+                                    channelId = browseId,
+                                    name = name,
+                                    subscriberText = subtitle,
+                                    thumbUrl = readThumbnailUrl(item)
+                                )
+                            )
+                        }
+                    } else {
+                        parseTwoRowTrackJson(item)?.let { tracks.add(it) }
+                    }
+                }
+            }
+
+            val mergedArtists = (topArtists + shelfArtists)
+                .distinctBy { it.channelId }
+                .take(5)
+            return com.listen.samebeat.data.model.SearchResults(
+                artists = mergedArtists,
+                tracks = tracks.distinctBy { it.id }
             )
         }
 

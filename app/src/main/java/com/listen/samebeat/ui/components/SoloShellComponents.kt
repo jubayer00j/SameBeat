@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -132,6 +133,7 @@ fun PersistentMiniPlayerBar(
     activeRoomCode: String?,
     imageLoader: ImageLoader,
     onExpand: () -> Unit,
+    onSkipPrevious: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier
@@ -196,7 +198,7 @@ fun PersistentMiniPlayerBar(
                     .size(44.dp)
                     .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(11.dp))
             )
-            Spacer(modifier = Modifier.width(11.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title.ifBlank { "Now Playing" },
@@ -236,10 +238,22 @@ fun PersistentMiniPlayerBar(
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+
+            IconButton(
+                onClick = onSkipPrevious,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous",
+                    tint = SameBeatColors.PrimaryText,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
 
             Box(
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(36.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (isBuffering) {
@@ -247,12 +261,12 @@ fun PersistentMiniPlayerBar(
                         color = SameBeatColors.AuroraCyan,
                         trackColor = SameBeatColors.BorderSubtle,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
                 IconButton(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -265,13 +279,13 @@ fun PersistentMiniPlayerBar(
 
             IconButton(
                 onClick = onSkipNext,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(34.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "Next",
                     tint = SameBeatColors.PrimaryText,
-                    modifier = Modifier.size(23.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }

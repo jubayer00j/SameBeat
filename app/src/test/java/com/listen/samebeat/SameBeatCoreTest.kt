@@ -1937,4 +1937,220 @@ class SameBeatCoreTest {
             com.listen.samebeat.data.remote.InnerTubeClient.fallbackThumbUrl("")
         )
     }
+
+    @Test
+    fun innerTubeSearchParser_extractsTopResultArtistCardArtistRowsAndSongs() {
+        val searchJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicCardShelfRenderer": {
+                                  "title": {
+                                    "runs": [
+                                      {
+                                        "text": "Arijit Singh",
+                                        "navigationEndpoint": {
+                                          "browseEndpoint": { "browseId": "UCtopArijit123" }
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "subtitle": { "runs": [ { "text": "Artist • 15.2M subscribers" } ] },
+                                  "thumbnail": {
+                                    "musicThumbnailRenderer": {
+                                      "thumbnail": {
+                                        "thumbnails": [ { "url": "https://img.example/arijit.jpg" } ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "navigationEndpoint": {
+                                          "browseEndpoint": { "browseId": "UCotherArtist99" }
+                                        },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Shreya Ghoshal" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Artist • 9.4M subscribers" } ] } } }
+                                        ],
+                                        "thumbnail": {
+                                          "musicThumbnailRenderer": {
+                                            "thumbnail": {
+                                              "thumbnails": [ { "url": "https://img.example/shreya.jpg" } ]
+                                            }
+                                          }
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "songVid001" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Tum Hi Ho" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh • 4:22" } ] } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val results = com.listen.samebeat.data.remote.InnerTubeClient.parseSearchResultsJson(searchJson)
+        assertEquals(listOf("UCtopArijit123", "UCotherArtist99"), results.artists.map { it.channelId })
+        assertEquals("Arijit Singh", results.artists.first().name)
+        assertEquals("Artist • 15.2M subscribers", results.artists.first().subscriberText)
+        assertEquals("https://img.example/arijit.jpg", results.artists.first().thumbUrl)
+        assertEquals(listOf("songVid001"), results.tracks.map { it.id })
+        assertEquals("Tum Hi Ho", results.tracks.first().title)
+    }
+
+    @Test
+    fun equalizerPresetEngine_clampsLevelsBassBoostAndInterpolatesBandCounts() {
+        val engine = com.listen.samebeat.playback.EqualizerPresetEngine
+
+        // Clamping band levels & bass boost to hardware bounds
+        assertEquals(-500, engine.clampBandLevel(-2000, minLevelMb = -500, maxLevelMb = 500))
+        assertEquals(500, engine.clampBandLevel(2000, minLevelMb = -500, maxLevelMb = 500))
+        assertEquals(0, engine.clampBassBoost(-100))
+        assertEquals(1000, engine.clampBassBoost(2500))
+
+        // Bass Boost preset clamped to tight [-400, 400] hardware range
+        val clampedBass = engine.levelsForPreset(
+            presetName = engine.PRESET_BASS_BOOST,
+            bandCount = 5,
+            minLevelMb = -400,
+            maxLevelMb = 400
+        )
+        assertEquals(5, clampedBass.size)
+        assertTrue(clampedBass.all { it in -400..400 })
+        assertEquals(400, clampedBass[0]) // 600 mB clamped down to 400 mB
+
+        // Adapts 5-band curve cleanly to 7-band hardware EQ
+        val sevenBand = engine.levelsForPreset(
+            presetName = engine.PRESET_ROCK,
+            bandCount = 7,
+            minLevelMb = -1500,
+            maxLevelMb = 1500
+        )
+        assertEquals(7, sevenBand.size)
+        assertEquals(450, sevenBand.first())
+        assertEquals(500, sevenBand.last())
+
+        // Frequency & dB label formatting + round-trip encoding
+        assertEquals("60 Hz", engine.formatFreqLabel(60_000))
+        assertEquals("3.6 kHz", engine.formatFreqLabel(3_600_000))
+        assertEquals("14 kHz", engine.formatFreqLabel(14_000_000))
+        assertEquals("+3.5 dB", engine.formatDbLabel(350))
+        assertEquals(listOf(600, 350, 0, 100, 200), engine.decodeLevels(engine.encodeLevels(listOf(600, 350, 0, 100, 200))))
+    }
+
+    @Test
+    fun visionOsAndSmallAudioStream_usesSingleFullTrackRequestAndMatchedHeaders() {
+        val helper = com.listen.samebeat.playback.GoogleVideoChunkHelper
+        val visionUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2463536"
+        val visionNoClenUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&c=VISIONOS&range=0-524287"
+        val smallAndroidVrUrl = "https://rr2---sn-abc.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR&clen=4194304"
+        val largeAndroidVrUrl = "https://rr2---sn-abc.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR&clen=25165824"
+
+        // 1) Explicit VISIONOS User-Agent + non-web header stripping
+        assertEquals(
+            helper.VISIONOS_USER_AGENT,
+            helper.resolveMatchingUserAgent(visionUrl, "Mozilla/5.0 Desktop")
+        )
+        assertTrue(helper.isVisionOsClientParam("VISIONOS"))
+        assertTrue(helper.isNonWebClientParam("VISIONOS"))
+
+        val sanitized = helper.sanitizeHeadersForUrl(
+            url = visionUrl,
+            headers = mapOf(
+                "Cookie" to "SAPISID=secret",
+                "Origin" to "https://music.youtube.com",
+                "Referer" to "https://music.youtube.com/",
+                "Authorization" to "SAPISIDHASH 123",
+                "Accept" to "*/*"
+            )
+        )
+        assertFalse(sanitized.containsKey("Cookie"))
+        assertFalse(sanitized.containsKey("Origin"))
+        assertFalse(sanitized.containsKey("Referer"))
+        assertFalse(sanitized.containsKey("Authorization"))
+        assertEquals("identity", sanitized["Accept-Encoding"])
+        assertEquals("*/*", sanitized["Accept"])
+
+        // 2) Single full-track fetch for c=VISIONOS (with or without clen) and <= 16 MB progressive audio
+        assertTrue(
+            helper.shouldUseSingleFullTrackRequest(
+                url = visionUrl,
+                position = 0L,
+                requestedLength = -1L,
+                contentLength = 2_463_536L
+            )
+        )
+        assertTrue(
+            helper.shouldUseSingleFullTrackRequest(
+                url = visionNoClenUrl,
+                position = 0L,
+                requestedLength = -1L,
+                contentLength = -1L
+            )
+        )
+        assertTrue(
+            helper.shouldUseSingleFullTrackRequest(
+                url = smallAndroidVrUrl,
+                position = 0L,
+                requestedLength = -1L,
+                contentLength = 4_194_304L
+            )
+        )
+
+        // 3) Large >16 MB non-VISIONOS stream and mid-track seeks keep bounded chunking
+        assertFalse(
+            helper.shouldUseSingleFullTrackRequest(
+                url = largeAndroidVrUrl,
+                position = 0L,
+                requestedLength = -1L,
+                contentLength = 25_165_824L
+            )
+        )
+        assertFalse(
+            helper.shouldUseSingleFullTrackRequest(
+                url = smallAndroidVrUrl,
+                position = 524_288L,
+                requestedLength = -1L,
+                contentLength = 4_194_304L
+            )
+        )
+
+        // 4) Single full-track URL appends &range=0-<clen-1> when known, omits &range= when unknown
+        assertEquals(
+            "$visionUrl&range=0-2463535",
+            helper.buildSingleFullTrackUrl(visionUrl, 2_463_536L)
+        )
+        val stripped = helper.buildSingleFullTrackUrl(visionNoClenUrl, -1L)
+        assertFalse(stripped.contains("range="))
+        assertTrue(stripped.contains("c=VISIONOS"))
+    }
 }
