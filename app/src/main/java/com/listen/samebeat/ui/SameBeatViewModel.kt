@@ -376,11 +376,14 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         val videoId = track.id.trim()
         if (videoId.isBlank()) return
 
+        val defaultProvider = com.listen.samebeat.data.lyrics.LyricsProvider.fromName(
+            preferences.value.defaultLyricsProvider
+        )
         val activeProvider = provider ?: when (val current = _lyricsState.value) {
             is LyricsUiState.Found -> current.lyrics.preferredProvider
             is LyricsUiState.Loading -> current.provider
             is LyricsUiState.NotFound -> current.provider
-            LyricsUiState.Idle -> com.listen.samebeat.data.lyrics.LyricsProvider.AUTO
+            LyricsUiState.Idle -> defaultProvider
         }
 
         if (!forceRefresh && provider == null) {
@@ -400,7 +403,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     track = track,
                     knownDurationMs = durationMs.value,
                     requestedProvider = provider,
-                    forceRefresh = forceRefresh
+                    forceRefresh = forceRefresh,
+                    defaultProvider = defaultProvider
                 )
             }.getOrNull()
 

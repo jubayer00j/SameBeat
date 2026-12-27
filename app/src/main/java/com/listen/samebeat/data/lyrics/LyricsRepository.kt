@@ -106,6 +106,29 @@ data class CleanedTrackQuery(
 )
 
 /**
+ * Pure policy for applying the user's "Default lyrics provider" setting:
+ * - [LyricsProvider.AUTO]: runs the standard YT Music-first strict-match waterfall unchanged.
+ * - Specific provider (LRCLIB, NetEase, YT Music, Captions): tries that provider FIRST,
+ *   falling back to the Auto waterfall only if it returns nothing.
+ */
+object LyricsDefaultProviderPolicy {
+    fun resolveWithDefaultProvider(
+        defaultProvider: LyricsProvider,
+        fetchProvider: (LyricsProvider) -> TrackLyrics?,
+        resolveAutoFallback: () -> TrackLyrics?
+    ): TrackLyrics? {
+        if (defaultProvider == LyricsProvider.AUTO) {
+            return resolveAutoFallback()
+        }
+        val primary = fetchProvider(defaultProvider)
+        if (primary != null && primary.hasContent) {
+            return primary
+        }
+        return resolveAutoFallback()
+    }
+}
+
+/**
  * Pure Kotlin parser & sanitizer for LRC timestamps, YouTube XML/TTML/VTT captions,
  * and YouTube title noise stripping (supporting English, Banglish, Hindi, and Bengali script).
  */
@@ -460,13 +483,15 @@ class LyricsRepository(
         knownDurationMs: Long = 0L,
         requestedProvider: LyricsProvider? = null,
         forceRefresh: Boolean = false,
-        allowOverwriteManual: Boolean = false
+        allowOverwriteManual: Boolean = false,
+        defaultProvider: LyricsProvider = LyricsProvider.AUTO
     ): TrackLyrics? = getLyricsResult(
         track = track,
         knownDurationMs = knownDurationMs,
         requestedProvider = requestedProvider,
         forceRefresh = forceRefresh,
-        allowOverwriteManual = allowOverwriteManual
+        allowOverwriteManual = allowOverwriteManual,
+        defaultProvider = defaultProvider
     ).lyrics
 
     suspend fun getLyricsResult(
@@ -474,7 +499,8 @@ class LyricsRepository(
         knownDurationMs: Long = 0L,
         requestedProvider: LyricsProvider? = null,
         forceRefresh: Boolean = false,
-        allowOverwriteManual: Boolean = false
+        allowOverwriteManual: Boolean = false,
+        defaultProvider: LyricsProvider = LyricsProvider.AUTO
     ): LyricsFetchResult = withContext(Dispatchers.IO) {
         val videoId = track.id.trim()
         if (videoId.isBlank()) return@withContext LyricsFetchResult(lyrics = null)
@@ -484,7 +510,8 @@ class LyricsRepository(
         val isCachedManual = cachedLyrics?.source == LyricsSource.MANUAL
         val savedOffsetMs = cached?.syncOffsetMs ?: 0L
         val savedProvider = LyricsProvider.fromName(cached?.preferredProvider)
-        val effectiveProvider = requestedProvider ?: savedProvider
+        val hasPerTrackOverride = cached != null && savedProvider != LyricsProvider.AUTO
+        val effectiveProvider = requestedProvider ?: if (hasPerTrackOverride) savedProvider else defaultProvider
 
         // 1. Protect manual/custom lyrics from automatic fetches and force-refreshes
         if (isCachedManual && cachedLyrics != null) {
@@ -546,11 +573,25 @@ class LyricsRepository(
 
         val cleaned = LyricsParser.cleanTrackQuery(track.title, track.artist)
         val durationSec = ((knownDurationMs.takeIf { it > 0L } ?: track.durationMs) / 1000L).coerceAtLeast(0L)
-        val resolved = fetchByProvider(effectiveProvider, videoId, cleaned, durationSec)
+        val resolved = if (requestedProvider == null && !hasPerTrackOverride) {
+            LyricsDefaultProviderPolicy.resolveWithDefaultProvider(
+                defaultProvider = defaultProvider,
+                fetchProvider = { provider -> fetchByProvider(provider, videoId, cleaned, durationSec) },
+                resolveAutoFallback = { fetchByProvider(LyricsProvider.AUTO, videoId, cleaned, durationSec) }
+            )
+        } else {
+            fetchByProvider(effectiveProvider, videoId, cleaned, durationSec)
+        }
 
         if (resolved != null && resolved.hasContent) {
+            val storedProvider = when {
+                requestedProvider != null -> requestedProvider
+                hasPerTrackOverride -> savedProvider
+                defaultProvider != LyricsProvider.AUTO && resolved.source.matchesProvider(defaultProvider) -> defaultProvider
+                else -> LyricsProvider.AUTO
+            }
             val enriched = resolved.copy(
-                preferredProvider = effectiveProvider,
+                preferredProvider = storedProvider,
                 syncOffsetMs = savedOffsetMs
             )
             cacheLyrics(enriched)
