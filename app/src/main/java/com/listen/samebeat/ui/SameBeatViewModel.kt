@@ -137,6 +137,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _searchArtists = MutableStateFlow<List<SimilarArtistItem>>(emptyList())
     val searchArtists: StateFlow<List<SimilarArtistItem>> = _searchArtists.asStateFlow()
 
+    private val _searchPinnedArtist = MutableStateFlow<SimilarArtistItem?>(null)
+    val searchPinnedArtist: StateFlow<SimilarArtistItem?> = _searchPinnedArtist.asStateFlow()
+
     private val _searchError = MutableStateFlow<String?>(null)
     val searchError: StateFlow<String?> = _searchError.asStateFlow()
 
@@ -1622,6 +1625,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         if (query.isBlank()) {
             _searchResults.value = emptyList()
             _searchArtists.value = emptyList()
+            _searchPinnedArtist.value = null
             _isSearching.value = false
             return
         }
@@ -1672,14 +1676,16 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private suspend fun executeSearch(query: String) {
         val result = container.innerTubeClient.search(query)
         result.onSuccess { searchRes ->
+            _searchPinnedArtist.value = searchRes.pinnedTopArtist
             _searchArtists.value = searchRes.artists
             _searchResults.value = searchRes.tracks
-            _searchError.value = if (searchRes.artists.isEmpty() && searchRes.tracks.isEmpty()) {
-                "No artists or songs matched \"$query\"."
+            _searchError.value = if (searchRes.pinnedTopArtist == null && searchRes.artists.isEmpty() && searchRes.tracks.isEmpty()) {
+                "No songs or artists matched \"$query\"."
             } else {
                 null
             }
         }.onFailure { err ->
+            _searchPinnedArtist.value = null
             _searchArtists.value = emptyList()
             _searchResults.value = emptyList()
             _searchError.value = err.localizedMessage ?: "Search failed. Check your connection."

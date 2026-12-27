@@ -243,18 +243,17 @@ fun SoloMainShellScreen(
     onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
     onRefreshHomeFeed: () -> Unit = {},
     searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
+    searchPinnedArtist: com.listen.samebeat.data.model.SimilarArtistItem? = null,
     onOpenEqualizer: () -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     romanizedTrackIds: Set<String> = emptySet(),
     onToggleLyricsRomanization: (String) -> Unit = {},
     ytmBannerDismissedAtMs: Long = 0L,
-    onDismissYtmBanner: () -> Unit = {}
+    onDismissYtmBanner: () -> Unit = {},
+    onExpandNowPlaying: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
-    var showFullNowPlaying by rememberSaveable { mutableStateOf(false) }
-    var showLyricsSheet by remember { mutableStateOf(false) }
-    var showSleepTimerSheet by remember { mutableStateOf(false) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -264,9 +263,6 @@ fun SoloMainShellScreen(
 
     val context = LocalContext.current
     val currentTrack = activeRoom?.currentTrack ?: soloState.currentTrack
-    val currentQueue = activeRoom?.queue ?: soloState.queue
-    val currentRepeat = activeRoom?.repeatMode ?: soloState.repeatMode
-    val currentAutoplay = activeRoom?.autoplay ?: soloState.autoplay
     val liveRoomCode = activeRoom?.code ?: userActiveRoomCode
     val hasMiniPlayer = currentTrack != null
     val tabBottomPadding: Dp = if (hasMiniPlayer) 184.dp else 104.dp
@@ -275,16 +271,9 @@ fun SoloMainShellScreen(
         onHomeEntered()
     }
 
-    LaunchedEffect(showLyricsSheet, currentTrack?.id) {
-        if (showLyricsSheet && currentTrack != null) {
-            onLoadLyrics(false)
-        }
-    }
-
-    // Close full player or playlist detail on system back before exiting app
-    BackHandler(enabled = showFullNowPlaying || playlistDetailState != null || openLocalPlaylist != null) {
+    // Close playlist detail on system back before exiting app
+    BackHandler(enabled = playlistDetailState != null || openLocalPlaylist != null) {
         when {
-            showFullNowPlaying -> showFullNowPlaying = false
             openLocalPlaylist != null -> onCloseLocalPlaylist()
             playlistDetailState != null -> onClosePlaylist()
         }
@@ -395,6 +384,7 @@ fun SoloMainShellScreen(
                     searchQuery = searchQuery,
                     searchHistory = searchHistory,
                     searchArtists = searchArtists,
+                    searchPinnedArtist = searchPinnedArtist,
                     searchResults = searchResults,
                     searchError = searchError,
                     isSearching = isSearching,
@@ -509,7 +499,7 @@ fun SoloMainShellScreen(
                     durationMs = durationMs,
                     activeRoomCode = liveRoomCode,
                     imageLoader = imageLoader,
-                    onExpand = { showFullNowPlaying = true },
+                    onExpand = onExpandNowPlaying,
                     onSkipPrevious = onSkipPrevious,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipNext = onSkipNext,
@@ -529,108 +519,6 @@ fun SoloMainShellScreen(
                     if (openLocalPlaylist != null) onCloseLocalPlaylist()
                     selectedTab = nextTab
                 }
-            )
-        }
-
-        // Full-Screen Now Playing Sheet Overlay
-        AnimatedVisibility(
-            visible = showFullNowPlaying,
-            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
-        ) {
-            FullNowPlayingScreen(
-                currentTrack = currentTrack,
-                queue = currentQueue,
-                repeatMode = currentRepeat,
-                autoplay = currentAutoplay,
-                activeRoomCode = liveRoomCode,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                isActuallyPlaying = isActuallyPlaying,
-                isBuffering = isBuffering,
-                sleepTimerState = sleepTimerState,
-                imageLoader = imageLoader,
-                onCollapse = { showFullNowPlaying = false },
-                onListenTogetherOrOpenRoom = {
-                    val code = liveRoomCode
-                    if (!code.isNullOrBlank()) {
-                        showFullNowPlaying = false
-                        onReturnToActiveRoom(code)
-                    } else {
-                        showFullNowPlaying = false
-                        onStartRoomFromSolo()
-                    }
-                },
-                onTogglePlayPause = onTogglePlayPause,
-                onSeek = onSeek,
-                onSkipPrevious = onSkipPrevious,
-                onSkipNext = onSkipNext,
-                onOpenDiscover = {
-                    showFullNowPlaying = false
-                    selectedTab = MainTab.SEARCH
-                },
-                onOpenLyrics = {
-                    showLyricsSheet = true
-                    onLoadLyrics(false)
-                },
-                lyricsState = lyricsState,
-                isLyricsRomanized = currentTrack?.id?.let { it in romanizedTrackIds } == true,
-                karaokeSweepEnabled = preferences.karaokeSweepEnabled,
-                onRequestLyricsPreload = { onLoadLyrics(false) },
-                onOpenSleepTimer = { showSleepTimerSheet = true },
-                onOpenEqualizer = onOpenEqualizer,
-                onToggleAutoplay = onToggleAutoplay,
-                onCycleRepeat = onCycleRepeat,
-                onShuffleQueue = onShuffleQueue,
-                onClearQueue = onClearQueue,
-                onMoveTrackInQueue = onMoveTrackInQueue,
-                onPlayTrackNow = onPlayTrackNow,
-                onAddTrackToQueue = onAddTrackToQueue,
-                onRemoveTrackFromQueue = onRemoveTrackFromQueue,
-                onAddToPlaylist = { track -> addToPlaylistTrack = track },
-                onDownloadTrack = onDownloadTrack,
-                likedTrackIds = likedTrackIds,
-                onToggleSongLike = onToggleSongLike,
-                onOpenArtist = { track ->
-                    showFullNowPlaying = false
-                    onOpenArtist(track)
-                },
-                completedDownloadIds = completedDownloadIds,
-                downloadingIds = downloadingIds
-            )
-        }
-
-        if (showLyricsSheet) {
-            LyricsBottomSheet(
-                track = currentTrack,
-                lyricsState = lyricsState,
-                positionMs = positionMs,
-                isPlaying = isActuallyPlaying,
-                isBuffering = isBuffering,
-                lyricsFontScale = preferences.lyricsFontScale,
-                imageLoader = imageLoader,
-                onSeek = onSeek,
-                onRetryFetch = { onLoadLyrics(true) },
-                onSelectProvider = onSelectLyricsProvider,
-                onAdjustSyncOffset = onAdjustLyricsOffset,
-                onResetSyncOffset = onResetLyricsOffset,
-                onRestoreManualLyrics = onRestoreManualLyrics,
-                onReplaceManualWithPreview = onReplaceManualWithPreview,
-                onSaveManualLyrics = onSaveManualLyrics,
-                isRomanized = currentTrack?.id?.let { it in romanizedTrackIds } == true,
-                onToggleRomanized = { currentTrack?.id?.let(onToggleLyricsRomanization) },
-                karaokeSweepEnabled = preferences.karaokeSweepEnabled,
-                onDismiss = { showLyricsSheet = false }
-            )
-        }
-
-        if (showSleepTimerSheet) {
-            SleepTimerBottomSheet(
-                state = sleepTimerState,
-                onSelectMinutes = onSetSleepTimerMinutes,
-                onSelectEndOfTrack = onSetSleepTimerEndOfTrack,
-                onTurnOff = onCancelSleepTimer,
-                onDismiss = { showSleepTimerSheet = false }
             )
         }
 
@@ -1441,6 +1329,7 @@ private fun SoloSearchTab(
     searchQuery: String,
     searchHistory: List<String>,
     searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
+    searchPinnedArtist: com.listen.samebeat.data.model.SimilarArtistItem? = null,
     searchResults: List<Track>,
     searchError: String?,
     isSearching: Boolean,
@@ -1671,80 +1560,35 @@ private fun SoloSearchTab(
         }
 
         if (searchQuery.isNotBlank()) {
-            if (!searchError.isNullOrBlank() && searchArtists.isEmpty() && searchResults.isEmpty() && !isSearching) {
+            if (!searchError.isNullOrBlank() && searchPinnedArtist == null && searchArtists.isEmpty() && searchResults.isEmpty() && !isSearching) {
                 item(key = "search_error") {
                     EmptySectionCard(title = "No results", subtitle = searchError)
                 }
             } else {
-                if (searchArtists.isNotEmpty()) {
-                    item(key = "search_artists_header") {
+                // Single established artist hero card ONLY when the query is clearly an established artist name
+                if (searchPinnedArtist != null) {
+                    item(key = "search_pinned_artist_header") {
                         Text(
-                            text = if (searchArtists.size == 1) "Top Artist" else "Artists",
+                            text = "Artist",
                             color = SameBeatColors.SecondaryText,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                     }
-                    items(searchArtists, key = { "artist_${it.channelId}" }) { artist ->
-                        val isTopArtist = artist.channelId == searchArtists.firstOrNull()?.channelId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(SameBeatColors.SurfaceCard)
-                                .border(
-                                    1.dp,
-                                    if (isTopArtist) SameBeatColors.AuroraCyan.copy(alpha = 0.45f)
-                                    else SameBeatColors.BorderSubtle,
-                                    RoundedCornerShape(18.dp)
-                                )
-                                .clickable { onOpenArtistChannel(artist.channelId, artist.name) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SameBeatArtwork(
-                                url = artist.thumbUrl,
-                                contentDescription = artist.name,
-                                imageLoader = imageLoader,
-                                cornerRadius = 999.dp,
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        1.dp,
-                                        if (isTopArtist) SameBeatColors.AuroraCyan.copy(alpha = 0.6f)
-                                        else SameBeatColors.BorderSubtle,
-                                        CircleShape
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = artist.name,
-                                    color = SameBeatColors.PrimaryText,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = artist.subscriberText.ifBlank { "Artist" },
-                                    color = SameBeatColors.SecondaryText,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = "Open artist channel",
-                                tint = SameBeatColors.AuroraCyan,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                    item(key = "pinned_artist_${searchPinnedArtist.channelId}") {
+                        SearchArtistCardRow(
+                            artist = searchPinnedArtist,
+                            isHighlighted = true,
+                            imageLoader = imageLoader,
+                            onClick = { onOpenArtistChannel(searchPinnedArtist.channelId, searchPinnedArtist.name) }
+                        )
                     }
-                    if (searchResults.isNotEmpty()) {
+                }
+
+                // Songs FIRST — relevance-ranked while preserving InnerTube lyric matches
+                if (searchResults.isNotEmpty()) {
+                    if (searchPinnedArtist != null || searchArtists.isNotEmpty()) {
                         item(key = "search_songs_header") {
                             Text(
                                 text = "Songs",
@@ -1755,87 +1599,109 @@ private fun SoloSearchTab(
                             )
                         }
                     }
-                }
-                items(searchResults, key = { it.id }) { track ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(SameBeatColors.SurfaceCard)
-                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
-                            .clickable { onPlayTrackNow(track) }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SameBeatArtwork(
-                            url = track.thumbUrl,
-                            contentDescription = track.title,
-                            imageLoader = imageLoader,
-                            cornerRadius = 10.dp,
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                color = SameBeatColors.PrimaryText,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    items(searchResults, key = { it.id }) { track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(SameBeatColors.SurfaceCard)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                .clickable { onPlayTrackNow(track) }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SameBeatArtwork(
+                                url = track.thumbUrl,
+                                contentDescription = track.title,
+                                imageLoader = imageLoader,
+                                cornerRadius = 10.dp,
+                                modifier = Modifier.size(48.dp)
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                com.listen.samebeat.ui.components.DownloadedTrackBadge(
-                                    isCompleted = track.id in completedDownloadIds,
-                                    isDownloading = track.id in downloadingIds,
-                                    sizeDp = 13
-                                )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = track.artist.ifBlank { "YouTube Music" },
-                                    color = SameBeatColors.AuroraCyan,
-                                    fontSize = 12.sp,
+                                    text = track.title,
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable { onOpenArtist(track) }
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (track.durationMs > 0L) {
-                                    Text(
-                                        text = " • ${formatTimeMs(track.durationMs)}",
-                                        color = SameBeatColors.SecondaryText,
-                                        fontSize = 12.sp,
-                                        maxLines = 1
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                                        isCompleted = track.id in completedDownloadIds,
+                                        isDownloading = track.id in downloadingIds,
+                                        sizeDp = 13
                                     )
+                                    Text(
+                                        text = track.artist.ifBlank { "YouTube Music" },
+                                        color = SameBeatColors.AuroraCyan,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onOpenArtist(track) }
+                                    )
+                                    if (track.durationMs > 0L) {
+                                        Text(
+                                            text = " • ${formatTimeMs(track.durationMs)}",
+                                            color = SameBeatColors.SecondaryText,
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
+                            IconButton(
+                                onClick = { onAddTrackToQueue(track, false) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add to queue",
+                                    tint = SameBeatColors.AuroraCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenTrackOptions(track) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Song options",
+                                    tint = SameBeatColors.SecondaryText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { onAddTrackToQueue(track, false) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Add to queue",
-                                tint = SameBeatColors.AuroraCyan,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onOpenTrackOptions(track) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Song options",
-                                tint = SameBeatColors.SecondaryText,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    }
+                }
+
+                // Established Artists BELOW Songs (capped at max 3 established channels)
+                if (searchArtists.isNotEmpty()) {
+                    item(key = "search_artists_header") {
+                        Text(
+                            text = if (searchArtists.size == 1) "Artist" else "Artists",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                    items(searchArtists, key = { "artist_${it.channelId}" }) { artist ->
+                        SearchArtistCardRow(
+                            artist = artist,
+                            isHighlighted = false,
+                            imageLoader = imageLoader,
+                            onClick = { onOpenArtistChannel(artist.channelId, artist.name) }
+                        )
                     }
                 }
             }
@@ -1847,6 +1713,70 @@ private fun SoloSearchTab(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SearchArtistCardRow(
+    artist: com.listen.samebeat.data.model.SimilarArtistItem,
+    isHighlighted: Boolean,
+    imageLoader: ImageLoader,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(SameBeatColors.SurfaceCard)
+            .border(
+                1.dp,
+                if (isHighlighted) SameBeatColors.AuroraCyan.copy(alpha = 0.45f)
+                else SameBeatColors.BorderSubtle,
+                RoundedCornerShape(18.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SameBeatArtwork(
+            url = artist.thumbUrl,
+            contentDescription = artist.name,
+            imageLoader = imageLoader,
+            cornerRadius = 999.dp,
+            modifier = Modifier
+                .size(50.dp)
+                .clip(CircleShape)
+                .border(
+                    1.dp,
+                    if (isHighlighted) SameBeatColors.AuroraCyan.copy(alpha = 0.6f)
+                    else SameBeatColors.BorderSubtle,
+                    CircleShape
+                )
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = artist.name,
+                color = SameBeatColors.PrimaryText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = artist.subscriberText.ifBlank { "Artist" },
+                color = SameBeatColors.SecondaryText,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "Open artist channel",
+            tint = SameBeatColors.AuroraCyan,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

@@ -98,7 +98,7 @@ fun PlaylistDetailView(
         modifier = modifier
             .fillMaxSize()
             .background(SameBeatColors.Background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 108.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 168.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Header Card: Back arrow + Cover Art + Full Title + Track Count + Action Row

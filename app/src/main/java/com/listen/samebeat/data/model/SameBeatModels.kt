@@ -53,12 +53,15 @@ data class SimilarArtistItem(
     val channelId: String,
     val name: String,
     val subscriberText: String = "",
-    val thumbUrl: String = ""
+    val thumbUrl: String = "",
+    val isTopResultCard: Boolean = false,
+    val isOfficialArtist: Boolean = false
 )
 
 data class SearchResults(
     val artists: List<SimilarArtistItem> = emptyList(),
-    val tracks: List<Track> = emptyList()
+    val tracks: List<Track> = emptyList(),
+    val pinnedTopArtist: SimilarArtistItem? = null
 )
 
 enum class PlaylistPrivacy(val apiValue: String, val label: String) {

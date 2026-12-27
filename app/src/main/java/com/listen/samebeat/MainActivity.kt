@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -118,8 +119,13 @@ class MainActivity : ComponentActivity() {
                 val searchHistory by viewModel.searchHistory.collectAsState()
                 val searchResults by viewModel.searchResults.collectAsState()
                 val searchArtists by viewModel.searchArtists.collectAsState()
+                val searchPinnedArtist by viewModel.searchPinnedArtist.collectAsState()
                 val equalizerState by viewModel.equalizerState.collectAsState()
                 var showEqualizerSheet by remember { mutableStateOf(false) }
+                var showGlobalNowPlaying by rememberSaveable { mutableStateOf(false) }
+                var showGlobalLyricsSheet by remember { mutableStateOf(false) }
+                var showGlobalSleepTimerSheet by remember { mutableStateOf(false) }
+                var globalAddToPlaylistTrack by remember { mutableStateOf<com.listen.samebeat.data.model.Track?>(null) }
                 val searchError by viewModel.searchError.collectAsState()
                 val isSearching by viewModel.isSearching.collectAsState()
                 val recentEmojis by viewModel.recentEmojis.collectAsState()
@@ -268,6 +274,7 @@ class MainActivity : ComponentActivity() {
                                     searchHistory = searchHistory,
                                     searchResults = searchResults,
                                     searchArtists = searchArtists,
+                                    searchPinnedArtist = searchPinnedArtist,
                                     onOpenEqualizer = { showEqualizerSheet = true },
                                     searchError = searchError,
                                     isSearching = isSearching,
@@ -389,7 +396,8 @@ class MainActivity : ComponentActivity() {
                                     romanizedTrackIds = romanizedTrackIds,
                                     onToggleLyricsRomanization = viewModel::toggleLyricsRomanization,
                                     ytmBannerDismissedAtMs = ytmBannerDismissedAtMs,
-                                    onDismissYtmBanner = viewModel::dismissYtmConnectBanner
+                                    onDismissYtmBanner = viewModel::dismissYtmConnectBanner,
+                                    onExpandNowPlaying = { showGlobalNowPlaying = true }
                                 )
                             }
 
@@ -483,50 +491,80 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(ROUTE_SETTINGS) {
-                                SettingsScreen(
-                                    userProfile = userProfile,
-                                    claimedUsername = claimedUsername,
-                                    usernameError = usernameError,
-                                    isClaimingUsername = isClaimingUsername,
-                                    preferences = preferences,
-                                    ytMusicStatus = ytMusicStatus,
-                                    activeRoom = activeRoom,
-                                    playbackDiagnostics = playbackDiagnostics,
-                                    imageLoader = container.imageLoader,
-                                    onBack = { navController.popBackStack() },
-                                    onInviteFriends = ::shareRoomInvite,
-                                    onLeaveRoom = {
-                                        if (activeRoom?.currentTrack != null && (isActuallyPlaying || activeRoom?.isPlaying == true)) {
-                                            showLeaveRoomChoiceDialog = true
-                                        } else {
-                                            viewModel.leaveRoom(continueInSolo = false)
-                                            navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                val settingsCurrentTrack = activeRoom?.currentTrack ?: soloState.currentTrack
+                                val showSettingsMiniPlayer = settingsCurrentTrack != null && !showGlobalNowPlaying && artistChannelState == null
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    SettingsScreen(
+                                        userProfile = userProfile,
+                                        claimedUsername = claimedUsername,
+                                        usernameError = usernameError,
+                                        isClaimingUsername = isClaimingUsername,
+                                        preferences = preferences,
+                                        ytMusicStatus = ytMusicStatus,
+                                        activeRoom = activeRoom,
+                                        playbackDiagnostics = playbackDiagnostics,
+                                        imageLoader = container.imageLoader,
+                                        onBack = { navController.popBackStack() },
+                                        onInviteFriends = ::shareRoomInvite,
+                                        onLeaveRoom = {
+                                            if (activeRoom?.currentTrack != null && (isActuallyPlaying || activeRoom?.isPlaying == true)) {
+                                                showLeaveRoomChoiceDialog = true
+                                            } else {
+                                                viewModel.leaveRoom(continueInSolo = false)
+                                                navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                            }
+                                        },
+                                        onClaimUsername = { raw -> viewModel.claimUsername(raw) },
+                                        onClearUsernameError = viewModel::clearUsernameError,
+                                        onOpenAuthModal = {
+                                            viewModel.clearAuthFeedback()
+                                            showAuthModal = true
+                                        },
+                                        onSignOut = viewModel::signOut,
+                                        onConnectYouTubeMusic = {
+                                            navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
+                                        },
+                                        onDisconnectYouTubeMusic = viewModel::disconnectYouTubeMusic,
+                                        onUpdatePreferences = viewModel::updatePreferences,
+                                        onSaveHostSettings = { settings -> viewModel.saveRoomDefaults(settings) },
+                                        sleepTimerState = sleepTimerState,
+                                        onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+                                        onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
+                                        onCancelSleepTimer = viewModel::cancelSleepTimer,
+                                        storageSummary = storageSummary,
+                                        onSetDownloadStorageType = viewModel::setDownloadStorageType,
+                                        onClearAllDownloads = viewModel::clearAllDownloads,
+                                        equalizerSummary = if (equalizerState.enabled) equalizerState.preset else "Off",
+                                        onOpenEqualizer = { showEqualizerSheet = true },
+                                        onTriggerAutoDownloads = viewModel::triggerAutoDownloadsIfEligible,
+                                        hasMiniPlayer = showSettingsMiniPlayer
+                                    )
+                                    if (showSettingsMiniPlayer && settingsCurrentTrack != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(androidx.compose.ui.Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .navigationBarsPadding()
+                                                .padding(bottom = 8.dp)
+                                        ) {
+                                            com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
+                                                track = settingsCurrentTrack,
+                                                isPlaying = isActuallyPlaying,
+                                                isBuffering = isBuffering,
+                                                positionMs = positionMs,
+                                                durationMs = durationMs,
+                                                activeRoomCode = activeRoom?.code ?: userActiveRoomCode,
+                                                imageLoader = container.imageLoader,
+                                                onExpand = { showGlobalNowPlaying = true },
+                                                onSkipPrevious = viewModel::skipPrevious,
+                                                onTogglePlayPause = viewModel::togglePlayPause,
+                                                onSkipNext = viewModel::skipNext,
+                                                isDownloaded = settingsCurrentTrack.id in completedDownloadIds,
+                                                isDownloading = settingsCurrentTrack.id in downloadingIds
+                                            )
                                         }
-                                    },
-                                    onClaimUsername = { raw -> viewModel.claimUsername(raw) },
-                                    onClearUsernameError = viewModel::clearUsernameError,
-                                    onOpenAuthModal = {
-                                        viewModel.clearAuthFeedback()
-                                        showAuthModal = true
-                                    },
-                                    onSignOut = viewModel::signOut,
-                                    onConnectYouTubeMusic = {
-                                        navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
-                                    },
-                                    onDisconnectYouTubeMusic = viewModel::disconnectYouTubeMusic,
-                                    onUpdatePreferences = viewModel::updatePreferences,
-                                    onSaveHostSettings = { settings -> viewModel.saveRoomDefaults(settings) },
-                                    sleepTimerState = sleepTimerState,
-                                    onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
-                                    onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
-                                    onCancelSleepTimer = viewModel::cancelSleepTimer,
-                                    storageSummary = storageSummary,
-                                    onSetDownloadStorageType = viewModel::setDownloadStorageType,
-                                    onClearAllDownloads = viewModel::clearAllDownloads,
-                                    equalizerSummary = if (equalizerState.enabled) equalizerState.preset else "Off",
-                                    onOpenEqualizer = { showEqualizerSheet = true },
-                                    onTriggerAutoDownloads = viewModel::triggerAutoDownloadsIfEligible
-                                )
+                                    }
+                                }
                             }
 
                             composable(ROUTE_YTM_CONNECT) {
@@ -642,31 +680,204 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    val globalCurrentTrack = activeRoom?.currentTrack ?: soloState.currentTrack
+                    val globalQueue = activeRoom?.queue ?: soloState.queue
+                    val globalRepeat = activeRoom?.repeatMode ?: soloState.repeatMode
+                    val globalAutoplay = activeRoom?.autoplay ?: soloState.autoplay
+                    val globalLiveRoomCode = activeRoom?.code ?: userActiveRoomCode
+
+                    LaunchedEffect(showGlobalLyricsSheet, globalCurrentTrack?.id) {
+                        if (showGlobalLyricsSheet && globalCurrentTrack != null) {
+                            viewModel.loadLyricsForCurrentTrack(forceRefresh = false)
+                        }
+                    }
+
+                    androidx.activity.compose.BackHandler(enabled = showGlobalNowPlaying) {
+                        showGlobalNowPlaying = false
+                    }
+
                     artistChannelState?.let { artistUi ->
-                        com.listen.samebeat.ui.screens.ArtistChannelScreen(
-                            uiState = artistUi,
-                            likedTrackIds = likedTrackIds,
+                        val showArtistMiniPlayer = globalCurrentTrack != null && !showGlobalNowPlaying
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            com.listen.samebeat.ui.screens.ArtistChannelScreen(
+                                uiState = artistUi,
+                                likedTrackIds = likedTrackIds,
+                                imageLoader = container.imageLoader,
+                                onBack = viewModel::closeArtistChannel,
+                                onRetry = viewModel::retryArtistChannel,
+                                onToggleSubscribe = viewModel::toggleArtistSubscribe,
+                                onPlayTrackNow = { track ->
+                                    viewModel.playTrackNow(track)
+                                },
+                                onPlayAll = { tracks, label, shuffle ->
+                                    viewModel.playAllTracks(tracks, label, shuffle)
+                                },
+                                onToggleSongLike = viewModel::toggleSongLike,
+                                onAddTrackToQueue = viewModel::addTrackToQueue,
+                                onOpenAlbum = { albumSummary ->
+                                    viewModel.closeArtistChannel()
+                                    viewModel.openPlaylistDetail(albumSummary)
+                                },
+                                onOpenSimilarArtist = { channelId, name ->
+                                    viewModel.openArtistByChannelId(channelId, name)
+                                },
+                                completedDownloadIds = completedDownloadIds,
+                                downloadingIds = downloadingIds,
+                                hasMiniPlayer = showArtistMiniPlayer
+                            )
+                            if (showArtistMiniPlayer && globalCurrentTrack != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(androidx.compose.ui.Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                        .padding(bottom = 8.dp)
+                                ) {
+                                    com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
+                                        track = globalCurrentTrack,
+                                        isPlaying = isActuallyPlaying,
+                                        isBuffering = isBuffering,
+                                        positionMs = positionMs,
+                                        durationMs = durationMs,
+                                        activeRoomCode = globalLiveRoomCode,
+                                        imageLoader = container.imageLoader,
+                                        onExpand = { showGlobalNowPlaying = true },
+                                        onSkipPrevious = viewModel::skipPrevious,
+                                        onTogglePlayPause = viewModel::togglePlayPause,
+                                        onSkipNext = viewModel::skipNext,
+                                        isDownloaded = globalCurrentTrack.id in completedDownloadIds,
+                                        isDownloading = globalCurrentTrack.id in downloadingIds
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Single global Full-Screen Now Playing Sheet Overlay (renders above Solo tabs, Settings, AND Artist page)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showGlobalNowPlaying,
+                        enter = androidx.compose.animation.slideInVertically(initialOffsetY = { it / 2 }) + androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.slideOutVertically(targetOffsetY = { it / 2 }) + androidx.compose.animation.fadeOut()
+                    ) {
+                        com.listen.samebeat.ui.components.FullNowPlayingScreen(
+                            currentTrack = globalCurrentTrack,
+                            queue = globalQueue,
+                            repeatMode = globalRepeat,
+                            autoplay = globalAutoplay,
+                            activeRoomCode = globalLiveRoomCode,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            isActuallyPlaying = isActuallyPlaying,
+                            isBuffering = isBuffering,
+                            sleepTimerState = sleepTimerState,
                             imageLoader = container.imageLoader,
-                            onBack = viewModel::closeArtistChannel,
-                            onRetry = viewModel::retryArtistChannel,
-                            onToggleSubscribe = viewModel::toggleArtistSubscribe,
-                            onPlayTrackNow = { track ->
-                                viewModel.playTrackNow(track)
-                            },
-                            onPlayAll = { tracks, label, shuffle ->
-                                viewModel.playAllTracks(tracks, label, shuffle)
-                            },
-                            onToggleSongLike = viewModel::toggleSongLike,
-                            onAddTrackToQueue = viewModel::addTrackToQueue,
-                            onOpenAlbum = { albumSummary ->
+                            onCollapse = { showGlobalNowPlaying = false },
+                            onListenTogetherOrOpenRoom = {
+                                val code = globalLiveRoomCode
+                                showGlobalNowPlaying = false
                                 viewModel.closeArtistChannel()
-                                viewModel.openPlaylistDetail(albumSummary)
+                                if (!code.isNullOrBlank()) {
+                                    viewModel.joinRoomByCode(code) {
+                                        navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                    }
+                                } else {
+                                    viewModel.startRoomFromSolo {
+                                        navController.navigate(ROUTE_ROOM) { launchSingleTop = true }
+                                    }
+                                }
                             },
-                            onOpenSimilarArtist = { channelId, name ->
-                                viewModel.openArtistByChannelId(channelId, name)
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSeek = viewModel::seekTo,
+                            onSkipPrevious = viewModel::skipPrevious,
+                            onSkipNext = viewModel::skipNext,
+                            onOpenDiscover = {
+                                showGlobalNowPlaying = false
+                                viewModel.closeArtistChannel()
+                                navController.popBackStack(ROUTE_HOME, inclusive = false)
+                            },
+                            onOpenLyrics = {
+                                showGlobalLyricsSheet = true
+                                viewModel.loadLyricsForCurrentTrack(forceRefresh = false)
+                            },
+                            lyricsState = lyricsState,
+                            isLyricsRomanized = globalCurrentTrack?.id?.let { it in romanizedTrackIds } == true,
+                            karaokeSweepEnabled = preferences.karaokeSweepEnabled,
+                            onRequestLyricsPreload = { viewModel.loadLyricsForCurrentTrack(forceRefresh = false) },
+                            onOpenSleepTimer = { showGlobalSleepTimerSheet = true },
+                            onOpenEqualizer = { showEqualizerSheet = true },
+                            onToggleAutoplay = viewModel::toggleAutoplay,
+                            onCycleRepeat = viewModel::cycleRepeatMode,
+                            onShuffleQueue = viewModel::shuffleQueue,
+                            onClearQueue = viewModel::clearQueue,
+                            onMoveTrackInQueue = viewModel::moveTrackInQueue,
+                            onPlayTrackNow = viewModel::playTrackNow,
+                            onAddTrackToQueue = viewModel::addTrackToQueue,
+                            onRemoveTrackFromQueue = viewModel::removeTrackFromQueue,
+                            onAddToPlaylist = { track -> globalAddToPlaylistTrack = track },
+                            onDownloadTrack = viewModel::downloadTrack,
+                            likedTrackIds = likedTrackIds,
+                            onToggleSongLike = viewModel::toggleSongLike,
+                            onOpenArtist = { track ->
+                                showGlobalNowPlaying = false
+                                viewModel.openArtistForTrack(track)
                             },
                             completedDownloadIds = completedDownloadIds,
                             downloadingIds = downloadingIds
+                        )
+                    }
+
+                    if (showGlobalLyricsSheet) {
+                        com.listen.samebeat.ui.components.LyricsBottomSheet(
+                            track = globalCurrentTrack,
+                            lyricsState = lyricsState,
+                            positionMs = positionMs,
+                            isPlaying = isActuallyPlaying,
+                            isBuffering = isBuffering,
+                            lyricsFontScale = preferences.lyricsFontScale,
+                            imageLoader = container.imageLoader,
+                            onSeek = viewModel::seekTo,
+                            onRetryFetch = { viewModel.loadLyricsForCurrentTrack(forceRefresh = true) },
+                            onSelectProvider = viewModel::selectLyricsProvider,
+                            onAdjustSyncOffset = viewModel::adjustLyricsSyncOffset,
+                            onResetSyncOffset = viewModel::resetLyricsSyncOffset,
+                            onRestoreManualLyrics = viewModel::restoreManualLyrics,
+                            onReplaceManualWithPreview = viewModel::replaceManualWithPreviewedLyrics,
+                            onSaveManualLyrics = viewModel::saveManualLyrics,
+                            isRomanized = globalCurrentTrack?.id?.let { it in romanizedTrackIds } == true,
+                            onToggleRomanized = { globalCurrentTrack?.id?.let(viewModel::toggleLyricsRomanization) },
+                            karaokeSweepEnabled = preferences.karaokeSweepEnabled,
+                            onDismiss = { showGlobalLyricsSheet = false }
+                        )
+                    }
+
+                    if (showGlobalSleepTimerSheet) {
+                        com.listen.samebeat.ui.components.SleepTimerBottomSheet(
+                            state = sleepTimerState,
+                            onSelectMinutes = viewModel::setSleepTimerMinutes,
+                            onSelectEndOfTrack = viewModel::setSleepTimerEndOfTrack,
+                            onTurnOff = viewModel::cancelSleepTimer,
+                            onDismiss = { showGlobalSleepTimerSheet = false }
+                        )
+                    }
+
+                    globalAddToPlaylistTrack?.let { targetTrack ->
+                        com.listen.samebeat.ui.components.AddToLocalPlaylistSheet(
+                            track = targetTrack,
+                            localPlaylists = localPlaylists,
+                            isYtMusicConnected = ytMusicStatus == com.listen.samebeat.data.model.YtMusicStatus.CONNECTED,
+                            onAddToPlaylist = { playlistId, playlistName ->
+                                viewModel.addTrackToLocalPlaylist(playlistId, playlistName, targetTrack)
+                                globalAddToPlaylistTrack = null
+                            },
+                            onCreateAndAdd = { newName, description, syncToYtm, privacy, onResult ->
+                                viewModel.createPlaylist(newName, description, syncToYtm, privacy, targetTrack, onResult)
+                            },
+                            onConnectYouTubeMusic = {
+                                globalAddToPlaylistTrack = null
+                                showGlobalNowPlaying = false
+                                navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
+                            },
+                            onDismiss = { globalAddToPlaylistTrack = null }
                         )
                     }
 

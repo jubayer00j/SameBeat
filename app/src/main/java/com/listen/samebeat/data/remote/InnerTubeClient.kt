@@ -207,7 +207,7 @@ class InnerTubeClient(
                         sapisid = creds?.sapisid,
                         requireAuthenticated = false
                     )
-                    Result.success(parseSearchResultsJson(responseJson))
+                    Result.success(parseSearchResultsJson(responseJson, query = clean))
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
                 } catch (e: AuthExpiredException) {
@@ -1567,7 +1567,10 @@ class InnerTubeClient(
          * results (`UC...` from `musicCardShelfRenderer` top-result cards and artist rows/shelves)
          * and matching songs/tracks.
          */
-        fun parseSearchResultsJson(root: JsonObject): com.listen.samebeat.data.model.SearchResults {
+        fun parseSearchResultsJson(
+            root: JsonObject,
+            query: String = ""
+        ): com.listen.samebeat.data.model.SearchResults {
             val topArtists = mutableListOf<SimilarArtistItem>()
             val shelfArtists = mutableListOf<SimilarArtistItem>()
             val tracks = mutableListOf<Track>()
@@ -1592,7 +1595,9 @@ class InnerTubeClient(
                                     channelId = browseId,
                                     name = name,
                                     subscriberText = subtitle,
-                                    thumbUrl = thumb
+                                    thumbUrl = thumb,
+                                    isTopResultCard = true,
+                                    isOfficialArtist = hasOfficialArtistSignal(card, subtitle)
                                 )
                             )
                         }
@@ -1645,7 +1650,9 @@ class InnerTubeClient(
                                     channelId = browseId,
                                     name = name,
                                     subscriberText = subtitle,
-                                    thumbUrl = readThumbnailUrl(item)
+                                    thumbUrl = readThumbnailUrl(item),
+                                    isTopResultCard = false,
+                                    isOfficialArtist = hasOfficialArtistSignal(item, subtitle)
                                 )
                             )
                         }
@@ -1667,7 +1674,9 @@ class InnerTubeClient(
                                     channelId = browseId,
                                     name = name,
                                     subscriberText = subtitle,
-                                    thumbUrl = readThumbnailUrl(item)
+                                    thumbUrl = readThumbnailUrl(item),
+                                    isTopResultCard = false,
+                                    isOfficialArtist = hasOfficialArtistSignal(item, subtitle)
                                 )
                             )
                         }
@@ -1677,13 +1686,35 @@ class InnerTubeClient(
                 }
             }
 
-            val mergedArtists = (topArtists + shelfArtists)
-                .distinctBy { it.channelId }
-                .take(5)
-            return com.listen.samebeat.data.model.SearchResults(
-                artists = mergedArtists,
+            val rawResults = com.listen.samebeat.data.model.SearchResults(
+                artists = (topArtists + shelfArtists).distinctBy { it.channelId },
                 tracks = tracks.distinctBy { it.id }
             )
+            return if (query.isNotBlank()) {
+                SearchRankingEngine.refineSearchResults(rawResults, query)
+            } else {
+                rawResults.copy(artists = rawResults.artists.take(5))
+            }
+        }
+
+        private fun hasOfficialArtistSignal(item: JsonObject, subtitle: String): Boolean {
+            val lowerSub = subtitle.lowercase()
+            if (lowerSub.contains("profile") || (lowerSub.contains("channel") && !lowerSub.contains("artist"))) {
+                return false
+            }
+            if (lowerSub.contains("monthly audience") || lowerSub.contains("monthly listener")) {
+                return true
+            }
+            val badges = item.getAsJsonArray("badges") ?: item.getAsJsonArray("subtitleBadges")
+            if (badges != null) {
+                for (badge in badges) {
+                    val raw = badge.toString().uppercase()
+                    if (raw.contains("OFFICIAL_ARTIST") || raw.contains("CHECK_CIRCLE") || raw.contains("BADGE_STYLE_TYPE_VERIFIED")) {
+                        return true
+                    }
+                }
+            }
+            return lowerSub.startsWith("artist")
         }
 
         private fun readRunsText(obj: JsonObject?): String? {
@@ -1839,5 +1870,186 @@ object SearchFallbackCoordinator {
                     ?: IllegalStateException("Search failed")
             )
         }
+    }
+}
+
+/**
+ * Pure song-first search ranking & established-artist filtering engine (unit-tested independently):
+ * - Keeps Songs FIRST and ranked by relevance while preserving high-ranked InnerTube lyric matches
+ *   (tracks whose title doesn't contain the query but ranked high by YouTube Music's lyrics index).
+ * - Filters Artists to established/official channels only (>= 100K subscribers/monthly audience,
+ *   or official artist badge / top artist match) and rejects ordinary/user/small topic channels.
+ * - Caps artists to [MAX_ESTABLISHED_ARTISTS] (3) and only pins a single hero artist above songs
+ *   when the query is clearly an established artist name.
+ */
+object SearchRankingEngine {
+    const val MIN_ESTABLISHED_SUBSCRIBERS = 100_000L
+    const val MAX_ESTABLISHED_ARTISTS = 3
+
+    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val SUBSCRIBER_COUNT_REGEX = Regex(
+        """(\d+(?:[.,]\d+)?)\s*([KMB])?(?=\s*(?:subscribers?|monthly\s+audience|monthly\s+listeners?|\b))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun normalizeQuery(raw: String): String {
+        return raw.lowercase()
+            .replace(NON_ALNUM_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    /**
+     * Parses human-readable counts such as "54.2M subscribers", "112M monthly audience",
+     * "850K subscribers", "1.2B", or "250,000 subscribers".
+     */
+    fun parseSubscriberCount(text: String): Long? {
+        if (text.isBlank()) return null
+        val cleaned = text.replace(",", "")
+        val match = SUBSCRIBER_COUNT_REGEX.find(cleaned) ?: return null
+        val num = match.groupValues[1].toDoubleOrNull() ?: return null
+        val suffix = match.groupValues[2].uppercase()
+        val multiplier = when (suffix) {
+            "B" -> 1_000_000_000.0
+            "M" -> 1_000_000.0
+            "K" -> 1_000.0
+            else -> 1.0
+        }
+        return (num * multiplier).toLong()
+    }
+
+    fun isEstablishedArtist(artist: SimilarArtistItem, query: String): Boolean {
+        val lowerName = artist.name.trim().lowercase()
+        val lowerSub = artist.subscriberText.trim().lowercase()
+        if (lowerName.isBlank()) return false
+
+        // Reject ordinary user profiles/channels explicitly labeled as non-artists
+        if (lowerSub.contains("profile") || (lowerSub.contains("channel") && !lowerSub.contains("artist"))) {
+            return false
+        }
+
+        val subCount = parseSubscriberCount(artist.subscriberText)
+
+        // Auto-generated "- Topic" channels must have a substantial following to appear
+        if (lowerName.endsWith("- topic") || lowerName.endsWith("– topic")) {
+            return subCount != null && subCount >= MIN_ESTABLISHED_SUBSCRIBERS
+        }
+
+        if (subCount != null) {
+            return subCount >= MIN_ESTABLISHED_SUBSCRIBERS
+        }
+
+        // No explicit subscriber count in subtitle: require official artist indicator AND
+        // either top-result prominence or strong query match.
+        if (!artist.isOfficialArtist) return false
+        val normQuery = normalizeQuery(query)
+        val normName = normalizeQuery(artist.name)
+        return artist.isTopResultCard ||
+            (normQuery.isNotBlank() && (normName == normQuery || (normQuery.length >= 4 && normName.startsWith(normQuery))))
+    }
+
+    fun isClearArtistNameQuery(
+        query: String,
+        topArtist: SimilarArtistItem,
+        tracks: List<Track>
+    ): Boolean {
+        if (!isEstablishedArtist(topArtist, query)) return false
+        val normQuery = normalizeQuery(query)
+        val normArtist = normalizeQuery(topArtist.name)
+        if (normQuery.isBlank() || normArtist.isBlank()) return false
+
+        if (normArtist == normQuery) return true
+
+        // Allow strong prefix match (e.g. "arijit" -> "arijit singh") ONLY if no top song
+        // has an exact title match for the query.
+        if (normQuery.length >= 4 && normArtist.startsWith(normQuery)) {
+            val hasExactTopSong = tracks.take(3).any { normalizeQuery(it.title) == normQuery }
+            if (!hasExactTopSong) return true
+        }
+        return false
+    }
+
+    /**
+     * Ranks tracks by relevance while preserving InnerTube's high-ranked lyric matches.
+     * Tracks whose titles do not contain the query (e.g. lyric searches) retain their high
+     * InnerTube rank score instead of being buried below weak partial-word matches.
+     */
+    fun rankTracksForQuery(
+        tracks: List<Track>,
+        query: String,
+        pinnedArtist: SimilarArtistItem? = null
+    ): List<Track> {
+        val normQuery = normalizeQuery(query)
+        if (tracks.size <= 1 || normQuery.isBlank()) return tracks
+
+        val queryTokens = normQuery.split(" ").filter { it.length >= 2 }
+        val pinnedArtistNorm = pinnedArtist?.name?.let(::normalizeQuery).orEmpty()
+        val pinnedChannelId = pinnedArtist?.channelId.orEmpty()
+
+        return tracks.mapIndexed { index, track ->
+            val normTitle = normalizeQuery(track.title)
+            val normArtist = normalizeQuery(track.artist)
+            val combined = "$normTitle $normArtist"
+
+            // Strong base score from InnerTube's own popularity + lyrics-indexed ranking
+            var score = (60 - index * 4).coerceAtLeast(0)
+
+            // Exact / strong title match bonuses (without penalizing lyric-matched tracks)
+            if (normTitle == normQuery) {
+                score += 45
+            } else if (normQuery.length >= 3 && normTitle.startsWith(normQuery)) {
+                score += 18
+            } else if (normQuery.length >= 3 && normTitle.contains(normQuery)) {
+                score += 12
+            } else if (queryTokens.size >= 2 && queryTokens.all { combined.contains(it) }) {
+                score += 10
+            }
+
+            // For clear artist-name queries, gently prioritize that established artist's tracks
+            if (pinnedArtist != null) {
+                val matchesArtist = (pinnedChannelId.isNotBlank() && track.artistChannelId == pinnedChannelId) ||
+                    (pinnedArtistNorm.isNotBlank() && normArtist.contains(pinnedArtistNorm))
+                if (matchesArtist) {
+                    score += 22
+                }
+            }
+
+            Triple(track, score, index)
+        }.sortedWith(
+            compareByDescending<Triple<Track, Int, Int>> { it.second }
+                .thenBy { it.third }
+        ).map { it.first }
+    }
+
+    fun refineSearchResults(
+        raw: com.listen.samebeat.data.model.SearchResults,
+        query: String
+    ): com.listen.samebeat.data.model.SearchResults {
+        val establishedArtists = raw.artists
+            .distinctBy { it.channelId }
+            .filter { isEstablishedArtist(it, query) }
+            .take(MAX_ESTABLISHED_ARTISTS)
+
+        val topCandidate = establishedArtists.firstOrNull()
+        val pinnedArtist = topCandidate?.takeIf {
+            isClearArtistNameQuery(query = query, topArtist = it, tracks = raw.tracks)
+        }
+        val belowArtists = if (pinnedArtist != null) {
+            establishedArtists.filterNot { it.channelId == pinnedArtist.channelId }
+        } else {
+            establishedArtists
+        }
+        val rankedTracks = rankTracksForQuery(
+            tracks = raw.tracks.distinctBy { it.id },
+            query = query,
+            pinnedArtist = pinnedArtist
+        )
+
+        return com.listen.samebeat.data.model.SearchResults(
+            artists = belowArtists,
+            tracks = rankedTracks,
+            pinnedTopArtist = pinnedArtist
+        )
     }
 }

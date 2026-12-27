@@ -131,7 +131,8 @@ fun SettingsScreen(
     onClearAllDownloads: () -> Unit = {},
     equalizerSummary: String = "Off",
     onOpenEqualizer: () -> Unit = {},
-    onTriggerAutoDownloads: () -> Unit = {}
+    onTriggerAutoDownloads: () -> Unit = {},
+    hasMiniPlayer: Boolean = false
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -202,7 +203,12 @@ fun SettingsScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 6.dp,
+                bottom = if (hasMiniPlayer) 96.dp else 18.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (activeRoom != null) {

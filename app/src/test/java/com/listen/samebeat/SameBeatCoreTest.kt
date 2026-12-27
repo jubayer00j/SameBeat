@@ -3258,4 +3258,88 @@ class SameBeatCoreTest {
         assertTrue(upgraded.hasWordTimings)
         assertEquals(500L, upgraded.syncOffsetMs)
     }
+
+    @Test
+    fun searchRankingEngine_filtersOutOrdinaryChannelsAndCapsEstablishedArtists() {
+        val engine = com.listen.samebeat.data.remote.SearchRankingEngine
+
+        // Subscriber count parsing
+        assertEquals(54_200_000L, engine.parseSubscriberCount("54.2M subscribers"))
+        assertEquals(112_000_000L, engine.parseSubscriberCount("112M monthly audience"))
+        assertEquals(850_000L, engine.parseSubscriberCount("850K subscribers"))
+        assertEquals(250_000L, engine.parseSubscriberCount("250,000 subscribers"))
+        assertEquals(420L, engine.parseSubscriberCount("420 subscribers"))
+
+        val established1 = com.listen.samebeat.data.model.SimilarArtistItem("UCest1", "The Weeknd", "36M subscribers", isOfficialArtist = true)
+        val established2 = com.listen.samebeat.data.model.SimilarArtistItem("UCest2", "Arijit Singh", "52M monthly audience", isOfficialArtist = true)
+        val established3 = com.listen.samebeat.data.model.SimilarArtistItem("UCest3", "Pritam", "18M subscribers", isOfficialArtist = true)
+        val established4 = com.listen.samebeat.data.model.SimilarArtistItem("UCest4", "Shreya Ghoshal", "24M subscribers", isOfficialArtist = true)
+        val smallChannel = com.listen.samebeat.data.model.SimilarArtistItem("UCsmall", "Random Guy", "4.2K subscribers", isOfficialArtist = false)
+        val tinyTopic = com.listen.samebeat.data.model.SimilarArtistItem("UCtopic", "Indie Guy - Topic", "1.5K subscribers", isOfficialArtist = true)
+        val userProfile = com.listen.samebeat.data.model.SimilarArtistItem("UCprof", "Arijit Fan", "Profile • 200K subscribers", isOfficialArtist = false)
+
+        assertTrue(engine.isEstablishedArtist(established1, "blinding lights"))
+        assertFalse(engine.isEstablishedArtist(smallChannel, "random guy"))
+        assertFalse(engine.isEstablishedArtist(tinyTopic, "indie guy"))
+        assertFalse(engine.isEstablishedArtist(userProfile, "arijit"))
+
+        // Song query: no pinned artist, max 3 established artists placed below songs, exact song ranked #1
+        val raw = com.listen.samebeat.data.model.SearchResults(
+            artists = listOf(smallChannel, established1, tinyTopic, established2, userProfile, established3, established4),
+            tracks = listOf(
+                com.listen.samebeat.data.model.Track("t1", "Blinding Lights (Live)", "The Weeknd", durationMs = 210_000L),
+                com.listen.samebeat.data.model.Track("t2", "Blinding Lights", "The Weeknd", durationMs = 200_000L)
+            )
+        )
+        val refined = engine.refineSearchResults(raw, "Blinding Lights")
+        assertNull(refined.pinnedTopArtist)
+        assertEquals(3, refined.artists.size)
+        assertEquals(listOf("UCest1", "UCest2", "UCest3"), refined.artists.map { it.channelId })
+        assertEquals("t2", refined.tracks.first().id)
+    }
+
+    @Test
+    fun searchRankingEngine_preservesLyricMatchRankAndPinsClearEstablishedArtistQuery() {
+        val engine = com.listen.samebeat.data.remote.SearchRankingEngine
+
+        // 1) Lyric search: InnerTube ranks "Blinding Lights" #0 via lyrics index even though title doesn't match the lyrics line
+        val lyricTracks = listOf(
+            com.listen.samebeat.data.model.Track("vid_real", "Blinding Lights", "The Weeknd", durationMs = 200_000L),
+            com.listen.samebeat.data.model.Track("vid_other", "Lights Out", "Other Artist", durationMs = 180_000L),
+            com.listen.samebeat.data.model.Track("vid_junk", "Ooh Yeah", "Random DJ", durationMs = 190_000L)
+        )
+        val lyricRefined = engine.refineSearchResults(
+            com.listen.samebeat.data.model.SearchResults(tracks = lyricTracks),
+            query = "i said ooh i am blinded by the lights"
+        )
+        assertEquals("vid_real", lyricRefined.tracks.first().id)
+
+        // 2) Clear established artist-name query: pins ONE hero artist at top and boosts their songs right below
+        val arijit = com.listen.samebeat.data.model.SimilarArtistItem(
+            channelId = "UCarijit",
+            name = "Arijit Singh",
+            subscriberText = "52M monthly audience",
+            isTopResultCard = true,
+            isOfficialArtist = true
+        )
+        val randomFan = com.listen.samebeat.data.model.SimilarArtistItem(
+            channelId = "UCfan",
+            name = "Arijit Singh Covers",
+            subscriberText = "800 subscribers",
+            isOfficialArtist = false
+        )
+        val artistQueryRefined = engine.refineSearchResults(
+            com.listen.samebeat.data.model.SearchResults(
+                artists = listOf(arijit, randomFan),
+                tracks = listOf(
+                    com.listen.samebeat.data.model.Track("v_cover", "Some Cover", "Random Singer", durationMs = 180_000L),
+                    com.listen.samebeat.data.model.Track("v_hit", "Kesariya", "Arijit Singh", durationMs = 268_000L, artistChannelId = "UCarijit")
+                )
+            ),
+            query = "Arijit Singh"
+        )
+        assertEquals("UCarijit", artistQueryRefined.pinnedTopArtist?.channelId)
+        assertTrue(artistQueryRefined.artists.isEmpty())
+        assertEquals("v_hit", artistQueryRefined.tracks.first().id)
+    }
 }
