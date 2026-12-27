@@ -297,6 +297,26 @@ class DownloadJobTokenGuard {
 }
 
 /**
+ * Pure debounce & single-flight gate for background auto-download sweeps (unit-tested independently).
+ */
+object AutoDownloadSweepGate {
+    const val DEFAULT_DEBOUNCE_MS: Long = 3L * 60_000L
+
+    fun shouldRunSweep(
+        nowMs: Long,
+        lastSweepMs: Long,
+        debounceMs: Long = DEFAULT_DEBOUNCE_MS,
+        force: Boolean = false,
+        isRunning: Boolean = false
+    ): Boolean {
+        if (isRunning) return false
+        if (force) return true
+        if (lastSweepMs <= 0L) return true
+        return (nowMs - lastSweepMs) >= debounceMs
+    }
+}
+
+/**
  * Manages offline audio downloads to either Internal app storage or External SD Card
  * via `ContextCompat.getExternalFilesDirs(context, null)` — zero extra runtime permissions
  * required on Android 8.1+ (API 26) through Android 15+.
@@ -320,6 +340,9 @@ class OfflineDownloadManager(
     private val activeDownloads = ConcurrentHashMap<String, ActiveDownloadHandle>()
     private val trackMutexes = ConcurrentHashMap<String, Mutex>()
     private val pendingDeletes = ConcurrentHashMap.newKeySet<String>()
+    private val autoSweepInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var lastAutoSweepMs: Long = 0L
 
     private fun mutexFor(videoId: String): Mutex =
         trackMutexes.computeIfAbsent(videoId) { Mutex() }
@@ -673,14 +696,65 @@ class OfflineDownloadManager(
     }
 
     /**
+     * Registers a battery-friendly [android.net.ConnectivityManager.NetworkCallback] that fires
+     * [onWifiBecameAvailable] when the device transitions from metered/offline to Wi-Fi/unmetered.
+     * Returns a cleanup lambda that unregisters the callback.
+     */
+    fun registerWifiReconnectObserver(onWifiBecameAvailable: () -> Unit): () -> Unit {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return {}
+        val wasWifi = java.util.concurrent.atomic.AtomicBoolean(isOnWifiOrUnmetered())
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(
+                network: android.net.Network,
+                networkCapabilities: android.net.NetworkCapabilities
+            ) {
+                val nowWifi = networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                    networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                if (nowWifi && !wasWifi.getAndSet(true)) {
+                    onWifiBecameAvailable()
+                } else if (!nowWifi) {
+                    wasWifi.set(false)
+                }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                wasWifi.set(isOnWifiOrUnmetered())
+            }
+        }
+        val registered = runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            true
+        }.getOrDefault(false)
+        return if (registered) {
+            { runCatching { cm.unregisterNetworkCallback(callback) } }
+        } else {
+            {}
+        }
+    }
+
+    /**
      * Runs Recently Played auto-downloads and/or Smart Downloads when enabled and on Wi-Fi/unmetered
      * network. Auto-prunes oldest auto-downloaded tracks when exceeding the configured cap or storage
      * budget, while NEVER deleting user's manual downloads.
+     *
+     * Idempotent, debounced (unless [force] = true), and guarded against concurrent duplicate sweeps.
      */
     suspend fun syncAutoDownloadsIfEligible(
         recentlyPlayed: List<Track>,
-        likedSongs: List<Track>
+        likedSongs: List<Track>,
+        force: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        if (!AutoDownloadSweepGate.shouldRunSweep(
+                nowMs = nowMs,
+                lastSweepMs = lastAutoSweepMs,
+                force = force,
+                isRunning = autoSweepInProgress.get()
+            )
+        ) {
+            return@withContext 0
+        }
         val prefs = preferencesRepository.preferences.value
         if (!prefs.autoDownloadRecentlyPlayed && !prefs.smartDownloadsEnabled) return@withContext 0
         // Smart Downloads always requires Wi-Fi; Recently Played respects downloadWifiOnly
@@ -691,40 +765,46 @@ class OfflineDownloadManager(
             // Never silently fall back to Internal if SD card is chosen but unavailable
             return@withContext 0
         }
+        if (!autoSweepInProgress.compareAndSet(false, true)) return@withContext 0
 
-        val allExisting = downloadedTrackDao.getAll()
-        val maxAutoCount = if (prefs.autoDownloadRecentlyPlayed) prefs.autoDownloadRecentCap else 50
-        val maxAutoBytes = if (prefs.smartDownloadsEnabled) {
-            prefs.smartDownloadBudgetMb.toLong() * 1_048_576L
-        } else {
-            0L
-        }
-        val toPrune = DownloadStorageHelper.selectAutoDownloadsToPrune(
-            allDownloads = allExisting,
-            maxAutoCount = maxAutoCount,
-            maxAutoBytes = maxAutoBytes
-        )
-        toPrune.forEach { oldAuto ->
-            oldAuto.localPath.takeIf { it.isNotBlank() }?.let { path ->
-                runCatching { File(path).delete() }
+        try {
+            val allExisting = downloadedTrackDao.getAll()
+            val maxAutoCount = if (prefs.autoDownloadRecentlyPlayed) prefs.autoDownloadRecentCap else 50
+            val maxAutoBytes = if (prefs.smartDownloadsEnabled) {
+                prefs.smartDownloadBudgetMb.toLong() * 1_048_576L
+            } else {
+                0L
             }
-            downloadedTrackDao.deleteByVideoId(oldAuto.videoId)
-        }
+            val toPrune = DownloadStorageHelper.selectAutoDownloadsToPrune(
+                allDownloads = allExisting,
+                maxAutoCount = maxAutoCount,
+                maxAutoBytes = maxAutoBytes
+            )
+            toPrune.forEach { oldAuto ->
+                oldAuto.localPath.takeIf { it.isNotBlank() }?.let { path ->
+                    runCatching { File(path).delete() }
+                }
+                downloadedTrackDao.deleteByVideoId(oldAuto.videoId)
+            }
 
-        val refreshedById = downloadedTrackDao.getAll().associateBy { it.videoId }
-        val candidates = DownloadStorageHelper.selectAutoDownloadCandidates(
-            recentlyPlayed = recentlyPlayed,
-            likedSongs = likedSongs,
-            existingById = refreshedById,
-            isFileReadable = ::isLocalFileReadable,
-            autoDownloadRecentEnabled = prefs.autoDownloadRecentlyPlayed,
-            recentCap = prefs.autoDownloadRecentCap,
-            smartDownloadsEnabled = prefs.smartDownloadsEnabled && onWifi
-        )
-        candidates.forEach { track ->
-            downloadTrack(track, allowInternalFallback = false, isAutoDownload = true)
+            val refreshedById = downloadedTrackDao.getAll().associateBy { it.videoId }
+            val candidates = DownloadStorageHelper.selectAutoDownloadCandidates(
+                recentlyPlayed = recentlyPlayed,
+                likedSongs = likedSongs,
+                existingById = refreshedById,
+                isFileReadable = ::isLocalFileReadable,
+                autoDownloadRecentEnabled = prefs.autoDownloadRecentlyPlayed,
+                recentCap = prefs.autoDownloadRecentCap,
+                smartDownloadsEnabled = prefs.smartDownloadsEnabled && onWifi
+            )
+            candidates.forEach { track ->
+                downloadTrack(track, allowInternalFallback = false, isAutoDownload = true)
+            }
+            lastAutoSweepMs = System.currentTimeMillis()
+            candidates.size
+        } finally {
+            autoSweepInProgress.set(false)
         }
-        candidates.size
     }
 
     fun retryDownload(record: DownloadedTrackEntity, allowInternalFallback: Boolean = false): Boolean {

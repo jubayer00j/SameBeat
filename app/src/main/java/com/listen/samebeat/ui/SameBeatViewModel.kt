@@ -267,6 +267,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private var playlistDetailJob: Job? = null
     private var bannerAdvanceJob: Job? = null
     private var initialUsernamePromptChecked = false
+    private var unregisterWifiObserver: (() -> Unit)? = null
 
     private fun activeCurrentTrack(): Track? =
         activeRoom.value?.currentTrack ?: soloState.value.currentTrack
@@ -276,6 +277,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         observeUserActiveRoomAndUsername()
         observeRoomActivityEvents()
         observeTrackChangesForLyrics()
+        observeAutoDownloadTriggers()
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibrary()
         }
@@ -301,6 +303,45 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         viewModelScope.launch {
             container.sleepTimerManager.endedEvents.collect { msg ->
                 _snackbarMessage.value = msg
+            }
+        }
+    }
+
+    override fun onCleared() {
+        unregisterWifiObserver?.invoke()
+        unregisterWifiObserver = null
+        super.onCleared()
+    }
+
+    private fun observeAutoDownloadTriggers() {
+        // 1. App start sweep once initial library/recent data is loaded
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(3_000L)
+            if (recentlyPlayed.value.isNotEmpty() || likedSongs.value.isNotEmpty()) {
+                triggerAutoDownloadsIfEligible(force = false)
+            }
+        }
+        // 2. Battery-friendly ConnectivityManager.NetworkCallback when Wi-Fi/unmetered reconnects
+        unregisterWifiObserver = container.offlineDownloadManager.registerWifiReconnectObserver {
+            triggerAutoDownloadsIfEligible(force = false)
+        }
+        // 3. After tracks are played / Recently Played updates (debounced inside OfflineDownloadManager)
+        viewModelScope.launch {
+            var seenFirstEmission = false
+            recentlyPlayed.collect { recent ->
+                if (!seenFirstEmission) {
+                    seenFirstEmission = true
+                    if (recent.isNotEmpty()) {
+                        kotlinx.coroutines.delay(2_000L)
+                        triggerAutoDownloadsIfEligible(force = false)
+                    }
+                    return@collect
+                }
+                if (recent.isNotEmpty()) {
+                    // Brief yield so background caching doesn't compete with initial track buffering
+                    kotlinx.coroutines.delay(4_000L)
+                    triggerAutoDownloadsIfEligible(force = false)
+                }
             }
         }
     }
@@ -1458,10 +1499,15 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun triggerAutoDownloadsIfEligible() {
+        triggerAutoDownloadsIfEligible(force = true)
+    }
+
+    fun triggerAutoDownloadsIfEligible(force: Boolean) {
         viewModelScope.launch {
             container.offlineDownloadManager.syncAutoDownloadsIfEligible(
                 recentlyPlayed = recentlyPlayed.value,
-                likedSongs = likedSongs.value
+                likedSongs = likedSongs.value,
+                force = force
             )
         }
     }
