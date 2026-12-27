@@ -2293,4 +2293,149 @@ class SameBeatCoreTest {
             com.listen.samebeat.data.remote.InnerTubeClient.parseCreatePlaylistResponse(nestedResp)
         )
     }
+
+    @Test
+    fun innerTubeLibraryArtistsParser_extractsAndNormalizesMplaAndUcArtistIds() {
+        val libraryJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "navigationEndpoint": {
+                                          "browseEndpoint": { "browseId": "MPLAUCarijit123" }
+                                        },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "24 songs" } ] } } }
+                                        ],
+                                        "thumbnail": {
+                                          "musicThumbnailRenderer": {
+                                            "thumbnail": { "thumbnails": [ { "url": "https://img.example/arijit.jpg" } ] }
+                                          }
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "navigationEndpoint": {
+                                          "browseEndpoint": { "browseId": "UCpritam777" }
+                                        },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Pritam" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "11.2M subscribers" } ] } } }
+                                        ],
+                                        "thumbnail": {
+                                          "musicThumbnailRenderer": {
+                                            "thumbnail": { "thumbnails": [ { "url": "https://img.example/pritam.jpg" } ] }
+                                          }
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "navigationEndpoint": {
+                                          "browseEndpoint": { "browseId": "UCarijit123" }
+                                        },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh" } ] } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val parsed = com.listen.samebeat.data.remote.InnerTubeClient.parseLibraryArtistsJson(libraryJson)
+        assertEquals(listOf("UCarijit123", "UCpritam777"), parsed.map { it.channelId })
+        assertEquals("Arijit Singh", parsed[0].name)
+        assertEquals("24 songs", parsed[0].subscriberText)
+        assertEquals("https://img.example/arijit.jpg", parsed[0].thumbUrl)
+        assertEquals("Pritam", parsed[1].name)
+        assertEquals("11.2M subscribers", parsed[1].subscriberText)
+    }
+
+    @Test
+    fun downloadStorageHelper_enforcesWifiGatingAndPrunesOnlyOldestAutoDownloads() {
+        val helper = com.listen.samebeat.data.download.DownloadStorageHelper
+
+        // 1) Wi-Fi gating
+        assertTrue(helper.canDownloadOnNetwork(wifiOnly = true, isOnWifiOrUnmetered = true))
+        assertFalse(helper.canDownloadOnNetwork(wifiOnly = true, isOnWifiOrUnmetered = false))
+        assertTrue(helper.canDownloadOnNetwork(wifiOnly = false, isOnWifiOrUnmetered = false))
+
+        // 2) Auto-download pruning NEVER deletes manual downloads (isAutoDownload == false)
+        val manualOld = com.listen.samebeat.data.local.DownloadedTrackEntity(
+            videoId = "manual1",
+            title = "Manual Keep",
+            artist = "A",
+            durationMs = 200_000L,
+            artworkUrl = "",
+            storageType = "INTERNAL",
+            localPath = "/tmp/manual1.m4a",
+            mimeType = "audio/mp4",
+            sizeBytes = 5_000_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.COMPLETED,
+            progress = 100,
+            downloadedAt = 1_000L,
+            isAutoDownload = false
+        )
+        val auto1 = manualOld.copy(videoId = "auto1", downloadedAt = 2_000L, sizeBytes = 4_000_000L, isAutoDownload = true)
+        val auto2 = manualOld.copy(videoId = "auto2", downloadedAt = 3_000L, sizeBytes = 4_000_000L, isAutoDownload = true)
+        val auto3 = manualOld.copy(videoId = "auto3", downloadedAt = 4_000L, sizeBytes = 4_000_000L, isAutoDownload = true)
+
+        // Cap at 2 auto-downloads -> prunes only oldest auto1, keeping manual1, auto2, auto3
+        val prunedByCount = helper.selectAutoDownloadsToPrune(
+            allDownloads = listOf(manualOld, auto1, auto2, auto3),
+            maxAutoCount = 2,
+            maxAutoBytes = 50_000_000L
+        )
+        assertEquals(listOf("auto1"), prunedByCount.map { it.videoId })
+
+        // Cap at 5 MB auto budget -> prunes auto1 and auto2, NEVER manual1
+        val prunedByBudget = helper.selectAutoDownloadsToPrune(
+            allDownloads = listOf(manualOld, auto1, auto2, auto3),
+            maxAutoCount = 10,
+            maxAutoBytes = 5_000_000L
+        )
+        assertEquals(listOf("auto1", "auto2"), prunedByBudget.map { it.videoId })
+
+        // 3) Auto-download candidate selection respects recentCap and skips already-downloaded tracks
+        val recent = listOf(
+            com.listen.samebeat.data.model.Track(id = "manual1", title = "Already Offline"),
+            com.listen.samebeat.data.model.Track(id = "new1", title = "New 1"),
+            com.listen.samebeat.data.model.Track(id = "new2", title = "New 2")
+        )
+        val candidates = helper.selectAutoDownloadCandidates(
+            recentlyPlayed = recent,
+            likedSongs = emptyList(),
+            existingById = mapOf("manual1" to manualOld),
+            isFileReadable = { true },
+            autoDownloadRecentEnabled = true,
+            recentCap = 2,
+            smartDownloadsEnabled = false
+        )
+        assertEquals(listOf("new1"), candidates.map { it.id })
+    }
 }

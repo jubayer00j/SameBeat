@@ -268,7 +268,8 @@ data class DownloadedTrackEntity(
     val sizeBytes: Long,
     val status: String, // "DOWNLOADING" | "COMPLETED" | "FAILED"
     val progress: Int, // 0..100
-    val downloadedAt: Long = System.currentTimeMillis()
+    val downloadedAt: Long = System.currentTimeMillis(),
+    val isAutoDownload: Boolean = false
 )
 
 fun LocalPlaylistTrackEntity.toTrack(): Track = Track(
@@ -435,7 +436,7 @@ interface DownloadedTrackDao {
         RecentlyPlayedEntity::class,
         DownloadedTrackEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SameBeatDatabase : RoomDatabase() {
@@ -558,6 +559,12 @@ abstract class SameBeatDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloaded_tracks` ADD COLUMN `isAutoDownload` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): SameBeatDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -565,7 +572,7 @@ abstract class SameBeatDatabase : RoomDatabase() {
                     SameBeatDatabase::class.java,
                     "samebeat.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

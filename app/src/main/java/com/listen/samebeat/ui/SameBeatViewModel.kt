@@ -112,6 +112,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _playlists = MutableStateFlow<List<PlaylistSummary>>(emptyList())
     val playlists: StateFlow<List<PlaylistSummary>> = _playlists.asStateFlow()
 
+    private val _subscribedArtists = MutableStateFlow<List<SimilarArtistItem>>(emptyList())
+    val subscribedArtists: StateFlow<List<SimilarArtistItem>> = _subscribedArtists.asStateFlow()
+
     private val _listenAgain = MutableStateFlow<List<Track>>(emptyList())
     val listenAgain: StateFlow<List<Track>> = _listenAgain.asStateFlow()
 
@@ -1138,6 +1141,18 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 if (latest != null && latest.channelId == details.channelId) {
                     _artistChannelState.value = latest.copy(isUpdatingSubscription = false)
                 }
+                val currentSubs = _subscribedArtists.value
+                _subscribedArtists.value = if (targetSubscribed) {
+                    val item = SimilarArtistItem(
+                        channelId = details.channelId,
+                        name = details.name,
+                        subscriberText = details.subscriberText,
+                        thumbUrl = details.avatarUrl.ifBlank { details.bannerUrl }
+                    )
+                    (listOf(item) + currentSubs.filterNot { it.channelId == details.channelId })
+                } else {
+                    currentSubs.filterNot { it.channelId == details.channelId }
+                }
                 _snackbarMessage.value = if (targetSubscribed) {
                     "Subscribed to ${details.name}"
                 } else {
@@ -1385,6 +1400,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     private fun startDownloadTrack(track: Track, allowInternalFallback: Boolean) {
         if (track.id.isBlank()) return
+        if (!container.offlineDownloadManager.isNetworkAllowedForDownload()) {
+            _snackbarMessage.value = "Wi-Fi only downloads enabled — connect to Wi-Fi or turn it off in Settings"
+            return
+        }
         when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback)) {
             is com.listen.samebeat.data.download.StorageResolutionResult.SdCardUnavailablePromptNeeded -> {
                 _pendingSdFallbackDownload.value = PendingSdFallbackDownload(tracks = listOf(track), label = null)
@@ -1412,6 +1431,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private fun startDownloadAllTracks(tracks: List<Track>, label: String, allowInternalFallback: Boolean) {
         val unique = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (unique.isEmpty()) return
+        if (!container.offlineDownloadManager.isNetworkAllowedForDownload()) {
+            _snackbarMessage.value = "Wi-Fi only downloads enabled — connect to Wi-Fi or turn it off in Settings"
+            return
+        }
         when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback)) {
             is com.listen.samebeat.data.download.StorageResolutionResult.SdCardUnavailablePromptNeeded -> {
                 _pendingSdFallbackDownload.value = PendingSdFallbackDownload(tracks = unique, label = label)
@@ -1430,6 +1453,15 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 skipped > 0 -> "Downloading $queued tracks from $label ($skipped already offline)"
                 else -> "Downloading $queued tracks from $label..."
             }
+        }
+    }
+
+    fun triggerAutoDownloadsIfEligible() {
+        viewModelScope.launch {
+            container.offlineDownloadManager.syncAutoDownloadsIfEligible(
+                recentlyPlayed = recentlyPlayed.value,
+                likedSongs = likedSongs.value
+            )
         }
     }
 
@@ -1602,6 +1634,13 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private fun refreshYouTubeMusicLibraryInternal(alsoLoadHomeFeed: Boolean) {
         if (alsoLoadHomeFeed) {
             loadHomeFeed(params = _homeFeedState.value.selectedMoodParams, isRefresh = false)
+        }
+        viewModelScope.launch {
+            container.innerTubeClient.fetchSubscribedArtists().onSuccess { artists ->
+                if (artists.isNotEmpty() || _subscribedArtists.value.isEmpty()) {
+                    _subscribedArtists.value = artists
+                }
+            }
         }
         viewModelScope.launch {
             _isSyncingYtm.value = true

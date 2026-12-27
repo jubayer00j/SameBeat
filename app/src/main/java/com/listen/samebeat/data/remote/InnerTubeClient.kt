@@ -368,6 +368,47 @@ class InnerTubeClient(
     }
 
     /**
+     * Fetches the signed-in user's subscribed / library artists via InnerTube `WEB_REMIX`
+     * (`FEmusic_library_corpus_artists` -> `FEmusic_library_corpus_track_artists` -> `FEmusic_liked_artists`)
+     * using local on-device cookies + `SAPISIDHASH`.
+     */
+    suspend fun fetchSubscribedArtists(): Result<List<SimilarArtistItem>> = withContext(Dispatchers.IO) {
+        val creds = cookieStore.getCredentials()
+            ?: return@withContext Result.success(emptyList())
+        ensureWebRemixBootstrap(creds.rawCookieHeader)
+
+        val browseIds = listOf(
+            "FEmusic_library_corpus_artists",
+            "FEmusic_library_corpus_track_artists",
+            "FEmusic_liked_artists"
+        )
+        var lastError: Exception? = null
+        for (browseId in browseIds) {
+            try {
+                val payload = buildBrowsePayload(buildInnerTubeContext(), browseId)
+                val responseJson = postInnerTube(
+                    endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                    operationLabel = "browse($browseId)",
+                    payload = payload,
+                    cookieHeader = creds.rawCookieHeader,
+                    sapisid = creds.sapisid,
+                    requireAuthenticated = true
+                )
+                val artists = parseLibraryArtistsJson(responseJson)
+                if (artists.isNotEmpty()) {
+                    return@withContext Result.success(artists)
+                }
+            } catch (e: AuthExpiredException) {
+                cookieStore.markExpired()
+                return@withContext Result.failure(e)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (lastError != null) Result.failure(lastError) else Result.success(emptyList())
+    }
+
+    /**
      * Removes a like on the signed-in user's YouTube Music account (`POST youtubei/v1/like/removelike`).
      */
     suspend fun unlikeTrack(videoId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1243,6 +1284,67 @@ class InnerTubeClient(
                 }
             }
             return found
+        }
+
+        /**
+         * Parses an InnerTube `FEmusic_library_corpus_artists` / `FEmusic_liked_artists` browse response
+         * into deduplicated [SimilarArtistItem]s, normalizing `MPLAUC...` library artist IDs to `UC...`.
+         */
+        fun parseLibraryArtistsJson(root: JsonObject): List<SimilarArtistItem> {
+            val artists = mutableListOf<SimilarArtistItem>()
+            fun normalizeChannelId(raw: String?): String? {
+                val trimmed = raw?.trim().orEmpty()
+                return when {
+                    trimmed.startsWith("UC") -> trimmed
+                    trimmed.startsWith("MPLAUC") -> trimmed.removePrefix("MPLA")
+                    else -> null
+                }
+            }
+
+            walkJson(root) { obj ->
+                obj.getAsJsonObject("musicResponsiveListItemRenderer")?.let { item ->
+                    val rawBrowse = item.getAsJsonObject("navigationEndpoint")
+                        ?.getAsJsonObject("browseEndpoint")
+                        ?.get("browseId")?.asString
+                    val channelId = normalizeChannelId(rawBrowse) ?: return@let
+                    val flexColumns = item.getAsJsonArray("flexColumns")
+                    val name = flexColumns?.getOrNull(0)?.asJsonObject
+                        ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                        ?.getAsJsonObject("text")?.let { readRunsText(it) }.orEmpty()
+                    val subtitle = flexColumns?.getOrNull(1)?.asJsonObject
+                        ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                        ?.getAsJsonObject("text")?.let { readRunsText(it) }.orEmpty()
+                    if (name.isNotBlank()) {
+                        artists.add(
+                            SimilarArtistItem(
+                                channelId = channelId,
+                                name = name,
+                                subscriberText = subtitle,
+                                thumbUrl = readThumbnailUrl(item)
+                            )
+                        )
+                    }
+                }
+                obj.getAsJsonObject("musicTwoRowItemRenderer")?.let { item ->
+                    val rawBrowse = item.getAsJsonObject("navigationEndpoint")
+                        ?.getAsJsonObject("browseEndpoint")
+                        ?.get("browseId")?.asString
+                    val channelId = normalizeChannelId(rawBrowse) ?: return@let
+                    val name = readRunsText(item.getAsJsonObject("title")).orEmpty()
+                    val subtitle = readRunsText(item.getAsJsonObject("subtitle")).orEmpty()
+                    if (name.isNotBlank()) {
+                        artists.add(
+                            SimilarArtistItem(
+                                channelId = channelId,
+                                name = name,
+                                subscriberText = subtitle,
+                                thumbUrl = readThumbnailUrl(item)
+                            )
+                        )
+                    }
+                }
+            }
+            return artists.distinctBy { it.channelId }
         }
 
         fun parseResponsiveTrackJson(item: JsonObject): Track? {

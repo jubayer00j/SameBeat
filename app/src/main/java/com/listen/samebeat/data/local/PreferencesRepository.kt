@@ -46,7 +46,13 @@ class PreferencesRepository(context: Context) {
         ).ifEmpty { listOf(0, 0, 0, 0, 0) },
         eqBassBoost = com.listen.samebeat.playback.EqualizerPresetEngine.clampBassBoost(
             prefs.getInt(KEY_EQ_BASS_BOOST, 0)
-        )
+        ),
+        downloadWifiOnly = prefs.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true),
+        autoDownloadRecentlyPlayed = prefs.getBoolean(KEY_AUTO_DOWNLOAD_RECENT, false),
+        autoDownloadRecentCap = prefs.getInt(KEY_AUTO_DOWNLOAD_RECENT_CAP, 50).coerceIn(10, 200),
+        smartDownloadsEnabled = prefs.getBoolean(KEY_SMART_DOWNLOADS, false),
+        smartDownloadBudgetMb = prefs.getInt(KEY_SMART_DOWNLOAD_BUDGET_MB, 500).coerceIn(100, 4000),
+        defaultLyricsProvider = prefs.getString(KEY_DEFAULT_LYRICS_PROVIDER, "AUTO") ?: "AUTO"
     )
 
     fun update(transform: (UserPreferences) -> UserPreferences) {
@@ -54,7 +60,9 @@ class PreferencesRepository(context: Context) {
             it.copy(
                 toleratedGapSec = it.toleratedGapSec.coerceIn(0.5f, 5.0f),
                 lyricsFontScale = com.listen.samebeat.data.model.LyricsFontScaleUtils.clamp(it.lyricsFontScale),
-                eqBassBoost = com.listen.samebeat.playback.EqualizerPresetEngine.clampBassBoost(it.eqBassBoost)
+                eqBassBoost = com.listen.samebeat.playback.EqualizerPresetEngine.clampBassBoost(it.eqBassBoost),
+                autoDownloadRecentCap = it.autoDownloadRecentCap.coerceIn(10, 200),
+                smartDownloadBudgetMb = it.smartDownloadBudgetMb.coerceIn(100, 4000)
             )
         }
         prefs.edit()
@@ -77,6 +85,12 @@ class PreferencesRepository(context: Context) {
                 com.listen.samebeat.playback.EqualizerPresetEngine.encodeLevels(updated.eqBandLevelsMb)
             )
             .putInt(KEY_EQ_BASS_BOOST, updated.eqBassBoost)
+            .putBoolean(KEY_DOWNLOAD_WIFI_ONLY, updated.downloadWifiOnly)
+            .putBoolean(KEY_AUTO_DOWNLOAD_RECENT, updated.autoDownloadRecentlyPlayed)
+            .putInt(KEY_AUTO_DOWNLOAD_RECENT_CAP, updated.autoDownloadRecentCap)
+            .putBoolean(KEY_SMART_DOWNLOADS, updated.smartDownloadsEnabled)
+            .putInt(KEY_SMART_DOWNLOAD_BUDGET_MB, updated.smartDownloadBudgetMb)
+            .putString(KEY_DEFAULT_LYRICS_PROVIDER, updated.defaultLyricsProvider)
             .apply()
         _preferences.value = updated
     }
@@ -118,5 +132,11 @@ class PreferencesRepository(context: Context) {
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_BAND_LEVELS = "eq_band_levels_mb"
         private const val KEY_EQ_BASS_BOOST = "eq_bass_boost"
+        private const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
+        private const val KEY_AUTO_DOWNLOAD_RECENT = "auto_download_recent"
+        private const val KEY_AUTO_DOWNLOAD_RECENT_CAP = "auto_download_recent_cap"
+        private const val KEY_SMART_DOWNLOADS = "smart_downloads"
+        private const val KEY_SMART_DOWNLOAD_BUDGET_MB = "smart_download_budget_mb"
+        private const val KEY_DEFAULT_LYRICS_PROVIDER = "default_lyrics_provider"
     }
 }

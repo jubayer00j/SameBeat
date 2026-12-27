@@ -140,6 +140,7 @@ fun SoloMainShellScreen(
     isSyncingYtm: Boolean,
     likedSongs: List<Track>,
     playlists: List<PlaylistSummary>,
+    subscribedArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
     listenAgain: List<Track>,
     recentlyPlayed: List<Track> = emptyList(),
     localPlaylists: List<com.listen.samebeat.ui.SameBeatViewModel.LocalPlaylistWithTracks> = emptyList(),
@@ -399,6 +400,7 @@ fun SoloMainShellScreen(
                     isSyncingYtm = isSyncingYtm,
                     likedSongs = likedSongs,
                     playlists = playlists,
+                    subscribedArtists = subscribedArtists,
                     localPlaylists = localPlaylists,
                     downloadedTracks = downloadedTracks,
                     isLocalFileReadable = isLocalFileReadable,
@@ -409,6 +411,7 @@ fun SoloMainShellScreen(
                     onPlayTrackNow = onPlayTrackNow,
                     onOpenTrackOptions = { optionsTrack = it },
                     onOpenArtist = onOpenArtist,
+                    onOpenArtistChannel = onOpenArtistChannel,
                     onOpenPlaylist = onOpenPlaylist,
                     onCreateLocalPlaylist = { name -> onCreateLocalPlaylist(name, null) },
                     onCreatePlaylist = { name, desc, sync, privacy, onRes ->
@@ -538,6 +541,8 @@ fun SoloMainShellScreen(
                     showLyricsSheet = true
                     onLoadLyrics(false)
                 },
+                lyricsState = lyricsState,
+                onRequestLyricsPreload = { onLoadLyrics(false) },
                 onOpenSleepTimer = { showSleepTimerSheet = true },
                 onOpenEqualizer = onOpenEqualizer,
                 onToggleAutoplay = onToggleAutoplay,
@@ -1761,6 +1766,7 @@ private fun SoloLibraryTab(
     isSyncingYtm: Boolean,
     likedSongs: List<Track>,
     playlists: List<PlaylistSummary>,
+    subscribedArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
     localPlaylists: List<com.listen.samebeat.ui.SameBeatViewModel.LocalPlaylistWithTracks>,
     downloadedTracks: List<com.listen.samebeat.data.local.DownloadedTrackEntity>,
     isLocalFileReadable: (String) -> Boolean,
@@ -1771,6 +1777,7 @@ private fun SoloLibraryTab(
     onPlayTrackNow: (Track) -> Unit,
     onOpenTrackOptions: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit = {},
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onCreateLocalPlaylist: (String) -> Unit,
     onCreatePlaylist: (
@@ -1844,6 +1851,74 @@ private fun SoloLibraryTab(
                     ytMusicError = ytMusicError,
                     onConnect = onConnectYouTubeMusic
                 )
+            }
+        }
+
+        if (subscribedArtists.isNotEmpty()) {
+            item(key = "library_subscribed_artists") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Artists",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "${subscribedArtists.size} subscribed",
+                            color = SameBeatColors.AuroraCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(subscribedArtists, key = { "lib_artist_${it.channelId}" }) { artist ->
+                            Column(
+                                modifier = Modifier
+                                    .width(84.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenArtistChannel(artist.channelId, artist.name) }
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SameBeatArtwork(
+                                    url = artist.thumbUrl,
+                                    contentDescription = artist.name,
+                                    imageLoader = imageLoader,
+                                    cornerRadius = 999.dp,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.45f), CircleShape)
+                                )
+                                Text(
+                                    text = artist.name,
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (artist.subscriberText.isNotBlank()) {
+                                    Text(
+                                        text = artist.subscriberText,
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

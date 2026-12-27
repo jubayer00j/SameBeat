@@ -1,5 +1,7 @@
 package com.listen.samebeat.ui.components
 
+import androidx.compose.animation.togetherWith
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -109,7 +111,9 @@ fun FullNowPlayingScreen(
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
-    onOpenEqualizer: () -> Unit = {}
+    onOpenEqualizer: () -> Unit = {},
+    lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState = com.listen.samebeat.data.lyrics.LyricsUiState.Idle,
+    onRequestLyricsPreload: () -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -120,6 +124,21 @@ fun FullNowPlayingScreen(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var itemHeightPx by remember { mutableFloatStateOf(0f) }
     var currentTrackMenuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentTrack?.id) {
+        val tid = currentTrack?.id
+        if (!tid.isNullOrBlank()) {
+            val loadedId = when (lyricsState) {
+                is com.listen.samebeat.data.lyrics.LyricsUiState.Found -> lyricsState.lyrics.videoId
+                is com.listen.samebeat.data.lyrics.LyricsUiState.Loading -> lyricsState.videoId
+                is com.listen.samebeat.data.lyrics.LyricsUiState.NotFound -> lyricsState.videoId
+                com.listen.samebeat.data.lyrics.LyricsUiState.Idle -> null
+            }
+            if (loadedId != tid) {
+                onRequestLyricsPreload()
+            }
+        }
+    }
 
     LaunchedEffect(queue, draggingKey) {
         if (draggingKey == null) {
@@ -281,7 +300,20 @@ fun FullNowPlayingScreen(
                     onToggleLike = onToggleSongLike,
                     onArtistClick = onOpenArtist
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            if (currentTrack != null) {
+                item(key = "full_lyrics_strip_card") {
+                    ThreeLineLyricsStripCard(
+                        track = currentTrack,
+                        lyricsState = lyricsState,
+                        positionMs = positionMs,
+                        imageLoader = imageLoader,
+                        onOpenFullLyrics = onOpenLyrics
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
             }
 
             item(key = "full_up_next_header") {
@@ -633,6 +665,259 @@ private fun SoloQueueRow(
                     onClick = { menuExpanded = false; onRemove() }
                 )
             }
+        }
+    }
+}
+
+/**
+ * Sleek 3-line animated lyrics preview card sitting directly under AuroraNowPlayingCard:
+ *  - Previous line (top, faded)
+ *  - Active current line (center, artwork-accent highlight + subtle glow/scale + smooth slide/crossfade)
+ *  - Next line (bottom, faded)
+ * Respects system reduced-motion settings; tapping jumps directly into the full Lyrics sheet.
+ */
+@Composable
+private fun ThreeLineLyricsStripCard(
+    track: Track,
+    lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState,
+    positionMs: Long,
+    imageLoader: ImageLoader,
+    onOpenFullLyrics: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+
+    var rawAccent by remember(track.thumbUrl) { mutableStateOf(SameBeatColors.AuroraCyan) }
+    LaunchedEffect(track.thumbUrl) {
+        val url = track.thumbUrl.takeIf { it.isNotBlank() } ?: run {
+            rawAccent = SameBeatColors.AuroraCyan
+            return@LaunchedEffect
+        }
+        val extracted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val req = coil.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .size(96, 96)
+                    .allowHardware(false)
+                    .build()
+                val res = imageLoader.execute(req) as? coil.request.SuccessResult
+                val bmp = (res?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                val palette = androidx.palette.graphics.Palette.from(bmp).maximumColorCount(12).generate()
+                val rgb = palette.vibrantSwatch?.rgb
+                    ?: palette.lightVibrantSwatch?.rgb
+                    ?: palette.dominantSwatch?.rgb
+                    ?: return@runCatching null
+                val hsl = FloatArray(3)
+                androidx.core.graphics.ColorUtils.colorToHSL(rgb, hsl)
+                hsl[1] = hsl[1].coerceIn(0.45f, 0.90f)
+                hsl[2] = hsl[2].coerceIn(0.60f, 0.78f)
+                Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+            }.getOrNull()
+        }
+        rawAccent = extracted ?: SameBeatColors.AuroraCyan
+    }
+    val accentColor by androidx.compose.animation.animateColorAsState(
+        targetValue = rawAccent,
+        animationSpec = androidx.compose.animation.core.tween(500),
+        label = "lyricsStripAccent"
+    )
+
+    val foundLyrics = (lyricsState as? com.listen.samebeat.data.lyrics.LyricsUiState.Found)
+        ?.lyrics?.takeIf { it.videoId == track.id && it.hasContent }
+
+    if (foundLyrics != null && foundLyrics.isSynced) {
+        val lines = foundLyrics.syncedLines
+        val activeIdx = remember(lines, positionMs, foundLyrics.syncOffsetMs) {
+            com.listen.samebeat.data.lyrics.LyricsParser.findActiveLineIndex(
+                lines = lines,
+                positionMs = (positionMs + foundLyrics.syncOffsetMs).coerceAtLeast(0L)
+            )
+        }
+        val safeCenterIdx = if (activeIdx >= 0) activeIdx else 0
+        val prevText = lines.getOrNull(safeCenterIdx - 1)?.text.orEmpty()
+        val currText = lines.getOrNull(safeCenterIdx)?.text.orEmpty()
+        val nextText = lines.getOrNull(safeCenterIdx + 1)?.text.orEmpty()
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SameBeatColors.SurfaceCard,
+                            accentColor.copy(alpha = 0.08f),
+                            SameBeatColors.SurfaceCard
+                        )
+                    )
+                )
+                .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                .clickable(onClick = onOpenFullLyrics)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LYRICS",
+                    color = accentColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp,
+                    maxLines = 1
+                )
+                Text(
+                    text = "Tap to expand",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+
+            androidx.compose.animation.AnimatedContent(
+                targetState = Triple(prevText, currText, nextText),
+                transitionSpec = {
+                    if (reducedMotion) {
+                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)) togetherWith
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
+                    } else {
+                        (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(240)) { it / 3 } +
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))) togetherWith
+                            (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { -it / 3 } +
+                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                    }
+                },
+                label = "threeLineLyricsSlide"
+            ) { (prev, curr, next) ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = prev.ifBlank { " " },
+                        color = SameBeatColors.SecondaryText.copy(alpha = 0.55f),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = curr.ifBlank { "♪" },
+                        color = accentColor,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                if (!reducedMotion) {
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                    )
+                    Text(
+                        text = next.ifBlank { " " },
+                        color = SameBeatColors.SecondaryText.copy(alpha = 0.55f),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    } else if (foundLyrics != null) {
+        val previewLines = remember(foundLyrics.plainText) {
+            foundLyrics.plainText.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(3)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(SameBeatColors.SurfaceCard)
+                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .clickable(onClick = onOpenFullLyrics)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LYRICS",
+                    color = accentColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp,
+                    maxLines = 1
+                )
+                Text(
+                    text = "Tap for full lyrics",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+            previewLines.forEachIndexed { idx, line ->
+                Text(
+                    text = line,
+                    color = if (idx == 0) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
+                    fontSize = if (idx == 0) 13.5.sp else 12.5.sp,
+                    fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    } else {
+        val isLoading = lyricsState is com.listen.samebeat.data.lyrics.LyricsUiState.Loading
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(SameBeatColors.SurfaceCard)
+                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenFullLyrics)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (isLoading) "Loading lyrics..." else "Tap to view lyrics",
+                color = SameBeatColors.SecondaryText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                text = "Lyrics",
+                color = accentColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
         }
     }
 }

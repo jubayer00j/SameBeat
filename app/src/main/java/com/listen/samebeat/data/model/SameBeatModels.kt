@@ -257,7 +257,13 @@ data class UserPreferences(
     val eqEnabled: Boolean = false,
     val eqPreset: String = "Flat",
     val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0),
-    val eqBassBoost: Int = 0
+    val eqBassBoost: Int = 0,
+    val downloadWifiOnly: Boolean = true,
+    val autoDownloadRecentlyPlayed: Boolean = false,
+    val autoDownloadRecentCap: Int = 50,
+    val smartDownloadsEnabled: Boolean = false,
+    val smartDownloadBudgetMb: Int = 500,
+    val defaultLyricsProvider: String = "AUTO"
 )
 
 object LyricsFontScaleUtils {

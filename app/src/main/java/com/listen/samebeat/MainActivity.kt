@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 val artistChannelState by viewModel.artistChannelState.collectAsState()
                 val homeFeedState by viewModel.homeFeedState.collectAsState()
                 val playlists by viewModel.playlists.collectAsState()
+                val subscribedArtists by viewModel.subscribedArtists.collectAsState()
                 val listenAgain by viewModel.listenAgain.collectAsState()
                 val searchQuery by viewModel.searchQuery.collectAsState()
                 val searchHistory by viewModel.searchHistory.collectAsState()
@@ -252,6 +253,7 @@ class MainActivity : ComponentActivity() {
                                     isSyncingYtm = isSyncingYtm,
                                     likedSongs = likedSongs,
                                     playlists = playlists,
+                                    subscribedArtists = subscribedArtists,
                                     listenAgain = listenAgain,
                                     recentlyPlayed = recentlyPlayed,
                                     localPlaylists = localPlaylists,
@@ -507,7 +509,8 @@ class MainActivity : ComponentActivity() {
                                     onSetDownloadStorageType = viewModel::setDownloadStorageType,
                                     onClearAllDownloads = viewModel::clearAllDownloads,
                                     equalizerSummary = if (equalizerState.enabled) equalizerState.preset else "Off",
-                                    onOpenEqualizer = { showEqualizerSheet = true }
+                                    onOpenEqualizer = { showEqualizerSheet = true },
+                                    onTriggerAutoDownloads = viewModel::triggerAutoDownloadsIfEligible
                                 )
                             }
 
