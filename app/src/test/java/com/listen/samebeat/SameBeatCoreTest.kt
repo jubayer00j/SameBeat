@@ -852,7 +852,7 @@ class SameBeatCoreTest {
         assertEquals("Off", offState.compactLabel())
 
         val eotState = com.listen.samebeat.playback.SleepTimerState(
-            mode = com.listen.samebeat.playback.SleepTimerMode.EndOfTrack
+            mode = com.listen.samebeat.playback.SleepTimerMode.EndOfTrack("track_1")
         )
         assertTrue(eotState.isActive)
         assertEquals("End of track", eotState.compactLabel())
@@ -861,9 +861,9 @@ class SameBeatCoreTest {
     @Test
     fun soloQueueManager_handlesQueueOpsAndSeamlessRoomHandoffPayload() {
         val mgr = com.listen.samebeat.playback.SoloQueueManager
-        val t1 = com.listen.samebeat.data.model.Track(id = "s1", title = "Song 1", durationMs = 240_000L)
-        val t2 = com.listen.samebeat.data.model.Track(id = "s2", title = "Song 2", durationMs = 200_000L)
-        val t3 = com.listen.samebeat.data.model.Track(id = "s3", title = "Song 3", durationMs = 180_000L)
+        val t1 = com.listen.samebeat.data.model.Track(id = "s1", title = "Song 1", durationMs = 240_000L, queueRowId = "r1")
+        val t2 = com.listen.samebeat.data.model.Track(id = "s2", title = "Song 2", durationMs = 200_000L, queueRowId = "r2")
+        val t3 = com.listen.samebeat.data.model.Track(id = "s3", title = "Song 3", durationMs = 180_000L, queueRowId = "r3")
 
         var state = com.listen.samebeat.playback.SoloPlaybackState()
         // Adding to empty solo player starts playing immediately
@@ -1225,5 +1225,118 @@ class SameBeatCoreTest {
         val emptyAutoplay = mgr.applyAutoplayTracks(finishedSolo, listOf(t1, t2))
         assertFalse(emptyAutoplay.isPlaying)
         assertEquals("t1", emptyAutoplay.currentTrack?.id)
+    }
+
+    @Test
+    fun hostSyncGuard_resyncsStaleHostInsteadOfRewindingRoom() {
+        val guard = com.listen.samebeat.playback.HostSyncGuard
+        // Host paused locally via sleep timer at 60s, room kept playing to 92s -> must resync local, NOT push 60s
+        assertEquals(
+            com.listen.samebeat.playback.HostSyncGuard.HostHeartbeatAction.RESYNC_HOST_TO_ROOM,
+            guard.decideHostHeartbeatAction(
+                roomIsPlaying = true,
+                localPositionMs = 60_000L,
+                expectedRoomPositionMs = 92_000L
+            )
+        )
+        // Normal playback within threshold (local 91s vs expected 92s) -> safe to push local position
+        assertEquals(
+            com.listen.samebeat.playback.HostSyncGuard.HostHeartbeatAction.PUSH_LOCAL_POSITION,
+            guard.decideHostHeartbeatAction(
+                roomIsPlaying = true,
+                localPositionMs = 91_000L,
+                expectedRoomPositionMs = 92_000L
+            )
+        )
+        // Room paused -> pushing local position is allowed
+        assertEquals(
+            com.listen.samebeat.playback.HostSyncGuard.HostHeartbeatAction.PUSH_LOCAL_POSITION,
+            guard.decideHostHeartbeatAction(
+                roomIsPlaying = false,
+                localPositionMs = 60_000L,
+                expectedRoomPositionMs = 92_000L
+            )
+        )
+    }
+
+    @Test
+    fun sleepTimerEndOfTrack_firesOnlyOnBoundTrackNaturalEndAndCancelsOnMidSongSkip() {
+        val math = com.listen.samebeat.playback.SleepTimerMath
+        val mode = com.listen.samebeat.playback.SleepTimerMode.EndOfTrack(boundTrackKey = "songA")
+
+        // Mid-song remote skip from songA (at 60s of 210s) to songB -> CANCEL, do NOT pause!
+        assertEquals(
+            com.listen.samebeat.playback.EndOfTrackTransitionAction.CANCEL_TRACK_CHANGED,
+            math.decideEndOfTrackAction(
+                mode = mode,
+                previousTrackKey = "songA",
+                newTrackKey = "songB",
+                isNaturalPlaybackEnd = false,
+                previousPositionMs = 60_000L,
+                previousDurationMs = 210_000L
+            )
+        )
+
+        // Natural playback end (STATE_ENDED) of bound songA -> FIRE_PAUSE
+        assertEquals(
+            com.listen.samebeat.playback.EndOfTrackTransitionAction.FIRE_PAUSE,
+            math.decideEndOfTrackAction(
+                mode = mode,
+                previousTrackKey = "songA",
+                newTrackKey = null,
+                isNaturalPlaybackEnd = true
+            )
+        )
+
+        // Room auto-advances from songA to songB when songA is within 2s of its end -> FIRE_PAUSE
+        assertEquals(
+            com.listen.samebeat.playback.EndOfTrackTransitionAction.FIRE_PAUSE,
+            math.decideEndOfTrackAction(
+                mode = mode,
+                previousTrackKey = "songA",
+                newTrackKey = "songB",
+                isNaturalPlaybackEnd = false,
+                previousPositionMs = 208_500L,
+                previousDurationMs = 210_000L
+            )
+        )
+
+        // Natural end of an unrelated track does NOT fire for songA's bound timer
+        assertEquals(
+            com.listen.samebeat.playback.EndOfTrackTransitionAction.NONE,
+            math.decideEndOfTrackAction(
+                mode = mode,
+                previousTrackKey = "songB",
+                newTrackKey = null,
+                isNaturalPlaybackEnd = true
+            )
+        )
+    }
+
+    @Test
+    fun queueUndoBuffer_mergesRemovedAndClearedRowsWithoutClobberingConcurrentAdditions() {
+        val buffer = com.listen.samebeat.data.model.QueueUndoBuffer(windowMs = 5_000L)
+        val t1 = com.listen.samebeat.data.model.Track(id = "v1", title = "Song 1", queueRowId = "r1")
+        val t2a = com.listen.samebeat.data.model.Track(id = "v2", title = "Song 2", queueRowId = "r2a")
+        val t2b = com.listen.samebeat.data.model.Track(id = "v2", title = "Song 2", queueRowId = "r2b")
+        val addedByB = com.listen.samebeat.data.model.Track(id = "v3", title = "Added By Friend", queueRowId = "r3")
+        val addedDupVideoId = com.listen.samebeat.data.model.Track(id = "v2", title = "Song 2", queueRowId = "r2c")
+
+        // 1) Remove-undo: A removes t2a at index 1 from [t1, t2a, t2b]; B adds addedByB -> [t1, t2b, addedByB]
+        val t0 = 10_000L
+        buffer.recordRemoval(removedTrack = t2a, originalIndex = 1, nowMs = t0)
+        val afterRemoveUndo = buffer.consumeAndMerge(
+            currentQueue = listOf(t1, t2b, addedByB),
+            nowMs = t0 + 2_000L
+        )
+        assertEquals(listOf("r1", "r2a", "r2b", "r3"), afterRemoveUndo?.map { it.queueRowId })
+
+        // 2) Clear-undo: A clears [t1, t2a]; B adds addedByB and addedDupVideoId (same videoId v2, new rowId r2c)
+        buffer.recordClear(clearedTracks = listOf(t1, t2a), nowMs = t0)
+        val afterClearUndo = buffer.consumeAndMerge(
+            currentQueue = listOf(addedByB, addedDupVideoId),
+            nowMs = t0 + 3_000L
+        )
+        assertEquals(listOf("r1", "r2a", "r3", "r2c"), afterClearUndo?.map { it.queueRowId })
     }
 }
