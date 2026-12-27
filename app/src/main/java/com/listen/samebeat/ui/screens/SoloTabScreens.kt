@@ -605,6 +605,8 @@ fun SoloMainShellScreen(
                 track = currentTrack,
                 lyricsState = lyricsState,
                 positionMs = positionMs,
+                isPlaying = isActuallyPlaying,
+                isBuffering = isBuffering,
                 lyricsFontScale = preferences.lyricsFontScale,
                 imageLoader = imageLoader,
                 onSeek = onSeek,

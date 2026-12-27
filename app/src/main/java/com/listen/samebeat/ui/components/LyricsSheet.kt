@@ -47,18 +47,30 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import com.listen.samebeat.data.lyrics.KaraokeTimingEngine
 import com.listen.samebeat.data.lyrics.LyricLine
 import com.listen.samebeat.data.lyrics.LyricsParser
 import com.listen.samebeat.data.lyrics.LyricsProvider
@@ -88,6 +101,8 @@ fun LyricsBottomSheet(
     track: Track?,
     lyricsState: LyricsUiState,
     positionMs: Long,
+    isPlaying: Boolean = true,
+    isBuffering: Boolean = false,
     lyricsFontScale: Float = 1.0f,
     imageLoader: ImageLoader,
     onSeek: (Long) -> Unit,
@@ -528,10 +543,12 @@ fun LyricsBottomSheet(
                                     lyrics.syncedLines
                                 }
                             }
-                            val adjustedPositionMs = (positionMs + lyrics.syncOffsetMs).coerceAtLeast(0L)
                             SyncedLyricsReader(
                                 lines = displayLines,
-                                positionMs = adjustedPositionMs,
+                                positionMs = positionMs,
+                                syncOffsetMs = lyrics.syncOffsetMs,
+                                isPlaying = isPlaying,
+                                isBuffering = isBuffering,
                                 fontScale = lyricsFontScale,
                                 accentColor = accentColor,
                                 karaokeEnabled = karaokeSweepEnabled,
@@ -667,7 +684,10 @@ private fun LyricsSourceBadge(lyrics: TrackLyrics) {
 fun KaraokeLineText(
     line: LyricLine,
     nextLineStartMs: Long?,
-    adjustedPositionMs: Long,
+    positionMs: Long,
+    syncOffsetMs: Long = 0L,
+    isPlaying: Boolean = true,
+    isBuffering: Boolean = false,
     accentColor: Color,
     karaokeEnabled: Boolean,
     reducedMotion: Boolean,
@@ -693,8 +713,8 @@ fun KaraokeLineText(
         return
     }
 
-    val words = remember(line, nextLineStartMs) {
-        com.listen.samebeat.data.lyrics.KaraokeTimingEngine.resolveWordTimings(
+    val words = remember(line, nextLineStartMs, safeText) {
+        KaraokeTimingEngine.resolveWordTimings(
             line = line,
             nextLineStartMs = nextLineStartMs,
             displayText = safeText
@@ -715,61 +735,156 @@ fun KaraokeLineText(
         return
     }
 
-    val unsungColor = SameBeatColors.PrimaryText.copy(alpha = 0.42f)
-    val sungColor = androidx.compose.ui.graphics.lerp(SameBeatColors.PrimaryText, accentColor, 0.24f)
-    val activePeakColor = androidx.compose.ui.graphics.lerp(SameBeatColors.PrimaryText, accentColor, 0.42f)
-
-    val annotated = androidx.compose.ui.text.buildAnnotatedString {
-        words.forEach { word ->
-            val progress = com.listen.samebeat.data.lyrics.KaraokeTimingEngine.computeWordProgress(
-                word = word,
-                adjustedPositionMs = adjustedPositionMs
+    // Draw-phase-only FloatState: never read during composition so withFrameNanos
+    // triggers zero recompositions and zero text re-layouts per frame.
+    val sweepProgressState = remember(line.timeMs, safeText) { mutableFloatStateOf(0f) }
+    val anchorHolder = remember(line.timeMs, safeText) {
+        object {
+            var anchor = KaraokeTimingEngine.KaraokeClockAnchor(
+                anchorPositionMs = positionMs,
+                anchorRealtimeMs = SystemClock.elapsedRealtime(),
+                isPlaying = isPlaying,
+                isBuffering = isBuffering
             )
-            val style = when {
-                progress <= 0f -> androidx.compose.ui.text.SpanStyle(
-                    color = unsungColor,
-                    fontWeight = FontWeight.SemiBold
-                )
-                progress >= 1f -> androidx.compose.ui.text.SpanStyle(
-                    color = sungColor,
-                    fontWeight = FontWeight.Bold,
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = accentColor.copy(alpha = 0.25f),
-                        offset = androidx.compose.ui.geometry.Offset.Zero,
-                        blurRadius = 6f
-                    )
-                )
-                else -> androidx.compose.ui.text.SpanStyle(
-                    color = androidx.compose.ui.graphics.lerp(unsungColor, activePeakColor, progress),
-                    fontWeight = FontWeight.ExtraBold,
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = accentColor.copy(alpha = 0.72f * progress),
-                        offset = androidx.compose.ui.geometry.Offset.Zero,
-                        blurRadius = 12f
-                    )
-                )
-            }
-            pushStyle(style)
-            append(word.text)
-            pop()
         }
     }
 
-    Text(
-        text = annotated,
-        fontSize = fontSize,
-        lineHeight = lineHeight,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-        textAlign = textAlign,
-        modifier = modifier
-    )
+    // Re-anchor immediately on every position tick, seek, pause/resume, buffering change, or sync offset nudge.
+    SideEffect {
+        val nowMs = SystemClock.elapsedRealtime()
+        val updated = KaraokeTimingEngine.KaraokeClockAnchor(
+            anchorPositionMs = positionMs,
+            anchorRealtimeMs = nowMs,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering
+        )
+        anchorHolder.anchor = updated
+        val snappedPos = KaraokeTimingEngine.computeLivePositionMs(
+            anchor = updated,
+            nowRealtimeMs = nowMs,
+            syncOffsetMs = syncOffsetMs
+        )
+        sweepProgressState.floatValue = KaraokeTimingEngine.computeLineSweepProgress(
+            words = words,
+            adjustedPositionMs = snappedPos,
+            totalCharCount = safeText.length
+        )
+    }
+
+    // Advance continuously with the real audio clock ONLY while actively playing (not paused/buffering).
+    LaunchedEffect(isPlaying, isBuffering, words, safeText, syncOffsetMs) {
+        if (!isPlaying || isBuffering) return@LaunchedEffect
+        while (true) {
+            withFrameNanos {
+                val livePos = KaraokeTimingEngine.computeLivePositionMs(
+                    anchor = anchorHolder.anchor,
+                    nowRealtimeMs = SystemClock.elapsedRealtime(),
+                    syncOffsetMs = syncOffsetMs
+                )
+                sweepProgressState.floatValue = KaraokeTimingEngine.computeLineSweepProgress(
+                    words = words,
+                    adjustedPositionMs = livePos,
+                    totalCharCount = safeText.length
+                )
+            }
+        }
+    }
+
+    var textLayoutResult by remember(safeText, fontSize, lineHeight, maxLines, textAlign) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+
+    val unsungColor = SameBeatColors.PrimaryText.copy(alpha = 0.38f)
+    val highlightColor = lerp(SameBeatColors.PrimaryText, accentColor, 0.32f)
+    // Avoid expensive shadow blur filters on Android < 12 (API < 31) for smooth 60fps on low-end GPUs.
+    val highlightStyle = remember(accentColor) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            TextStyle(
+                shadow = Shadow(
+                    color = accentColor.copy(alpha = 0.30f),
+                    offset = Offset.Zero,
+                    blurRadius = 6f
+                )
+            )
+        } else {
+            TextStyle.Default
+        }
+    }
+
+    Box(modifier = modifier) {
+        // Layer 1 (base): full line rendered once in dimmed text style
+        Text(
+            text = safeText,
+            color = unsungColor,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.Bold,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            modifier = Modifier.fillMaxWidth()
+        )
+        // Layer 2 (highlight): exact same line clipped horizontally per visual line in the draw phase
+        Text(
+            text = safeText,
+            color = highlightColor,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.Bold,
+            style = highlightStyle,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            onTextLayout = { textLayoutResult = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawWithContent {
+                    val progress = sweepProgressState.floatValue
+                    if (progress <= 0f) return@drawWithContent
+                    if (progress >= 1f) {
+                        drawContent()
+                        return@drawWithContent
+                    }
+                    val layout = textLayoutResult
+                    if (layout == null || layout.lineCount <= 1) {
+                        val left = layout?.getLineLeft(0) ?: 0f
+                        val right = layout?.getLineRight(0) ?: size.width
+                        val sweepRight = left + (right - left) * progress
+                        clipRect(left = left, top = 0f, right = sweepRight, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                    } else {
+                        val totalChars = safeText.length
+                        for (lineIdx in 0 until layout.lineCount) {
+                            val lineFrac = KaraokeTimingEngine.computeWrappedLineSweepFraction(
+                                overallProgress = progress,
+                                totalCharCount = totalChars,
+                                lineStartChar = layout.getLineStart(lineIdx),
+                                lineEndChar = layout.getLineEnd(lineIdx)
+                            )
+                            if (lineFrac <= 0f) continue
+                            val left = layout.getLineLeft(lineIdx)
+                            val right = layout.getLineRight(lineIdx)
+                            val top = layout.getLineTop(lineIdx)
+                            val bottom = layout.getLineBottom(lineIdx)
+                            val sweepRight = left + (right - left) * lineFrac
+                            clipRect(left = left, top = top, right = sweepRight, bottom = bottom) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                    }
+                }
+        )
+    }
 }
 
 @Composable
 private fun SyncedLyricsReader(
     lines: List<LyricLine>,
     positionMs: Long,
+    syncOffsetMs: Long = 0L,
+    isPlaying: Boolean = true,
+    isBuffering: Boolean = false,
     fontScale: Float,
     accentColor: Color,
     karaokeEnabled: Boolean,
@@ -785,8 +900,9 @@ private fun SyncedLyricsReader(
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     var isAutoScrollPaused by remember(lines) { mutableStateOf(false) }
 
-    val activeIndex = remember(lines, positionMs) {
-        LyricsParser.findActiveLineIndex(lines, positionMs)
+    val adjustedPositionMs = (positionMs + syncOffsetMs).coerceAtLeast(0L)
+    val activeIndex = remember(lines, adjustedPositionMs) {
+        LyricsParser.findActiveLineIndex(lines, adjustedPositionMs)
     }
 
     // Pause auto-scroll whenever the user drags manually
@@ -865,7 +981,10 @@ private fun SyncedLyricsReader(
                         KaraokeLineText(
                             line = line,
                             nextLineStartMs = lines.getOrNull(index + 1)?.timeMs,
-                            adjustedPositionMs = positionMs,
+                            positionMs = positionMs,
+                            syncOffsetMs = syncOffsetMs,
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
                             accentColor = accentColor,
                             karaokeEnabled = karaokeEnabled,
                             reducedMotion = reducedMotion,

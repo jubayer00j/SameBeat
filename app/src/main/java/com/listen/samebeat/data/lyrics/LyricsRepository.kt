@@ -296,6 +296,87 @@ object KaraokeTimingEngine {
         val span = (word.endMs - word.startMs).coerceAtLeast(1L)
         return ((adjustedPositionMs - word.startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
     }
+
+    /**
+     * Lightweight audio-clock anchor recorded on each playback position update, seek,
+     * pause/resume, buffering change, or track switch. Used by the active karaoke line
+     * inside `withFrameNanos` / draw phase so the sweep glides with the real audio clock
+     * without waiting for coarse polling ticks or triggering parent recomposition.
+     */
+    data class KaraokeClockAnchor(
+        val anchorPositionMs: Long,
+        val anchorRealtimeMs: Long,
+        val isPlaying: Boolean,
+        val isBuffering: Boolean
+    )
+
+    fun computeLivePositionMs(
+        anchor: KaraokeClockAnchor,
+        nowRealtimeMs: Long,
+        syncOffsetMs: Long = 0L
+    ): Long {
+        val elapsed = if (anchor.isPlaying && !anchor.isBuffering) {
+            (nowRealtimeMs - anchor.anchorRealtimeMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        return (anchor.anchorPositionMs + elapsed + syncOffsetMs).coerceAtLeast(0L)
+    }
+
+    /**
+     * Maps the resolved word timings (real YRC / Enhanced LRC / SRV3 or character-weighted
+     * fallback) onto an overall `[0f..1f]` character-space sweep progress for GPU `clipRect`
+     * rendering without rebuilding `AnnotatedString` per frame.
+     */
+    fun computeLineSweepProgress(
+        words: List<LyricWord>,
+        adjustedPositionMs: Long,
+        totalCharCount: Int
+    ): Float {
+        if (words.isEmpty() || totalCharCount <= 0) return 0f
+        if (adjustedPositionMs <= words.first().startMs) return 0f
+        if (adjustedPositionMs >= words.last().endMs) return 1f
+
+        val wordCharsTotal = words.sumOf { it.text.length }.coerceAtLeast(1)
+        var charsBefore = 0
+        for (word in words) {
+            val len = word.text.length
+            when {
+                adjustedPositionMs >= word.endMs -> {
+                    charsBefore += len
+                }
+                adjustedPositionMs <= word.startMs -> {
+                    return (charsBefore.toFloat() / wordCharsTotal.toFloat()).coerceIn(0f, 1f)
+                }
+                else -> {
+                    val wordFrac = computeWordProgress(word, adjustedPositionMs)
+                    val posChars = charsBefore.toFloat() + len.toFloat() * wordFrac
+                    return (posChars / wordCharsTotal.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+        }
+        return 1f
+    }
+
+    /**
+     * Converts overall line sweep progress `[0f..1f]` into the `[0f..1f]` horizontal clip
+     * fraction for a single visual wrapped line spanning `[lineStartChar, lineEndChar)`.
+     */
+    fun computeWrappedLineSweepFraction(
+        overallProgress: Float,
+        totalCharCount: Int,
+        lineStartChar: Int,
+        lineEndChar: Int
+    ): Float {
+        if (totalCharCount <= 0) return 0f
+        val clampedOverall = overallProgress.coerceIn(0f, 1f)
+        val safeStart = lineStartChar.coerceIn(0, totalCharCount)
+        val safeEnd = lineEndChar.coerceIn(safeStart, totalCharCount)
+        val lineLen = safeEnd - safeStart
+        if (lineLen <= 0) return if (clampedOverall >= 1f) 1f else 0f
+        val currentCharPos = clampedOverall * totalCharCount.toFloat()
+        return ((currentCharPos - safeStart.toFloat()) / lineLen.toFloat()).coerceIn(0f, 1f)
+    }
 }
 
 /**

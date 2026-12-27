@@ -365,6 +365,8 @@ fun ActiveRoomScreen(
                 track = room.currentTrack,
                 lyricsState = lyricsState,
                 positionMs = positionMs,
+                isPlaying = isActuallyPlaying,
+                isBuffering = isBuffering,
                 lyricsFontScale = lyricsFontScale,
                 imageLoader = imageLoader,
                 onSeek = onSeek,

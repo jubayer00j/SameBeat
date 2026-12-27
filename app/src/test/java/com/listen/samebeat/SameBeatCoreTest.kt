@@ -2962,4 +2962,61 @@ class SameBeatCoreTest {
         // 3) Encrypted/captcha lyric response returns null without throwing
         assertNull(parser.parseNetEaseLyricResponse("vid3", """{"code":200,"lrc":"blocked","yrc":null}"""))
     }
+
+    @Test
+    fun karaokeClockAnchor_extrapolatesWhilePlayingAndFreezesOnPauseBufferOrSeek() {
+        val engine = com.listen.samebeat.data.lyrics.KaraokeTimingEngine
+
+        // Playing: advances continuously with elapsed realtime + syncOffsetMs
+        val playingAnchor = com.listen.samebeat.data.lyrics.KaraokeTimingEngine.KaraokeClockAnchor(
+            anchorPositionMs = 10_000L,
+            anchorRealtimeMs = 1_000L,
+            isPlaying = true,
+            isBuffering = false
+        )
+        assertEquals(10_250L, engine.computeLivePositionMs(playingAnchor, nowRealtimeMs = 1_250L, syncOffsetMs = 0L))
+        assertEquals(10_750L, engine.computeLivePositionMs(playingAnchor, nowRealtimeMs = 1_250L, syncOffsetMs = 500L))
+        assertEquals(9_750L, engine.computeLivePositionMs(playingAnchor, nowRealtimeMs = 1_250L, syncOffsetMs = -500L))
+
+        // Paused: freezes at anchor position regardless of elapsed realtime
+        val pausedAnchor = playingAnchor.copy(isPlaying = false)
+        assertEquals(10_000L, engine.computeLivePositionMs(pausedAnchor, nowRealtimeMs = 5_000L, syncOffsetMs = 0L))
+
+        // Buffering: freezes at anchor position regardless of elapsed realtime
+        val bufferingAnchor = playingAnchor.copy(isPlaying = true, isBuffering = true)
+        assertEquals(10_000L, engine.computeLivePositionMs(bufferingAnchor, nowRealtimeMs = 5_000L, syncOffsetMs = 0L))
+
+        // Seek: new anchor snaps immediately to the target position
+        val seekAnchor = com.listen.samebeat.data.lyrics.KaraokeTimingEngine.KaraokeClockAnchor(
+            anchorPositionMs = 42_000L,
+            anchorRealtimeMs = 5_000L,
+            isPlaying = true,
+            isBuffering = false
+        )
+        assertEquals(42_000L, engine.computeLivePositionMs(seekAnchor, nowRealtimeMs = 5_000L, syncOffsetMs = 0L))
+        assertEquals(42_120L, engine.computeLivePositionMs(seekAnchor, nowRealtimeMs = 5_120L, syncOffsetMs = 0L))
+    }
+
+    @Test
+    fun karaokeLineSweep_computesWordAwareAndWrappedLineFractions() {
+        val engine = com.listen.samebeat.data.lyrics.KaraokeTimingEngine
+        // 2 words of 5 chars each ("Hello" + "World") with a 500ms pause gap between them
+        val words = listOf(
+            com.listen.samebeat.data.lyrics.LyricWord(startMs = 1_000L, endMs = 2_000L, text = "Hello"),
+            com.listen.samebeat.data.lyrics.LyricWord(startMs = 2_500L, endMs = 3_500L, text = "World")
+        )
+        assertEquals(0f, engine.computeLineSweepProgress(words, 900L, 10), 0.001f)
+        assertEquals(0.25f, engine.computeLineSweepProgress(words, 1_500L, 10), 0.001f)
+        // Inside the pause gap (2000..2500): holds steady at 0.5f
+        assertEquals(0.50f, engine.computeLineSweepProgress(words, 2_250L, 10), 0.001f)
+        // Mid-way through second word: 0.75f
+        assertEquals(0.75f, engine.computeLineSweepProgress(words, 3_000L, 10), 0.001f)
+        assertEquals(1f, engine.computeLineSweepProgress(words, 3_600L, 10), 0.001f)
+
+        // Wrapped 2-line sweep: line 0 = [0, 10), line 1 = [10, 20) over 20 chars
+        assertEquals(0.5f, engine.computeWrappedLineSweepFraction(0.25f, 20, 0, 10), 0.001f)
+        assertEquals(0.0f, engine.computeWrappedLineSweepFraction(0.25f, 20, 10, 20), 0.001f)
+        assertEquals(1.0f, engine.computeWrappedLineSweepFraction(0.75f, 20, 0, 10), 0.001f)
+        assertEquals(0.5f, engine.computeWrappedLineSweepFraction(0.75f, 20, 10, 20), 0.001f)
+    }
 }

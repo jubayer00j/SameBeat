@@ -315,6 +315,8 @@ fun FullNowPlayingScreen(
                         track = currentTrack,
                         lyricsState = lyricsState,
                         positionMs = positionMs,
+                        isPlaying = isActuallyPlaying,
+                        isBuffering = isBuffering,
                         isRomanized = isLyricsRomanized,
                         karaokeSweepEnabled = karaokeSweepEnabled,
                         imageLoader = imageLoader,
@@ -706,6 +708,8 @@ private fun ThreeLineLyricsStripCard(
     track: Track,
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState,
     positionMs: Long,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
     isRomanized: Boolean,
     karaokeSweepEnabled: Boolean,
     imageLoader: ImageLoader,
@@ -938,11 +942,13 @@ private fun ThreeLineLyricsStripCard(
                                     timeMs = 0L,
                                     text = curr
                                 )
-                                val adjustedPos = (positionMs + window.syncOffsetMs).coerceAtLeast(0L)
                                 KaraokeLineText(
                                     line = effectiveLine,
                                     nextLineStartMs = window.nextLineStartMs,
-                                    adjustedPositionMs = adjustedPos,
+                                    positionMs = positionMs,
+                                    syncOffsetMs = window.syncOffsetMs,
+                                    isPlaying = isPlaying,
+                                    isBuffering = isBuffering,
                                     accentColor = accentColor,
                                     karaokeEnabled = karaokeSweepEnabled,
                                     reducedMotion = reducedMotion,
