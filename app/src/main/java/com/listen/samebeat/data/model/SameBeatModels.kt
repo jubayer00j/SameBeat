@@ -33,8 +33,13 @@ data class Track(
     val durationMs: Long = 0L,
     val addedBy: String = "",
     val likesCount: Int = 0,
-    val likedByMe: Boolean = false
-)
+    val likedByMe: Boolean = false,
+    val queueRowId: String = ""
+) {
+    fun withQueueRowId(): Track =
+        if (queueRowId.isNotBlank()) this
+        else copy(queueRowId = "q_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}")
+}
 
 data class RoomMember(
     val uid: String = "",
@@ -183,8 +188,13 @@ object LyricsFontScaleUtils {
     }
 }
 
+sealed class QueueUndoOperation {
+    data class RemoveRow(val removedTrack: Track, val originalIndex: Int) : QueueUndoOperation()
+    data class ClearQueue(val clearedTracks: List<Track>) : QueueUndoOperation()
+}
+
 data class QueueUndoSnapshot(
-    val previousQueue: List<Track>,
+    val operation: QueueUndoOperation,
     val label: String,
     val capturedAtMs: Long = System.currentTimeMillis()
 )
@@ -192,9 +202,17 @@ data class QueueUndoSnapshot(
 class QueueUndoBuffer(private val windowMs: Long = 5_000L) {
     private var snapshot: QueueUndoSnapshot? = null
 
-    fun record(previousQueue: List<Track>, label: String, nowMs: Long = System.currentTimeMillis()): QueueUndoSnapshot {
+    fun recordRemoval(
+        removedTrack: Track,
+        originalIndex: Int,
+        label: String = "Track removed",
+        nowMs: Long = System.currentTimeMillis()
+    ): QueueUndoSnapshot {
         val snap = QueueUndoSnapshot(
-            previousQueue = previousQueue.toList(),
+            operation = QueueUndoOperation.RemoveRow(
+                removedTrack = removedTrack,
+                originalIndex = originalIndex.coerceAtLeast(0)
+            ),
             label = label,
             capturedAtMs = nowMs
         )
@@ -202,13 +220,69 @@ class QueueUndoBuffer(private val windowMs: Long = 5_000L) {
         return snap
     }
 
-    fun consumeIfValid(nowMs: Long = System.currentTimeMillis()): List<Track>? {
+    fun recordClear(
+        clearedTracks: List<Track>,
+        label: String = "Queue cleared",
+        nowMs: Long = System.currentTimeMillis()
+    ): QueueUndoSnapshot {
+        val snap = QueueUndoSnapshot(
+            operation = QueueUndoOperation.ClearQueue(clearedTracks = clearedTracks.toList()),
+            label = label,
+            capturedAtMs = nowMs
+        )
+        snapshot = snap
+        return snap
+    }
+
+    fun record(previousQueue: List<Track>, label: String, nowMs: Long = System.currentTimeMillis()): QueueUndoSnapshot =
+        recordClear(previousQueue, label, nowMs)
+
+    /**
+     * Consumes the pending undo snapshot (if within [windowMs]) and merges it cleanly into
+     * [currentQueue] without clobbering tracks added during the undo window.
+     * Uses `queueRowId` rather than `videoId` so duplicate tracks survive accurately.
+     */
+    fun consumeAndMerge(
+        currentQueue: List<Track>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<Track>? {
         val snap = snapshot ?: return null
         snapshot = null
-        return if (nowMs - snap.capturedAtMs <= windowMs) snap.previousQueue else null
+        if (nowMs - snap.capturedAtMs > windowMs) return null
+        return mergeUndoOperation(snap.operation, currentQueue)
     }
+
+    fun consumeIfValid(nowMs: Long = System.currentTimeMillis()): List<Track>? =
+        consumeAndMerge(currentQueue = emptyList(), nowMs = nowMs)
 
     fun clear() {
         snapshot = null
+    }
+
+    companion object {
+        fun mergeUndoOperation(
+            operation: QueueUndoOperation,
+            currentQueue: List<Track>
+        ): List<Track> = when (operation) {
+            is QueueUndoOperation.RemoveRow -> {
+                val track = operation.removedTrack
+                if (track.queueRowId.isNotBlank() && currentQueue.any { it.queueRowId == track.queueRowId }) {
+                    currentQueue
+                } else {
+                    val mutable = currentQueue.toMutableList()
+                    val targetIdx = operation.originalIndex.coerceIn(0, mutable.size)
+                    mutable.add(targetIdx, track)
+                    mutable
+                }
+            }
+            is QueueUndoOperation.ClearQueue -> {
+                val restored = operation.clearedTracks
+                val restoredRowIds = restored.mapNotNull { it.queueRowId.takeIf(String::isNotBlank) }.toSet()
+                val addedSince = currentQueue.filter { item ->
+                    item.queueRowId.isBlank() || item.queueRowId !in restoredRowIds
+                }
+                restored + addedSince
+            }
+        }
     }
 }

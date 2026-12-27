@@ -50,13 +50,14 @@ object SoloQueueManager {
     }
 
     fun addToQueue(state: SoloPlaybackState, track: Track, playNext: Boolean): SoloPlaybackState {
+        val rowTrack = track.withQueueRowId()
         if (state.currentTrack == null) {
-            return playNow(state, track)
+            return playNow(state, rowTrack)
         }
         val updatedQueue = if (playNext) {
-            listOf(track) + state.queue
+            listOf(rowTrack) + state.queue
         } else {
-            state.queue + track
+            state.queue + rowTrack
         }
         return state.copy(queue = updatedQueue)
     }

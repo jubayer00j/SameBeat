@@ -724,7 +724,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             soloState.value.queue.toList()
         }
         if (currentQueue.isEmpty()) return
-        queueUndoBuffer.record(currentQueue, "Queue cleared")
+        queueUndoBuffer.recordClear(currentQueue, "Queue cleared")
         if (inRoom) {
             container.roomSyncRepository.clearQueue()
         } else {
@@ -785,7 +785,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
-        val taggedTrack = track.copy(addedBy = addedBy)
+        val taggedTrack = track.copy(addedBy = addedBy).withQueueRowId()
         if (activeRoom.value != null) {
             container.roomSyncRepository.addTrackToQueue(
                 track = taggedTrack,
@@ -808,7 +808,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             soloState.value.queue.toList()
         }
         if (index !in currentQueue.indices) return
-        queueUndoBuffer.record(currentQueue, "Track removed")
+        queueUndoBuffer.recordRemoval(
+            removedTrack = currentQueue[index],
+            originalIndex = index,
+            label = "Track removed"
+        )
         if (inRoom) {
             container.roomSyncRepository.removeTrackFromQueueAt(index)
         } else {
@@ -822,11 +826,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun undoLastQueueChange() {
-        val previousQueue = queueUndoBuffer.consumeIfValid() ?: return
-        if (activeRoom.value != null) {
-            container.roomSyncRepository.restoreQueue(previousQueue)
+        val inRoom = activeRoom.value != null
+        val liveQueue = if (inRoom) {
+            activeRoom.value?.queue?.toList().orEmpty()
         } else {
-            container.playbackController.restoreSoloQueue(previousQueue)
+            soloState.value.queue.toList()
+        }
+        val mergedQueue = queueUndoBuffer.consumeAndMerge(liveQueue) ?: return
+        if (inRoom) {
+            container.roomSyncRepository.restoreQueue(mergedQueue)
+        } else {
+            container.playbackController.restoreSoloQueue(mergedQueue)
         }
     }
 

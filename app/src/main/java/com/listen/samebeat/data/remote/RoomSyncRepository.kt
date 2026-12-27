@@ -646,12 +646,12 @@ class RoomSyncRepository(
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
         if (track.id.isBlank() || track.title.isBlank()) return
         val room = _activeRoom.value ?: return
+        val rowTrack = track.withQueueRowId()
         if (room.currentTrack == null) {
-            playTrackNow(track)
+            playTrackNow(rowTrack)
             return
         }
-        val cleaned = room.queue.filterNot { it.id == track.id }
-        val newQueue = if (playNext) listOf(track) + cleaned else cleaned + track
+        val newQueue = if (playNext) listOf(rowTrack) + room.queue else room.queue + rowTrack
         updateQueue(newQueue)
     }
 
@@ -811,8 +811,9 @@ class RoomSyncRepository(
 
     private fun updateQueue(newQueue: List<Track>) {
         val room = _activeRoom.value ?: return
-        _activeRoom.value = room.copy(queue = newQueue)
-        activeRoomRef?.child("queue")?.setValue(newQueue.map { it.toFirebaseMap() })
+        val normalized = newQueue.map { it.withQueueRowId() }
+        _activeRoom.value = room.copy(queue = normalized)
+        activeRoomRef?.child("queue")?.setValue(normalized.map { it.toFirebaseMap() })
     }
 
     private fun attachRoomListener(
@@ -1057,7 +1058,8 @@ class RoomSyncRepository(
             thumbUrl = snap.child("thumbUrl").safeString(),
             durationMs = snap.child("durationMs").safeLong(0L).coerceAtLeast(0L),
             addedBy = snap.child("addedBy").safeString(),
-            likesCount = snap.child("likesCount").safeInt(0).coerceAtLeast(0)
+            likesCount = snap.child("likesCount").safeInt(0).coerceAtLeast(0),
+            queueRowId = snap.child("queueRowId").safeString()
         )
     }
 
@@ -1077,7 +1079,7 @@ class RoomSyncRepository(
         "serverUpdatedAt" to if (useServerTimestamp) ServerValue.TIMESTAMP else serverUpdatedAt,
         "repeatMode" to repeatMode.name,
         "autoplay" to autoplay,
-        "queue" to queue.map { it.toFirebaseMap() },
+        "queue" to queue.map { it.withQueueRowId().toFirebaseMap() },
         "members" to members.associate { it.uid to it.toFirebaseMap() },
         "hostSettings" to hostSettings.toFirebaseMap(),
         "chatMessages" to chatMessages.associate { it.id to it.toFirebaseMap() }
@@ -1090,7 +1092,8 @@ class RoomSyncRepository(
         "thumbUrl" to thumbUrl,
         "durationMs" to durationMs,
         "addedBy" to addedBy,
-        "likesCount" to likesCount
+        "likesCount" to likesCount,
+        "queueRowId" to queueRowId
     )
 
     private fun RoomMember.toFirebaseMap(): Map<String, Any> = mapOf(
