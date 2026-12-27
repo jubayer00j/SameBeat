@@ -126,6 +126,18 @@ object LyricsDefaultProviderPolicy {
         }
         return resolveAutoFallback()
     }
+
+    /**
+     * Determines what [LyricsProvider] should be persisted in Room for a track.
+     * ONLY explicit per-track user selections ([requestedProvider] != null) overwrite
+     * the stored preference. Fetches driven by the global Default setting keep [existingSavedProvider]
+     * (i.e. [LyricsProvider.AUTO] for tracks without an explicit override) so changing Default
+     * later affects future fetches/refreshes.
+     */
+    fun computePersistedPreferredProvider(
+        requestedProvider: LyricsProvider?,
+        existingSavedProvider: LyricsProvider
+    ): LyricsProvider = requestedProvider ?: existingSavedProvider
 }
 
 /**
@@ -640,12 +652,10 @@ class LyricsRepository(
         }
 
         if (resolved != null && resolved.hasContent) {
-            val storedProvider = when {
-                requestedProvider != null -> requestedProvider
-                hasPerTrackOverride -> savedProvider
-                defaultProvider != LyricsProvider.AUTO && resolved.source.matchesProvider(defaultProvider) -> defaultProvider
-                else -> LyricsProvider.AUTO
-            }
+            val storedProvider = LyricsDefaultProviderPolicy.computePersistedPreferredProvider(
+                requestedProvider = requestedProvider,
+                existingSavedProvider = savedProvider
+            )
             val enriched = resolved.copy(
                 preferredProvider = storedProvider,
                 syncOffsetMs = savedOffsetMs
