@@ -918,68 +918,41 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     // --- Two-Way YouTube Music Song Likes & Artist Channel ---
 
+    private val inFlightLikeToggles = java.util.concurrent.ConcurrentHashMap<String, Pair<Track, Boolean>>()
+
     fun toggleSongLike(track: Track) {
         if (track.id.isBlank()) return
         if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
             _snackbarMessage.value = "Connect YouTube Music in Settings to like songs"
             return
         }
-        val previousList = _likedSongs.value
-        val currentlyLiked = previousList.any { it.id == track.id }
-        val targetLiked = !currentlyLiked
+        // Per-track in-flight guard: ignore double-taps while a request for this track is running
+        if (inFlightLikeToggles.containsKey(track.id)) return
 
-        // Optimistic UI update
-        val updatedList = if (targetLiked) {
-            listOf(track) + previousList.filterNot { it.id == track.id }
-        } else {
-            previousList.filterNot { it.id == track.id }
-        }
-        _likedSongs.value = updatedList
+        val existingEntry = _likedSongs.value.firstOrNull { it.id == track.id }
+        val wasLiked = existingEntry != null
+        val targetLiked = !wasLiked
+        inFlightLikeToggles[track.id] = track to targetLiked
+
+        // Optimistic UI update targeting ONLY this track
+        _likedSongs.value = LikedSongsReconciler.applyTrackLikeState(
+            currentList = _likedSongs.value,
+            track = track,
+            liked = targetLiked
+        )
 
         viewModelScope.launch {
             val likedDao = container.database.likedSongDao()
-            runCatching {
-                if (targetLiked) {
-                    likedDao.upsert(
-                        com.listen.samebeat.data.local.LikedSongEntity(
-                            id = track.id,
-                            title = track.title.ifBlank { "Untitled" },
-                            artist = track.artist,
-                            thumbUrl = track.thumbUrl,
-                            durationMs = track.durationMs,
-                            cachedAtMs = System.currentTimeMillis()
-                        )
-                    )
-                } else {
-                    likedDao.deleteById(track.id)
-                }
-            }
-
-            val result = if (targetLiked) {
-                container.innerTubeClient.likeTrack(track.id)
-            } else {
-                container.innerTubeClient.unlikeTrack(track.id)
-            }
-
-            result.onSuccess {
-                _snackbarMessage.value = if (targetLiked) {
-                    "Added \"${track.title}\" to Liked Music"
-                } else {
-                    "Removed \"${track.title}\" from Liked Music"
-                }
-            }.onFailure { err ->
-                // Roll back optimistic state & Room cache
-                _likedSongs.value = previousList
+            try {
                 runCatching {
-                    if (currentlyLiked) {
-                        val orig = previousList.firstOrNull { it.id == track.id } ?: track
+                    if (targetLiked) {
                         likedDao.upsert(
                             com.listen.samebeat.data.local.LikedSongEntity(
-                                id = orig.id,
-                                title = orig.title,
-                                artist = orig.artist,
-                                thumbUrl = orig.thumbUrl,
-                                durationMs = orig.durationMs,
+                                id = track.id,
+                                title = track.title.ifBlank { "Untitled" },
+                                artist = track.artist,
+                                thumbUrl = track.thumbUrl,
+                                durationMs = track.durationMs,
                                 cachedAtMs = System.currentTimeMillis()
                             )
                         )
@@ -987,7 +960,47 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                         likedDao.deleteById(track.id)
                     }
                 }
-                _snackbarMessage.value = err.message ?: "Couldn't sync like with YouTube Music"
+
+                val result = if (targetLiked) {
+                    container.innerTubeClient.likeTrack(track.id)
+                } else {
+                    container.innerTubeClient.unlikeTrack(track.id)
+                }
+
+                result.onSuccess {
+                    _snackbarMessage.value = if (targetLiked) {
+                        "Added \"${track.title}\" to Liked Music"
+                    } else {
+                        "Removed \"${track.title}\" from Liked Music"
+                    }
+                }.onFailure { err ->
+                    // Roll back ONLY this track's like state against the latest live list (never overwrite with stale snapshot)
+                    val restoreTrack = existingEntry ?: track
+                    _likedSongs.value = LikedSongsReconciler.applyTrackLikeState(
+                        currentList = _likedSongs.value,
+                        track = restoreTrack,
+                        liked = wasLiked
+                    )
+                    runCatching {
+                        if (wasLiked) {
+                            likedDao.upsert(
+                                com.listen.samebeat.data.local.LikedSongEntity(
+                                    id = restoreTrack.id,
+                                    title = restoreTrack.title,
+                                    artist = restoreTrack.artist,
+                                    thumbUrl = restoreTrack.thumbUrl,
+                                    durationMs = restoreTrack.durationMs,
+                                    cachedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                        } else {
+                            likedDao.deleteById(track.id)
+                        }
+                    }
+                    _snackbarMessage.value = err.message ?: "Couldn't sync like with YouTube Music"
+                }
+            } finally {
+                inFlightLikeToggles.remove(track.id)
             }
         }
     }
@@ -1521,7 +1534,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             result.onSuccess { catalog ->
                 if (catalog.isFromYouTubeMusic) {
                     if (catalog.likedSongs.isNotEmpty()) {
-                        _likedSongs.value = catalog.likedSongs
+                        _likedSongs.value = LikedSongsReconciler.mergeRefreshWithInFlight(
+                            refreshedList = catalog.likedSongs,
+                            inFlightDesired = inFlightLikeToggles
+                        )
                     }
                     if (catalog.playlists.isNotEmpty()) {
                         _playlists.value = catalog.playlists
@@ -1725,5 +1741,32 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return SameBeatViewModel(container) as T
         }
+    }
+}
+
+/**
+ * Pure per-track optimistic like state & refresh reconciler (unit-tested independently).
+ */
+object LikedSongsReconciler {
+    fun applyTrackLikeState(
+        currentList: List<Track>,
+        track: Track,
+        liked: Boolean
+    ): List<Track> = if (liked) {
+        listOf(track) + currentList.filterNot { it.id == track.id }
+    } else {
+        currentList.filterNot { it.id == track.id }
+    }
+
+    fun mergeRefreshWithInFlight(
+        refreshedList: List<Track>,
+        inFlightDesired: Map<String, Pair<Track, Boolean>>
+    ): List<Track> {
+        if (inFlightDesired.isEmpty()) return refreshedList
+        var result = refreshedList
+        inFlightDesired.forEach { (_, pair) ->
+            result = applyTrackLikeState(result, pair.first, pair.second)
+        }
+        return result
     }
 }
