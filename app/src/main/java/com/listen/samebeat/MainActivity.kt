@@ -157,6 +157,8 @@ class MainActivity : ComponentActivity() {
                 val downloadedTracks by viewModel.downloadedTracks.collectAsState()
                 val completedDownloadIds by viewModel.completedDownloadIds.collectAsState()
                 val downloadingIds by viewModel.downloadingIds.collectAsState()
+                val romanizedTrackIds by viewModel.romanizedTrackIds.collectAsState()
+                val ytmBannerDismissedAtMs by viewModel.ytmBannerDismissedAtMs.collectAsState()
                 val storageSummary by viewModel.storageSummary.collectAsState()
                 var showLeaveRoomChoiceDialog by remember { mutableStateOf(false) }
 
@@ -383,7 +385,11 @@ class MainActivity : ComponentActivity() {
                                     onSelectHomeMoodChip = viewModel::selectHomeMoodChip,
                                     onRefreshHomeFeed = viewModel::refreshHomeFeed,
                                     completedDownloadIds = completedDownloadIds,
-                                    downloadingIds = downloadingIds
+                                    downloadingIds = downloadingIds,
+                                    romanizedTrackIds = romanizedTrackIds,
+                                    onToggleLyricsRomanization = viewModel::toggleLyricsRomanization,
+                                    ytmBannerDismissedAtMs = ytmBannerDismissedAtMs,
+                                    onDismissYtmBanner = viewModel::dismissYtmConnectBanner
                                 )
                             }
 
@@ -468,7 +474,9 @@ class MainActivity : ComponentActivity() {
                                         onToggleSongLike = viewModel::toggleSongLike,
                                         onOpenArtist = viewModel::openArtistForTrack,
                                         completedDownloadIds = completedDownloadIds,
-                                        downloadingIds = downloadingIds
+                                        downloadingIds = downloadingIds,
+                                        romanizedTrackIds = romanizedTrackIds,
+                                        onToggleLyricsRomanization = viewModel::toggleLyricsRomanization
                                     )
                                 }
                             }

@@ -98,12 +98,13 @@ fun LyricsBottomSheet(
     onRestoreManualLyrics: () -> Unit,
     onReplaceManualWithPreview: () -> Unit,
     onSaveManualLyrics: (String) -> Unit,
+    isRomanized: Boolean = false,
+    onToggleRomanized: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isEditingManual by remember(track?.id) { mutableStateOf(false) }
     var manualDraft by remember(track?.id) { mutableStateOf("") }
-    var isRomanized by remember(track?.id) { mutableStateOf(false) }
 
     val selectedProvider = when (lyricsState) {
         is LyricsUiState.Found -> lyricsState.lyrics.preferredProvider
@@ -199,7 +200,7 @@ fun LyricsBottomSheet(
                                 color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
                                 shape = RoundedCornerShape(999.dp)
                             )
-                            .clickable { isRomanized = !isRomanized }
+                            .clickable { onToggleRomanized() }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center
                     ) {

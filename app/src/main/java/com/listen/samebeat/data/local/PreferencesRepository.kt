@@ -18,6 +18,44 @@ class PreferencesRepository(context: Context) {
     private val _preferences = MutableStateFlow(loadPreferences())
     val preferences: StateFlow<UserPreferences> = _preferences.asStateFlow()
 
+    private val _romanizedTrackIds = MutableStateFlow(
+        prefs.getStringSet(KEY_ROMANIZED_TRACK_IDS, emptySet())?.toSet().orEmpty()
+    )
+    val romanizedTrackIds: StateFlow<Set<String>> = _romanizedTrackIds.asStateFlow()
+
+    private val _ytmBannerDismissedAtMs = MutableStateFlow(
+        prefs.getLong(KEY_YTM_BANNER_DISMISSED_AT, 0L)
+    )
+    val ytmBannerDismissedAtMs: StateFlow<Long> = _ytmBannerDismissedAtMs.asStateFlow()
+
+    fun toggleTrackRomanized(videoId: String): Boolean {
+        val clean = videoId.trim()
+        if (clean.isBlank()) return false
+        val current = _romanizedTrackIds.value
+        val nextEnabled = clean !in current
+        val updated = if (nextEnabled) {
+            (current + clean).let { set ->
+                if (set.size > 500) set.drop(set.size - 500).toSet() else set
+            }
+        } else {
+            current - clean
+        }
+        prefs.edit().putStringSet(KEY_ROMANIZED_TRACK_IDS, updated).apply()
+        _romanizedTrackIds.value = updated
+        return nextEnabled
+    }
+
+    fun dismissYtmConnectBanner(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit().putLong(KEY_YTM_BANNER_DISMISSED_AT, nowMs).apply()
+        _ytmBannerDismissedAtMs.value = nowMs
+    }
+
+    fun clearYtmConnectBannerDismissal() {
+        if (_ytmBannerDismissedAtMs.value == 0L) return
+        prefs.edit().putLong(KEY_YTM_BANNER_DISMISSED_AT, 0L).apply()
+        _ytmBannerDismissedAtMs.value = 0L
+    }
+
     private fun loadPreferences(): UserPreferences = UserPreferences(
         displayName = prefs.getString(KEY_DISPLAY_NAME, "Midnight Listener") ?: "Midnight Listener",
         remoteMode = prefs.getBoolean(KEY_REMOTE_MODE, false),
@@ -138,5 +176,32 @@ class PreferencesRepository(context: Context) {
         private const val KEY_SMART_DOWNLOADS = "smart_downloads"
         private const val KEY_SMART_DOWNLOAD_BUDGET_MB = "smart_download_budget_mb"
         private const val KEY_DEFAULT_LYRICS_PROVIDER = "default_lyrics_provider"
+        private const val KEY_ROMANIZED_TRACK_IDS = "romanized_track_ids"
+        private const val KEY_YTM_BANNER_DISMISSED_AT = "ytm_banner_dismissed_at_ms"
+    }
+}
+
+/**
+ * Pure visibility & snooze policy for the animated YT Music Connect banner.
+ */
+object YtmConnectBannerPolicy {
+    const val DEFAULT_SNOOZE_MS: Long = 3L * 24L * 60L * 60_000L // 3 days
+
+    fun shouldShowBanner(
+        status: com.listen.samebeat.data.model.YtMusicStatus,
+        error: String?,
+        dismissedAtMs: Long,
+        nowMs: Long,
+        snoozeDurationMs: Long = DEFAULT_SNOOZE_MS
+    ): Boolean {
+        val hasError = !error.isNullOrBlank()
+        if (status == com.listen.samebeat.data.model.YtMusicStatus.CONNECTED && !hasError) {
+            return false
+        }
+        if (status == com.listen.samebeat.data.model.YtMusicStatus.EXPIRED || hasError) {
+            return true
+        }
+        if (dismissedAtMs <= 0L) return true
+        return (nowMs - dismissedAtMs) >= snoozeDurationMs
     }
 }

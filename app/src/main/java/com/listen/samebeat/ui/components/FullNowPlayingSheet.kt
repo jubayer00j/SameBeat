@@ -113,6 +113,7 @@ fun FullNowPlayingScreen(
     onOpenArtist: (Track) -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState = com.listen.samebeat.data.lyrics.LyricsUiState.Idle,
+    isLyricsRomanized: Boolean = false,
     onRequestLyricsPreload: () -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet()
@@ -313,6 +314,7 @@ fun FullNowPlayingScreen(
                         track = currentTrack,
                         lyricsState = lyricsState,
                         positionMs = positionMs,
+                        isRomanized = isLyricsRomanized,
                         imageLoader = imageLoader,
                         onOpenFullLyrics = onOpenLyrics
                     )
@@ -688,17 +690,21 @@ private fun SoloQueueRow(
 }
 
 /**
- * Sleek 3-line animated lyrics preview card sitting directly under AuroraNowPlayingCard:
- *  - Previous line (top, faded)
- *  - Active current line (center, artwork-accent highlight + subtle glow/scale + smooth slide/crossfade)
- *  - Next line (bottom, faded)
- * Respects system reduced-motion settings; tapping jumps directly into the full Lyrics sheet.
+ * Upgraded 3-line animated lyrics preview card sitting directly under AuroraNowPlayingCard:
+ *  - Ambient artwork-tinted OLED-safe radial/vertical background glow matching Palette accent
+ *  - Active center line: spring pop-out scale (1.0f -> 1.06f), crisp bright foreground text
+ *    with soft accent pill glow, smooth vertical slide + fade-in on line change
+ *  - Previous (top) & upcoming (bottom) lines: fog-blended via 0.86f scale + lightweight
+ *    vertical gradient edge scrims (zero heavy RenderEffect blur — 60fps on Android 8.1)
+ *  - Mirrors LyricsSheet state in real time: provider/custom lyrics, "Aa" romanization, sync offset
+ *  - Respects system reduced motion; tapping opens full LyricsBottomSheet.
  */
 @Composable
 private fun ThreeLineLyricsStripCard(
     track: Track,
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState,
     positionMs: Long,
+    isRomanized: Boolean,
     imageLoader: ImageLoader,
     onOpenFullLyrics: () -> Unit
 ) {
@@ -753,127 +759,271 @@ private fun ThreeLineLyricsStripCard(
         ?.lyrics?.takeIf { it.videoId == track.id && it.hasContent }
 
     if (foundLyrics != null && foundLyrics.isSynced) {
-        val lines = foundLyrics.syncedLines
-        val activeIdx = remember(lines, positionMs, foundLyrics.syncOffsetMs) {
-            com.listen.samebeat.data.lyrics.LyricsParser.findActiveLineIndex(
-                lines = lines,
-                positionMs = (positionMs + foundLyrics.syncOffsetMs).coerceAtLeast(0L)
+        val window = remember(foundLyrics, positionMs, isRomanized) {
+            com.listen.samebeat.data.lyrics.LyricsStripResolver.resolveThreeLineWindow(
+                lyrics = foundLyrics,
+                positionMs = positionMs,
+                isRomanized = isRomanized
             )
         }
-        val safeCenterIdx = if (activeIdx >= 0) activeIdx else 0
-        val prevText = lines.getOrNull(safeCenterIdx - 1)?.text.orEmpty()
-        val currText = lines.getOrNull(safeCenterIdx)?.text.orEmpty()
-        val nextText = lines.getOrNull(safeCenterIdx + 1)?.text.orEmpty()
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            SameBeatColors.SurfaceCard,
-                            accentColor.copy(alpha = 0.08f),
-                            SameBeatColors.SurfaceCard
-                        )
+        // Smooth spring pop-out animation triggered each time the active line advances
+        val popAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+        LaunchedEffect(window.activeIndex, isRomanized, reducedMotion) {
+            if (reducedMotion) {
+                popAnim.snapTo(1f)
+            } else {
+                popAnim.snapTo(0.95f)
+                popAnim.animateTo(
+                    targetValue = 1.06f,
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
                     )
-                )
-                .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-                .clickable(onClick = onOpenFullLyrics)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "LYRICS",
-                    color = accentColor,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
-                    maxLines = 1
-                )
-                Text(
-                    text = "Tap to expand",
-                    color = SameBeatColors.SecondaryText,
-                    fontSize = 11.sp,
-                    maxLines = 1
                 )
             }
+        }
 
-            androidx.compose.animation.AnimatedContent(
-                targetState = Triple(prevText, currText, nextText),
-                transitionSpec = {
-                    if (reducedMotion) {
-                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)) togetherWith
-                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
-                    } else {
-                        (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(240)) { it / 3 } +
-                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))) togetherWith
-                            (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { -it / 3 } +
-                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                    }
-                },
-                label = "threeLineLyricsSlide"
-            ) { (prev, curr, next) ->
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = prev.ifBlank { " " },
-                        color = SameBeatColors.SecondaryText.copy(alpha = 0.55f),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
+        val cardShape = RoundedCornerShape(22.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(SameBeatColors.SurfaceCard)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.20f),
+                            accentColor.copy(alpha = 0.06f),
+                            Color.Transparent
+                        ),
+                        radius = 520f
                     )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            accentColor.copy(alpha = 0.48f),
+                            accentColor.copy(alpha = 0.16f),
+                            SameBeatColors.BorderSubtle
+                        )
+                    ),
+                    shape = cardShape
+                )
+                .clickable(onClick = onOpenFullLyrics)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "LYRICS",
+                            color = accentColor,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            maxLines = 1
+                        )
+                        if (window.isRomanized) {
+                            Text(
+                                text = "Aa",
+                                color = SameBeatColors.AuroraCyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SameBeatColors.AuroraCyan.copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                        if (window.syncOffsetMs != 0L) {
+                            val sec = window.syncOffsetMs / 1000.0
+                            val sign = if (sec > 0) "+" else ""
+                            Text(
+                                text = String.format("%s%.1fs", sign, sec),
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SameBeatColors.ElevatedSurface)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     Text(
-                        text = curr.ifBlank { "♪" },
-                        color = accentColor,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        text = "Tap to expand",
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                }
+
+                // Fog-blended 3-line viewport
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = Triple(window.previousLine, window.currentLine, window.nextLine),
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)) togetherWith
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
+                            } else {
+                                (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(260)) { it / 3 } +
+                                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(240))) togetherWith
+                                    (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { -it / 3 } +
+                                        androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                            }
+                        },
+                        label = "threeLineLyricsSlide"
+                    ) { (prev, curr, next) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            // Top previous line — fogged & gently scaled down
+                            Text(
+                                text = prev.ifBlank { " " },
+                                color = SameBeatColors.SecondaryText.copy(alpha = 0.50f),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = 0.86f
+                                        scaleY = 0.86f
+                                    }
+                            )
+
+                            // Active center line — pop-out scale + soft accent pill glow + bright crisp foreground
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                accentColor.copy(alpha = 0.18f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = curr.ifBlank { "♪" },
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            val s = if (reducedMotion) 1f else popAnim.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                )
+                            }
+
+                            // Bottom upcoming line — fogged & gently scaled down
+                            Text(
+                                text = next.ifBlank { " " },
+                                color = SameBeatColors.SecondaryText.copy(alpha = 0.50f),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = 0.86f
+                                        scaleY = 0.86f
+                                    }
+                            )
+                        }
+                    }
+
+                    // Top fog blend scrim (lightweight OLED-safe gradient mask, zero blur cost)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .graphicsLayer {
-                                if (!reducedMotion) {
-                                    scaleX = 1.02f
-                                    scaleY = 1.02f
-                                }
-                            }
+                            .height(22.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        SameBeatColors.SurfaceCard.copy(alpha = 0.72f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
                     )
-                    Text(
-                        text = next.ifBlank { " " },
-                        color = SameBeatColors.SecondaryText.copy(alpha = 0.55f),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
+
+                    // Bottom fog blend scrim
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        SameBeatColors.SurfaceCard.copy(alpha = 0.72f)
+                                    )
+                                )
+                            )
                     )
                 }
             }
         }
     } else if (foundLyrics != null) {
-        val previewLines = remember(foundLyrics.plainText) {
-            foundLyrics.plainText.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(3)
+        val window = remember(foundLyrics, isRomanized) {
+            com.listen.samebeat.data.lyrics.LyricsStripResolver.resolveThreeLineWindow(
+                lyrics = foundLyrics,
+                positionMs = 0L,
+                isRomanized = isRomanized
+            )
         }
+        val previewLines = listOf(window.previousLine, window.currentLine, window.nextLine)
+            .filter { it.isNotBlank() }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(22.dp))
                 .background(SameBeatColors.SurfaceCard)
-                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(20.dp))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(accentColor.copy(alpha = 0.12f), Color.Transparent),
+                        radius = 480f
+                    )
+                )
+                .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
                 .clickable(onClick = onOpenFullLyrics)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -883,14 +1033,32 @@ private fun ThreeLineLyricsStripCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "LYRICS",
-                    color = accentColor,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
-                    maxLines = 1
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "LYRICS",
+                        color = accentColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        maxLines = 1
+                    )
+                    if (window.isRomanized) {
+                        Text(
+                            text = "Aa",
+                            color = SameBeatColors.AuroraCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(SameBeatColors.AuroraCyan.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 Text(
                     text = "Tap for full lyrics",
                     color = SameBeatColors.SecondaryText,
@@ -901,8 +1069,8 @@ private fun ThreeLineLyricsStripCard(
             previewLines.forEachIndexed { idx, line ->
                 Text(
                     text = line,
-                    color = if (idx == 0) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
-                    fontSize = if (idx == 0) 13.5.sp else 12.5.sp,
+                    color = if (idx == 0) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText.copy(alpha = 0.65f),
+                    fontSize = if (idx == 0) 13.5.sp else 12.sp,
                     fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

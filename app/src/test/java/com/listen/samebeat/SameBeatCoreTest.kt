@@ -2546,4 +2546,112 @@ class SameBeatCoreTest {
         )
         assertEquals(listOf("autoOther"), pruned.map { it.videoId })
     }
+
+    @Test
+    fun lyricsStripResolver_appliesSyncOffsetAndRomanizationConsistently() {
+        val synced = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = "song_bn",
+            syncedLines = listOf(
+                com.listen.samebeat.data.lyrics.LyricLine(1000L, "তোমার চোখে"),
+                com.listen.samebeat.data.lyrics.LyricLine(5000L, "স্বপ্ন দেখি"),
+                com.listen.samebeat.data.lyrics.LyricLine(9000L, "প্রতিদিন")
+            ),
+            plainText = "",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC,
+            syncOffsetMs = 1500L
+        )
+
+        // At positionMs = 4000ms + 1500ms offset = 5500ms -> line index 1 ("স্বপ্ন দেখি") is active
+        val original = com.listen.samebeat.data.lyrics.LyricsStripResolver.resolveThreeLineWindow(
+            lyrics = synced,
+            positionMs = 4000L,
+            isRomanized = false
+        )
+        assertEquals(1, original.activeIndex)
+        assertEquals("তোমার চোখে", original.previousLine)
+        assertEquals("স্বপ্ন দেখি", original.currentLine)
+        assertEquals("প্রতিদিন", original.nextLine)
+        assertEquals(1500L, original.syncOffsetMs)
+        assertFalse(original.isRomanized)
+
+        // With Romanization ON, all 3 lines are romanized with exact same active index & sync offset
+        val romanized = com.listen.samebeat.data.lyrics.LyricsStripResolver.resolveThreeLineWindow(
+            lyrics = synced,
+            positionMs = 4000L,
+            isRomanized = true,
+            romanizeLine = { text -> "ROM:$text" }
+        )
+        assertEquals(1, romanized.activeIndex)
+        assertEquals("ROM:তোমার চোখে", romanized.previousLine)
+        assertEquals("ROM:স্বপ্ন দেখি", romanized.currentLine)
+        assertEquals("ROM:প্রতিদিন", romanized.nextLine)
+        assertTrue(romanized.isRomanized)
+
+        // With negative offset (-2000ms) at 5500ms -> adjusted 3500ms -> line index 0 is active
+        val nudgedBack = com.listen.samebeat.data.lyrics.LyricsStripResolver.resolveThreeLineWindow(
+            lyrics = synced.copy(syncOffsetMs = -2000L),
+            positionMs = 5500L,
+            isRomanized = false
+        )
+        assertEquals(0, nudgedBack.activeIndex)
+        assertEquals("", nudgedBack.previousLine)
+        assertEquals("তোমার চোখে", nudgedBack.currentLine)
+        assertEquals("স্বপ্ন দেখি", nudgedBack.nextLine)
+    }
+
+    @Test
+    fun ytmConnectBannerPolicy_autoHidesOnConnectSnoozesOnDismissAndShowsOnExpired() {
+        val policy = com.listen.samebeat.data.local.YtmConnectBannerPolicy
+        val snooze = policy.DEFAULT_SNOOZE_MS
+
+        // New disconnected user -> show banner
+        assertTrue(
+            policy.shouldShowBanner(
+                status = com.listen.samebeat.data.model.YtMusicStatus.DISCONNECTED,
+                error = null,
+                dismissedAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+
+        // Dismissed recently -> hidden during snooze window
+        assertFalse(
+            policy.shouldShowBanner(
+                status = com.listen.samebeat.data.model.YtMusicStatus.DISCONNECTED,
+                error = null,
+                dismissedAtMs = 10_000L,
+                nowMs = 10_000L + snooze - 1_000L
+            )
+        )
+
+        // After snooze window expires -> re-shows if still disconnected
+        assertTrue(
+            policy.shouldShowBanner(
+                status = com.listen.samebeat.data.model.YtMusicStatus.DISCONNECTED,
+                error = null,
+                dismissedAtMs = 10_000L,
+                nowMs = 10_000L + snooze
+            )
+        )
+
+        // Connected without error -> ALWAYS hidden immediately
+        assertFalse(
+            policy.shouldShowBanner(
+                status = com.listen.samebeat.data.model.YtMusicStatus.CONNECTED,
+                error = null,
+                dismissedAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+
+        // Expired session -> ALWAYS shown even if previously dismissed
+        assertTrue(
+            policy.shouldShowBanner(
+                status = com.listen.samebeat.data.model.YtMusicStatus.EXPIRED,
+                error = null,
+                dismissedAtMs = 9_999L,
+                nowMs = 10_000L
+            )
+        )
+    }
 }

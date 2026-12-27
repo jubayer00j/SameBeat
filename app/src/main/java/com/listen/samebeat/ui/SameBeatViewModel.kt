@@ -196,6 +196,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _lyricsState = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
+    val romanizedTrackIds: StateFlow<Set<String>> = container.preferencesRepository.romanizedTrackIds
+    val ytmBannerDismissedAtMs: StateFlow<Long> = container.preferencesRepository.ytmBannerDismissedAtMs
+
+    fun toggleLyricsRomanization(videoId: String) {
+        container.preferencesRepository.toggleTrackRomanized(videoId)
+    }
+
+    fun dismissYtmConnectBanner() {
+        container.preferencesRepository.dismissYtmConnectBanner()
+    }
+
     private val _playlistDetailState = MutableStateFlow<PlaylistDetailState?>(null)
     val playlistDetailState: StateFlow<PlaylistDetailState?> = _playlistDetailState.asStateFlow()
 
@@ -1847,6 +1858,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun onYouTubeMusicCookiesCaptured(cookieHeader: String): Boolean {
         val saved = container.secureCookieStore.saveFromCookieHeader(cookieHeader)
         if (saved) {
+            container.preferencesRepository.clearYtmConnectBannerDismissal()
             _ytMusicError.value = null
             _ytSectionNotes.value = emptyMap()
             _snackbarMessage.value = "YouTube Music: Connected"

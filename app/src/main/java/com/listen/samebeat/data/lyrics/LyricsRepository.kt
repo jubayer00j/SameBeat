@@ -129,6 +129,62 @@ object LyricsDefaultProviderPolicy {
 }
 
 /**
+ * Shared effective 3-line lyrics window mirrored between LyricsSheet and ThreeLineLyricsStripCard.
+ */
+data class EffectiveThreeLineLyrics(
+    val activeIndex: Int,
+    val previousLine: String,
+    val currentLine: String,
+    val nextLine: String,
+    val isSynced: Boolean,
+    val isRomanized: Boolean,
+    val syncOffsetMs: Long
+)
+
+/**
+ * Pure helper (unit-tested independently) that computes the active 3-line lyrics window
+ * consistently applying saved per-track syncOffsetMs and Romanization ("Aa") toggle.
+ */
+object LyricsStripResolver {
+    fun resolveThreeLineWindow(
+        lyrics: TrackLyrics,
+        positionMs: Long,
+        isRomanized: Boolean,
+        romanizeLine: (String) -> String = LyricsRomanizer::romanizeText
+    ): EffectiveThreeLineLyrics {
+        if (lyrics.isSynced) {
+            val adjustedPos = (positionMs + lyrics.syncOffsetMs).coerceAtLeast(0L)
+            val activeIdx = LyricsParser.findActiveLineIndex(lyrics.syncedLines, adjustedPos)
+            val safeIdx = if (activeIdx >= 0) activeIdx else 0
+            val rawPrev = lyrics.syncedLines.getOrNull(safeIdx - 1)?.text.orEmpty()
+            val rawCurr = lyrics.syncedLines.getOrNull(safeIdx)?.text.orEmpty()
+            val rawNext = lyrics.syncedLines.getOrNull(safeIdx + 1)?.text.orEmpty()
+            return EffectiveThreeLineLyrics(
+                activeIndex = safeIdx,
+                previousLine = if (isRomanized && rawPrev.isNotBlank()) romanizeLine(rawPrev) else rawPrev,
+                currentLine = if (isRomanized && rawCurr.isNotBlank()) romanizeLine(rawCurr) else rawCurr,
+                nextLine = if (isRomanized && rawNext.isNotBlank()) romanizeLine(rawNext) else rawNext,
+                isSynced = true,
+                isRomanized = isRomanized,
+                syncOffsetMs = lyrics.syncOffsetMs
+            )
+        } else {
+            val nonEmpty = lyrics.plainText.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(3)
+            val mapped = if (isRomanized) nonEmpty.map { romanizeLine(it) } else nonEmpty
+            return EffectiveThreeLineLyrics(
+                activeIndex = 0,
+                previousLine = mapped.getOrNull(0).orEmpty(),
+                currentLine = mapped.getOrNull(1).orEmpty(),
+                nextLine = mapped.getOrNull(2).orEmpty(),
+                isSynced = false,
+                isRomanized = isRomanized,
+                syncOffsetMs = lyrics.syncOffsetMs
+            )
+        }
+    }
+}
+
+/**
  * Pure Kotlin parser & sanitizer for LRC timestamps, YouTube XML/TTML/VTT captions,
  * and YouTube title noise stripping (supporting English, Banglish, Hindi, and Bengali script).
  */

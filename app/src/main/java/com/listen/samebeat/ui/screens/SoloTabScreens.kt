@@ -3,6 +3,7 @@ package com.listen.samebeat.ui.screens
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
@@ -243,7 +245,11 @@ fun SoloMainShellScreen(
     searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
     onOpenEqualizer: () -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
-    downloadingIds: Set<String> = emptySet()
+    downloadingIds: Set<String> = emptySet(),
+    romanizedTrackIds: Set<String> = emptySet(),
+    onToggleLyricsRomanization: (String) -> Unit = {},
+    ytmBannerDismissedAtMs: Long = 0L,
+    onDismissYtmBanner: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var showFullNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -373,7 +379,14 @@ fun SoloMainShellScreen(
                     homeFeedState = homeFeedState,
                     onSelectHomeMoodChip = onSelectHomeMoodChip,
                     completedDownloadIds = completedDownloadIds,
-                    downloadingIds = downloadingIds
+                    downloadingIds = downloadingIds,
+                    showYtmConnectBanner = com.listen.samebeat.data.local.YtmConnectBannerPolicy.shouldShowBanner(
+                        status = ytMusicStatus,
+                        error = ytMusicError,
+                        dismissedAtMs = ytmBannerDismissedAtMs,
+                        nowMs = System.currentTimeMillis()
+                    ),
+                    onDismissYtmBanner = onDismissYtmBanner
                 )
             }
 
@@ -432,7 +445,14 @@ fun SoloMainShellScreen(
                     onRetryDownload = onRetryDownload,
                     onDeleteDownload = onDeleteDownload,
                     completedDownloadIds = completedDownloadIds,
-                    downloadingIds = downloadingIds
+                    downloadingIds = downloadingIds,
+                    showYtmConnectBanner = com.listen.samebeat.data.local.YtmConnectBannerPolicy.shouldShowBanner(
+                        status = ytMusicStatus,
+                        error = ytMusicError,
+                        dismissedAtMs = ytmBannerDismissedAtMs,
+                        nowMs = System.currentTimeMillis()
+                    ),
+                    onDismissYtmBanner = onDismissYtmBanner
                 )
             }
 
@@ -554,6 +574,7 @@ fun SoloMainShellScreen(
                     onLoadLyrics(false)
                 },
                 lyricsState = lyricsState,
+                isLyricsRomanized = currentTrack?.id?.let { it in romanizedTrackIds } == true,
                 onRequestLyricsPreload = { onLoadLyrics(false) },
                 onOpenSleepTimer = { showSleepTimerSheet = true },
                 onOpenEqualizer = onOpenEqualizer,
@@ -593,6 +614,8 @@ fun SoloMainShellScreen(
                 onRestoreManualLyrics = onRestoreManualLyrics,
                 onReplaceManualWithPreview = onReplaceManualWithPreview,
                 onSaveManualLyrics = onSaveManualLyrics,
+                isRomanized = currentTrack?.id?.let { it in romanizedTrackIds } == true,
+                onToggleRomanized = { currentTrack?.id?.let(onToggleLyricsRomanization) },
                 onDismiss = { showLyricsSheet = false }
             )
         }
@@ -789,7 +812,9 @@ private fun SoloHomeTab(
     homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
     onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
-    downloadingIds: Set<String> = emptySet()
+    downloadingIds: Set<String> = emptySet(),
+    showYtmConnectBanner: Boolean = false,
+    onDismissYtmBanner: () -> Unit = {}
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
     val liveCode = activeRoom?.code ?: userActiveRoomCode
@@ -1003,13 +1028,18 @@ private fun SoloHomeTab(
                 }
             }
 
-            // YouTube Music Connect / Expired Prompt
-            if (ytMusicStatus != YtMusicStatus.CONNECTED || !ytMusicError.isNullOrBlank()) {
-                item(key = "ytm_connect_card") {
+            // Eye-catching animated YouTube Music Connect / Expired Banner (auto-hides on connect)
+            item(key = "ytm_connect_card") {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showYtmConnectBanner,
+                    enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
+                ) {
                     YouTubeMusicConnectCard(
                         ytMusicStatus = ytMusicStatus,
                         ytMusicError = ytMusicError,
-                        onConnect = onConnectYouTubeMusic
+                        onConnect = onConnectYouTubeMusic,
+                        onDismiss = onDismissYtmBanner
                     )
                 }
             }
@@ -1854,7 +1884,9 @@ private fun SoloLibraryTab(
     onRetryDownload: (com.listen.samebeat.data.local.DownloadedTrackEntity) -> Unit,
     onDeleteDownload: (String) -> Unit,
     completedDownloadIds: Set<String> = emptySet(),
-    downloadingIds: Set<String> = emptySet()
+    downloadingIds: Set<String> = emptySet(),
+    showYtmConnectBanner: Boolean = false,
+    onDismissYtmBanner: () -> Unit = {}
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -1903,12 +1935,17 @@ private fun SoloLibraryTab(
             }
         }
 
-        if (ytMusicStatus != YtMusicStatus.CONNECTED || !ytMusicError.isNullOrBlank()) {
-            item(key = "library_ytm_connect") {
+        item(key = "library_ytm_connect") {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showYtmConnectBanner,
+                enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
+            ) {
                 YouTubeMusicConnectCard(
                     ytMusicStatus = ytMusicStatus,
                     ytMusicError = ytMusicError,
-                    onConnect = onConnectYouTubeMusic
+                    onConnect = onConnectYouTubeMusic,
+                    onDismiss = onDismissYtmBanner
                 )
             }
         }
@@ -2671,62 +2708,211 @@ private fun SoloLibraryTab(
 private fun YouTubeMusicConnectCard(
     ytMusicStatus: YtMusicStatus,
     ytMusicError: String?,
-    onConnect: () -> Unit
+    onConnect: () -> Unit,
+    onDismiss: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
     val isErrorOrExpired = ytMusicStatus == YtMusicStatus.EXPIRED || !ytMusicError.isNullOrBlank()
-    Column(
+    val shimmerOffset = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "ytmBannerShimmer")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 900f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = 3600,
+                    easing = androidx.compose.animation.core.LinearEasing
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+            ),
+            label = "ytmBannerBorderSweep"
+        ).value
+    }
+
+    val cardShape = RoundedCornerShape(20.dp)
+    val borderBrush = if (isErrorOrExpired) {
+        Brush.linearGradient(
+            colors = listOf(
+                SameBeatColors.DangerCoral.copy(alpha = 0.85f),
+                SameBeatColors.AuroraLavender.copy(alpha = 0.45f),
+                SameBeatColors.DangerCoral.copy(alpha = 0.85f)
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                SameBeatColors.AuroraCyan,
+                SameBeatColors.AuroraEmerald,
+                SameBeatColors.AuroraLavender,
+                SameBeatColors.AuroraCyan
+            ),
+            start = androidx.compose.ui.geometry.Offset(shimmerOffset - 450f, 0f),
+            end = androidx.compose.ui.geometry.Offset(shimmerOffset + 450f, 220f)
+        )
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(cardShape)
             .background(SameBeatColors.SurfaceCard)
-            .border(
-                1.dp,
-                if (isErrorOrExpired) SameBeatColors.DangerCoral.copy(alpha = 0.55f)
-                else SameBeatColors.CyanBorder,
-                RoundedCornerShape(18.dp)
-            )
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = when {
-                ytMusicStatus == YtMusicStatus.EXPIRED -> "YouTube Music session expired"
-                !ytMusicError.isNullOrBlank() -> "Couldn't sync YouTube Music"
-                else -> "Connect your YouTube Music"
-            },
-            color = SameBeatColors.PrimaryText,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.5.sp,
-            maxLines = 1
-        )
-        Text(
-            text = ytMusicError ?: "Sign in privately on-device to load your Liked Songs, Playlists, and Listen Again. Cookies never leave your phone.",
-            color = SameBeatColors.SecondaryText,
-            fontSize = 12.sp
-        )
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            SameBeatColors.AuroraCyan.copy(alpha = 0.2f),
-                            SameBeatColors.AuroraEmerald.copy(alpha = 0.2f)
-                        )
-                    )
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        if (isErrorOrExpired) SameBeatColors.DangerCoral.copy(alpha = 0.14f)
+                        else SameBeatColors.AuroraCyan.copy(alpha = 0.14f),
+                        if (isErrorOrExpired) Color.Transparent
+                        else SameBeatColors.AuroraLavender.copy(alpha = 0.08f),
+                        Color.Transparent
+                    ),
+                    radius = 600f
                 )
-                .border(1.dp, SameBeatColors.AuroraCyan, RoundedCornerShape(999.dp))
-                .clickable(onClick = onConnect)
-                .padding(horizontal = 14.dp, vertical = 7.dp)
-        ) {
-            Text(
-                text = if (ytMusicStatus == YtMusicStatus.EXPIRED) "Reconnect YouTube Music" else "Connect YouTube Music",
-                color = SameBeatColors.PrimaryText,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
             )
+            .border(width = 1.4.dp, brush = borderBrush, shape = cardShape)
+            .padding(14.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    SameBeatColors.AuroraCyan.copy(alpha = 0.22f),
+                                    SameBeatColors.AuroraEmerald.copy(alpha = 0.22f),
+                                    SameBeatColors.AuroraLavender.copy(alpha = 0.22f)
+                                )
+                            )
+                        )
+                        .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.55f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = if (isErrorOrExpired) SameBeatColors.DangerCoral else SameBeatColors.AuroraCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = when {
+                            ytMusicStatus == YtMusicStatus.EXPIRED -> "YouTube Music session expired"
+                            !ytMusicError.isNullOrBlank() -> "Couldn't sync YouTube Music"
+                            else -> "Unlock your YouTube Music"
+                        },
+                        color = SameBeatColors.PrimaryText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = ytMusicError
+                            ?: "Connect privately on-device for your personalized Home feed, two-way likes, playlists, and subscribed artists.",
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp
+                    )
+                }
+
+                if (onDismiss != null && !isErrorOrExpired) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss banner",
+                            tint = SameBeatColors.SecondaryText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!isErrorOrExpired) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Home Feed", "2-Way Likes", "Playlists", "Artists").forEach { tag ->
+                        Text(
+                            text = tag,
+                            color = SameBeatColors.PrimaryText.copy(alpha = 0.88f),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SameBeatColors.ElevatedSurface.copy(alpha = 0.9f))
+                                .border(0.75.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Private • Cookies stay on-device",
+                    color = SameBeatColors.SecondaryText.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    SameBeatColors.AuroraCyan,
+                                    SameBeatColors.AuroraEmerald
+                                )
+                            )
+                        )
+                        .clickable(onClick = onConnect)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (ytMusicStatus == YtMusicStatus.EXPIRED) "Reconnect" else "Connect",
+                        color = SameBeatColors.Background,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
     }
 }
