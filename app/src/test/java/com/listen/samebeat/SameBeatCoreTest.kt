@@ -3061,4 +3061,201 @@ class SameBeatCoreTest {
         assertEquals(6_500L, enhancedWords[1].startMs)
         assertEquals(8_000L, enhancedWords[1].endMs)
     }
+
+    @Test
+    fun wordTimingHunt_prefersNetEaseYrcOverYtMusicAndCachesWordTimings() = kotlinx.coroutines.runBlocking {
+        val dao = InMemoryLyricsDao()
+        val calls = java.util.concurrent.CopyOnWriteArrayList<com.listen.samebeat.data.lyrics.LyricsProvider>()
+        val wordLine = com.listen.samebeat.data.lyrics.LyricLine(
+            timeMs = 10_000L,
+            text = "Blinding lights",
+            endTimeMs = 12_000L,
+            words = listOf(
+                com.listen.samebeat.data.lyrics.LyricWord(10_000L, 10_900L, "Blinding "),
+                com.listen.samebeat.data.lyrics.LyricWord(10_900L, 12_000L, "lights")
+            )
+        )
+        val lineOnly = com.listen.samebeat.data.lyrics.LyricLine(
+            timeMs = 10_000L,
+            text = "Blinding lights",
+            endTimeMs = 12_000L,
+            words = emptyList()
+        )
+        val repo = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = dao,
+            suspendProviderFetcher = { provider, videoId, _, _, _ ->
+                calls.add(provider)
+                when (provider) {
+                    com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(videoId, listOf(wordLine), "Blinding lights", com.listen.samebeat.data.lyrics.LyricsSource.NETEASE)
+                    com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_MUSIC ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(videoId, listOf(lineOnly), "Blinding lights", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC)
+                    else -> null
+                }
+            }
+        )
+        val track = com.listen.samebeat.data.model.Track(
+            id = "vid_yrc_1",
+            title = "Blinding Lights",
+            artist = "The Weeknd",
+            durationMs = 200_000L
+        )
+
+        val first = repo.getLyricsResult(track, karaokeSweepEnabled = true)
+        assertNotNull(first.lyrics)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.NETEASE, first.lyrics!!.source)
+        assertTrue(first.lyrics!!.hasWordTimings)
+        assertFalse(calls.contains(com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_MUSIC))
+
+        // Reopen same track -> served instantly from Room cache with word timings intact & zero network calls
+        calls.clear()
+        val cached = repo.getLyricsResult(track, karaokeSweepEnabled = true)
+        assertNotNull(cached.lyrics)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.NETEASE, cached.lyrics!!.source)
+        assertTrue(cached.lyrics!!.hasWordTimings)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun wordTimingHunt_rejectsLineOnlyInPhase1AndFallsBackToYtMusicOrEnhancedLrcOrSrv3() = kotlinx.coroutines.runBlocking {
+        val lineOnly = com.listen.samebeat.data.lyrics.LyricLine(5_000L, "Line only", 8_000L, emptyList())
+        val wordLine = com.listen.samebeat.data.lyrics.LyricLine(
+            5_000L,
+            "Word timed",
+            8_000L,
+            listOf(
+                com.listen.samebeat.data.lyrics.LyricWord(5_000L, 6_000L, "Word "),
+                com.listen.samebeat.data.lyrics.LyricWord(6_000L, 8_000L, "timed")
+            )
+        )
+        val track = com.listen.samebeat.data.model.Track(
+            id = "vid_p2",
+            title = "Test Song",
+            artist = "Artist",
+            durationMs = 180_000L
+        )
+
+        // 1) LRCLIB + Captions only have line-level lyrics -> Phase 1 rejects both -> Phase 2 returns YT Music
+        val repoLineOnly = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = InMemoryLyricsDao(),
+            suspendProviderFetcher = { provider, vid, _, _, _ ->
+                when (provider) {
+                    com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(lineOnly), "Line only", com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB)
+                    com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_CAPTIONS ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(lineOnly), "Line only", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_CAPTIONS)
+                    com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_MUSIC ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(lineOnly), "Line only", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC)
+                    else -> null
+                }
+            }
+        )
+        val resLineOnly = repoLineOnly.getLyricsResult(track, karaokeSweepEnabled = true)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC, resLineOnly.lyrics?.source)
+        assertFalse(resLineOnly.lyrics!!.hasWordTimings)
+
+        // 2) LRCLIB has Enhanced LRC word timings while NetEase misses -> LRCLIB wins Phase 1
+        val repoLrcLib = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = InMemoryLyricsDao(),
+            suspendProviderFetcher = { provider, vid, _, _, _ ->
+                when (provider) {
+                    com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(wordLine), "Word timed", com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB)
+                    com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_CAPTIONS ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(wordLine), "Word timed", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_CAPTIONS)
+                    else -> null
+                }
+            }
+        )
+        val resLrcLib = repoLrcLib.getLyricsResult(track, karaokeSweepEnabled = true)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB, resLrcLib.lyrics?.source)
+        assertTrue(resLrcLib.lyrics!!.hasWordTimings)
+
+        // 3) Only Captions SRV3 has word offsets -> Captions wins Phase 1
+        val repoSrv3 = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = InMemoryLyricsDao(),
+            suspendProviderFetcher = { provider, vid, _, _, _ ->
+                if (provider == com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_CAPTIONS) {
+                    com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(wordLine), "Word timed", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_CAPTIONS)
+                } else null
+            }
+        )
+        val resSrv3 = repoSrv3.getLyricsResult(track, karaokeSweepEnabled = true)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_CAPTIONS, resSrv3.lyrics?.source)
+        assertTrue(resSrv3.lyrics!!.hasWordTimings)
+
+        // 4) All sources fail -> clean null, no hang/crash
+        val repoEmpty = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = InMemoryLyricsDao(),
+            suspendProviderFetcher = { _, _, _, _, _ -> null }
+        )
+        assertNull(repoEmpty.getLyricsResult(track, karaokeSweepEnabled = true).lyrics)
+    }
+
+    @Test
+    fun wordTimingHunt_skipsPhase1WhenKaraokeOffAndUpgradesLatePhase1HitOnTimeout() = kotlinx.coroutines.runBlocking {
+        val lineOnly = com.listen.samebeat.data.lyrics.LyricLine(2_000L, "Hello", 4_000L, emptyList())
+        val wordLine = com.listen.samebeat.data.lyrics.LyricLine(
+            2_000L,
+            "Hello",
+            4_000L,
+            listOf(com.listen.samebeat.data.lyrics.LyricWord(2_000L, 4_000L, "Hello"))
+        )
+        val track = com.listen.samebeat.data.model.Track(
+            id = "vid_toggle",
+            title = "Hello",
+            artist = "Adele",
+            durationMs = 240_000L
+        )
+
+        // 1) Karaoke toggle OFF -> skips Phase 1 completely (YT Music wins with 0 NetEase/LRCLIB/Captions calls)
+        val callsOff = java.util.concurrent.CopyOnWriteArrayList<com.listen.samebeat.data.lyrics.LyricsProvider>()
+        val repoOff = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = InMemoryLyricsDao(),
+            suspendProviderFetcher = { provider, vid, _, _, _ ->
+                callsOff.add(provider)
+                when (provider) {
+                    com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_MUSIC ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(lineOnly), "Hello", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC)
+                    com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(wordLine), "Hello", com.listen.samebeat.data.lyrics.LyricsSource.NETEASE)
+                    else -> null
+                }
+            }
+        )
+        val resOff = repoOff.getLyricsResult(track, karaokeSweepEnabled = false)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC, resOff.lyrics?.source)
+        assertEquals(listOf(com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_MUSIC), callsOff)
+
+        // 2) Phase 1 timeout -> returns Phase 2 YT Music immediately, then late NetEase YRC upgrades in place preserving syncOffset
+        val daoTimeout = InMemoryLyricsDao()
+        val repoTimeout = com.listen.samebeat.data.lyrics.LyricsRepository(
+            lyricsDao = daoTimeout,
+            phase1WordHuntTimeoutMs = 50L,
+            lateUpgradeMaxWaitMs = 500L,
+            suspendProviderFetcher = { provider, vid, _, _, _ ->
+                when (provider) {
+                    com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE -> {
+                        kotlinx.coroutines.delay(130L)
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(wordLine), "Hello", com.listen.samebeat.data.lyrics.LyricsSource.NETEASE)
+                    }
+                    com.listen.samebeat.data.lyrics.LyricsProvider.YOUTUBE_MUSIC ->
+                        com.listen.samebeat.data.lyrics.TrackLyrics(vid, listOf(lineOnly), "Hello", com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC)
+                    else -> null
+                }
+            }
+        )
+        val initial = repoTimeout.getLyricsResult(track, karaokeSweepEnabled = true)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC, initial.lyrics?.source)
+        assertNotNull(initial.pendingLateWordUpgrade)
+
+        // Simulate user nudging sync offset while listening to Phase 2 lyrics
+        repoTimeout.updateSyncOffset(track.id, 500L)
+
+        val upgraded = initial.pendingLateWordUpgrade!!.invoke()
+        assertNotNull(upgraded)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.NETEASE, upgraded!!.source)
+        assertTrue(upgraded.hasWordTimings)
+        assertEquals(500L, upgraded.syncOffsetMs)
+    }
 }

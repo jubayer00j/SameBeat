@@ -420,15 +420,21 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _lyricsState.value = LyricsUiState.Loading(videoId, activeProvider)
-            val result = runCatching {
+            val karaokeEnabled = preferences.value.karaokeSweepEnabled
+            val result = try {
                 container.lyricsRepository.getLyricsResult(
                     track = track,
                     knownDurationMs = durationMs.value,
                     requestedProvider = provider,
                     forceRefresh = forceRefresh,
-                    defaultProvider = defaultProvider
+                    defaultProvider = defaultProvider,
+                    karaokeSweepEnabled = karaokeEnabled
                 )
-            }.getOrNull()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
 
             // Guard against track having changed while fetching
             if (activeCurrentTrack()?.id?.trim() != videoId) return@launch
@@ -442,6 +448,35 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 )
             } else {
                 LyricsUiState.NotFound(videoId, activeProvider)
+            }
+
+            // If Phase 1 word-timing hunt timed out while still in-flight, await its bounded
+            // late upgrade and swap in place without resetting scroll, sync offset, or romanization.
+            val lateUpgrade = result?.pendingLateWordUpgrade ?: return@launch
+            val upgraded = try {
+                lateUpgrade()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@launch
+
+            if (activeCurrentTrack()?.id?.trim() != videoId) return@launch
+            val currentState = _lyricsState.value
+            if (currentState is LyricsUiState.Found) {
+                if (currentState.lyrics.videoId != videoId ||
+                    currentState.isPreviewingOverManual ||
+                    currentState.hasSavedManualLyrics ||
+                    currentState.lyrics.source == com.listen.samebeat.data.lyrics.LyricsSource.MANUAL
+                ) {
+                    return@launch
+                }
+                val liveOffset = currentState.lyrics.syncOffsetMs
+                _lyricsState.value = currentState.copy(
+                    lyrics = upgraded.copy(syncOffsetMs = liveOffset)
+                )
+            } else if (currentState is LyricsUiState.NotFound && currentState.videoId == videoId) {
+                _lyricsState.value = LyricsUiState.Found(lyrics = upgraded)
             }
         }
     }

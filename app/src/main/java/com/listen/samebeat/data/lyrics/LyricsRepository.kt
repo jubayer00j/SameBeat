@@ -7,8 +7,17 @@ import com.google.gson.JsonParser
 import com.listen.samebeat.data.local.CachedLyricsEntity
 import com.listen.samebeat.data.local.LyricsDao
 import com.listen.samebeat.data.model.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,6 +34,8 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 enum class LyricsSource(val label: String) {
@@ -80,6 +91,7 @@ data class TrackLyrics(
     val syncOffsetMs: Long = 0L
 ) {
     val isSynced: Boolean get() = syncedLines.isNotEmpty()
+    val hasWordTimings: Boolean get() = syncedLines.any { it.words.isNotEmpty() }
     val hasContent: Boolean get() = syncedLines.isNotEmpty() || plainText.isNotBlank()
 }
 
@@ -87,7 +99,8 @@ data class LyricsFetchResult(
     val lyrics: TrackLyrics?,
     val isPreviewingOverManual: Boolean = false,
     val hasSavedManualLyrics: Boolean = false,
-    val fallbackNotice: String? = null
+    val fallbackNotice: String? = null,
+    val pendingLateWordUpgrade: (suspend () -> TrackLyrics?)? = null
 )
 
 sealed class LyricsUiState {
@@ -115,12 +128,17 @@ data class CleanedTrackQuery(
 
 /**
  * Pure policy for applying the user's "Default lyrics provider" setting:
- * - [LyricsProvider.AUTO]: runs the standard YT Music-first strict-match waterfall unchanged.
- * - Specific provider (LRCLIB, NetEase, YT Music, Captions): tries that provider FIRST,
- *   falling back to the Auto waterfall only if it returns nothing.
+ * - [LyricsProvider.AUTO]: runs the two-phase Auto pipeline (Phase 1 concurrent word-timing hunt
+ *   across NetEase YRC, LRCLIB Enhanced LRC, and YouTube Captions SRV3 when karaoke sweep is ON,
+ *   followed by Phase 2 default fallback waterfall if no real word timings are found).
+ * - Specific default provider (LRCLIB, NetEase, YT Music, Captions): tries that provider FIRST
+ *   as configured by the user; if it returns nothing, falls back to the Auto pipeline (including
+ *   Phase 1 word-timing hunt when karaoke sweep is ON).
+ * - Explicit per-track overrides (user tapped a provider chip) bypass this policy and query
+ *   only the requested provider directly.
  */
 object LyricsDefaultProviderPolicy {
-    fun resolveWithDefaultProvider(
+    inline fun resolveWithDefaultProvider(
         defaultProvider: LyricsProvider,
         fetchProvider: (LyricsProvider) -> TrackLyrics?,
         resolveAutoFallback: () -> TrackLyrics?
@@ -992,7 +1010,10 @@ object LyricsStrictMatcher {
  */
 class LyricsRepository(
     private val lyricsDao: LyricsDao,
-    private val providerFetcher: ((LyricsProvider, String, CleanedTrackQuery, Long) -> TrackLyrics?)? = null
+    private val providerFetcher: ((LyricsProvider, String, CleanedTrackQuery, Long) -> TrackLyrics?)? = null,
+    private val suspendProviderFetcher: (suspend (LyricsProvider, String, CleanedTrackQuery, Long, Boolean) -> TrackLyrics?)? = null,
+    private val phase1WordHuntTimeoutMs: Long = PHASE1_WORD_HUNT_TIMEOUT_MS,
+    private val lateUpgradeMaxWaitMs: Long = LATE_UPGRADE_MAX_WAIT_MS
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -1003,20 +1024,27 @@ class LyricsRepository(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    private data class AutoResolveOutcome(
+        val lyrics: TrackLyrics?,
+        val pendingLateWordUpgrade: (suspend () -> TrackLyrics?)? = null
+    )
+
     suspend fun getLyrics(
         track: Track,
         knownDurationMs: Long = 0L,
         requestedProvider: LyricsProvider? = null,
         forceRefresh: Boolean = false,
         allowOverwriteManual: Boolean = false,
-        defaultProvider: LyricsProvider = LyricsProvider.AUTO
+        defaultProvider: LyricsProvider = LyricsProvider.AUTO,
+        karaokeSweepEnabled: Boolean = true
     ): TrackLyrics? = getLyricsResult(
         track = track,
         knownDurationMs = knownDurationMs,
         requestedProvider = requestedProvider,
         forceRefresh = forceRefresh,
         allowOverwriteManual = allowOverwriteManual,
-        defaultProvider = defaultProvider
+        defaultProvider = defaultProvider,
+        karaokeSweepEnabled = karaokeSweepEnabled
     ).lyrics
 
     suspend fun getLyricsResult(
@@ -1025,7 +1053,8 @@ class LyricsRepository(
         requestedProvider: LyricsProvider? = null,
         forceRefresh: Boolean = false,
         allowOverwriteManual: Boolean = false,
-        defaultProvider: LyricsProvider = LyricsProvider.AUTO
+        defaultProvider: LyricsProvider = LyricsProvider.AUTO,
+        karaokeSweepEnabled: Boolean = true
     ): LyricsFetchResult = withContext(Dispatchers.IO) {
         val videoId = track.id.trim()
         if (videoId.isBlank()) return@withContext LyricsFetchResult(lyrics = null)
@@ -1051,7 +1080,15 @@ class LyricsRepository(
             // fetch as a non-destructive preview unless allowOverwriteManual == true.
             val cleaned = LyricsParser.cleanTrackQuery(track.title, track.artist)
             val durationSec = ((knownDurationMs.takeIf { it > 0L } ?: track.durationMs) / 1000L).coerceAtLeast(0L)
-            val resolved = fetchByProvider(requestedProvider, videoId, cleaned, durationSec)
+            val outcome = fetchByProvider(
+                provider = requestedProvider,
+                videoId = videoId,
+                cleaned = cleaned,
+                durationSec = durationSec,
+                karaokeSweepEnabled = karaokeSweepEnabled,
+                storedProvider = requestedProvider
+            )
+            val resolved = outcome.lyrics
 
             if (resolved != null && resolved.hasContent) {
                 val enriched = resolved.copy(
@@ -1098,27 +1135,60 @@ class LyricsRepository(
 
         val cleaned = LyricsParser.cleanTrackQuery(track.title, track.artist)
         val durationSec = ((knownDurationMs.takeIf { it > 0L } ?: track.durationMs) / 1000L).coerceAtLeast(0L)
+        val storedProvider = LyricsDefaultProviderPolicy.computePersistedPreferredProvider(
+            requestedProvider = requestedProvider,
+            existingSavedProvider = savedProvider
+        )
+        var pendingLateUpgrade: (suspend () -> TrackLyrics?)? = null
+
         val resolved = if (requestedProvider == null && !hasPerTrackOverride) {
             LyricsDefaultProviderPolicy.resolveWithDefaultProvider(
                 defaultProvider = defaultProvider,
-                fetchProvider = { provider -> fetchByProvider(provider, videoId, cleaned, durationSec) },
-                resolveAutoFallback = { fetchByProvider(LyricsProvider.AUTO, videoId, cleaned, durationSec) }
+                fetchProvider = { provider ->
+                    fetchByProvider(
+                        provider = provider,
+                        videoId = videoId,
+                        cleaned = cleaned,
+                        durationSec = durationSec,
+                        karaokeSweepEnabled = karaokeSweepEnabled,
+                        storedProvider = storedProvider
+                    ).lyrics
+                },
+                resolveAutoFallback = {
+                    val outcome = resolveAuto(
+                        videoId = videoId,
+                        cleaned = cleaned,
+                        durationSec = durationSec,
+                        karaokeSweepEnabled = karaokeSweepEnabled,
+                        storedProvider = storedProvider
+                    )
+                    pendingLateUpgrade = outcome.pendingLateWordUpgrade
+                    outcome.lyrics
+                }
             )
         } else {
-            fetchByProvider(effectiveProvider, videoId, cleaned, durationSec)
+            val outcome = fetchByProvider(
+                provider = effectiveProvider,
+                videoId = videoId,
+                cleaned = cleaned,
+                durationSec = durationSec,
+                karaokeSweepEnabled = karaokeSweepEnabled,
+                storedProvider = storedProvider
+            )
+            pendingLateUpgrade = outcome.pendingLateWordUpgrade
+            outcome.lyrics
         }
 
         if (resolved != null && resolved.hasContent) {
-            val storedProvider = LyricsDefaultProviderPolicy.computePersistedPreferredProvider(
-                requestedProvider = requestedProvider,
-                existingSavedProvider = savedProvider
-            )
             val enriched = resolved.copy(
                 preferredProvider = storedProvider,
                 syncOffsetMs = savedOffsetMs
             )
             cacheLyrics(enriched)
-            return@withContext LyricsFetchResult(lyrics = enriched)
+            return@withContext LyricsFetchResult(
+                lyrics = enriched,
+                pendingLateWordUpgrade = pendingLateUpgrade
+            )
         }
 
         // 3. Fallback: if fetch failed/timed out/no match, keep displaying existing cached lyrics
@@ -1126,11 +1196,15 @@ class LyricsRepository(
             val providerLabel = (requestedProvider ?: effectiveProvider).label
             return@withContext LyricsFetchResult(
                 lyrics = cachedLyrics,
-                fallbackNotice = "No lyrics on $providerLabel — showing saved lyrics"
+                fallbackNotice = "No lyrics on $providerLabel — showing saved lyrics",
+                pendingLateWordUpgrade = pendingLateUpgrade
             )
         }
 
-        LyricsFetchResult(lyrics = null)
+        LyricsFetchResult(
+            lyrics = null,
+            pendingLateWordUpgrade = pendingLateUpgrade
+        )
     }
 
     suspend fun restoreSavedLyrics(videoId: String): TrackLyrics? = withContext(Dispatchers.IO) {
@@ -1144,48 +1218,330 @@ class LyricsRepository(
         lyrics
     }
 
-    private fun fetchByProvider(
+    private suspend fun fetchSingleProvider(
         provider: LyricsProvider,
         videoId: String,
         cleaned: CleanedTrackQuery,
-        durationSec: Long
+        durationSec: Long,
+        strictMode: Boolean = false
     ): TrackLyrics? {
+        suspendProviderFetcher?.let { custom ->
+            return try {
+                custom(provider, videoId, cleaned, durationSec, strictMode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
         providerFetcher?.let { custom ->
-            return runCatching { custom(provider, videoId, cleaned, durationSec) }.getOrNull()
+            return try {
+                custom(provider, videoId, cleaned, durationSec)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
         }
         return when (provider) {
-            LyricsProvider.AUTO -> resolveAuto(videoId, cleaned, durationSec)
-            LyricsProvider.LRCLIB -> runCatching { fetchFromLrcLib(videoId, cleaned, durationSec) }.getOrNull()
-            LyricsProvider.NETEASE -> runCatching { fetchFromNetEase(videoId, cleaned, durationSec) }.getOrNull()
+            LyricsProvider.AUTO -> null
+            LyricsProvider.LRCLIB -> try {
+                fetchFromLrcLib(videoId, cleaned, durationSec, strictMode = strictMode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            LyricsProvider.NETEASE -> try {
+                fetchFromNetEase(videoId, cleaned, durationSec, strictMode = strictMode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             LyricsProvider.YOUTUBE_MUSIC -> if (!videoId.startsWith("http")) {
-                runCatching { fetchFromYouTubeMusic(videoId) }.getOrNull()
+                try {
+                    fetchFromYouTubeMusic(videoId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
             } else null
             LyricsProvider.YOUTUBE_CAPTIONS -> if (!videoId.startsWith("http")) {
-                runCatching { fetchFromYouTubeCaptions(videoId) }.getOrNull()
+                try {
+                    fetchFromYouTubeCaptions(videoId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
             } else null
         }
     }
 
-    private fun resolveAuto(
+    private suspend fun fetchByProvider(
+        provider: LyricsProvider,
         videoId: String,
         cleaned: CleanedTrackQuery,
-        durationSec: Long
+        durationSec: Long,
+        karaokeSweepEnabled: Boolean,
+        storedProvider: LyricsProvider
+    ): AutoResolveOutcome {
+        if (provider == LyricsProvider.AUTO) {
+            // Preserve legacy providerFetcher tests that intercept LyricsProvider.AUTO directly
+            providerFetcher?.let { custom ->
+                val result = try {
+                    custom(LyricsProvider.AUTO, videoId, cleaned, durationSec)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                return AutoResolveOutcome(lyrics = result)
+            }
+            return resolveAuto(
+                videoId = videoId,
+                cleaned = cleaned,
+                durationSec = durationSec,
+                karaokeSweepEnabled = karaokeSweepEnabled,
+                storedProvider = storedProvider
+            )
+        }
+        return AutoResolveOutcome(
+            lyrics = fetchSingleProvider(
+                provider = provider,
+                videoId = videoId,
+                cleaned = cleaned,
+                durationSec = durationSec,
+                strictMode = false
+            )
+        )
+    }
+
+    /**
+     * Two-phase Auto lyrics resolution:
+     *
+     * Phase 1 — Concurrent Word-Timing Hunt (ONLY when [karaokeSweepEnabled] is ON):
+     *   Queries every source that can provide REAL word-level timestamps concurrently with a
+     *   bounded timeout ([phase1WordHuntTimeoutMs]):
+     *     1) NetEase YRC (`yv=1`, strict title + artist + duration ±2s match) — priority 0
+     *     2) LRCLIB Enhanced LRC (`<mm:ss.xx>` word tags, strict match) — priority 1
+     *     3) YouTube Captions SRV3 (`<s t="offset">` word offsets) — priority 2
+     *   Line-only results do NOT count as Phase 1 hits, but are memoized for Phase 2 so no
+     *   duplicate network calls occur.
+     *
+     * Phase 2 — Default Fallback Waterfall (when Phase 1 finds nothing or karaoke toggle is OFF):
+     *   YT Music timed lyrics -> LRCLIB/NetEase strict line match -> YT Music plain -> Captions.
+     *   If Phase 1 timed out while 1+ Phase 1 tasks are still in-flight, attaches a bounded
+     *   [AutoResolveOutcome.pendingLateWordUpgrade] hook so a late word-timed result can upgrade
+     *   the displayed lyrics in place without resetting scroll, sync offset, or romanization.
+     */
+    private suspend fun resolveAuto(
+        videoId: String,
+        cleaned: CleanedTrackQuery,
+        durationSec: Long,
+        karaokeSweepEnabled: Boolean,
+        storedProvider: LyricsProvider
+    ): AutoResolveOutcome {
+        if (!karaokeSweepEnabled) {
+            return AutoResolveOutcome(
+                lyrics = resolveAutoPhase2Fallback(
+                    videoId = videoId,
+                    cleaned = cleaned,
+                    durationSec = durationSec,
+                    memoizedStrictLrcLib = null,
+                    memoizedStrictNetEase = null,
+                    memoizedCaptions = null,
+                    lrcLibAlreadyTried = false,
+                    netEaseAlreadyTried = false,
+                    captionsAlreadyTried = false
+                )
+            )
+        }
+
+        val canQueryCaptions = !videoId.startsWith("http")
+        val totalSources = if (canQueryCaptions) 3 else 2
+        val parentJob = coroutineContext[Job]
+        // Use an independent SupervisorJob so withContext(Dispatchers.IO) can return Phase 2
+        // immediately on Phase 1 timeout, while still cancelling immediately if parentJob cancels.
+        val huntJob = SupervisorJob()
+        val parentCancelHandle = parentJob?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                huntJob.cancel(CancellationException("Parent lyrics job cancelled", cause))
+            }
+        }
+        val huntScope = CoroutineScope(Dispatchers.IO + huntJob)
+        val resultsChannel = Channel<Pair<Int, TrackLyrics?>>(capacity = totalSources)
+
+        fun cleanupHunt() {
+            parentCancelHandle?.dispose()
+            huntScope.cancel()
+            resultsChannel.close()
+        }
+
+        // Track Phase 1 raw outcomes so Phase 2 can reuse already-fetched line-only results
+        val netEaseRaw = AtomicReference<TrackLyrics?>(null)
+        val lrcLibRaw = AtomicReference<TrackLyrics?>(null)
+        val captionsRaw = AtomicReference<TrackLyrics?>(null)
+        val netEaseDone = AtomicBoolean(false)
+
+        huntScope.async {
+            val res = fetchSingleProvider(LyricsProvider.NETEASE, videoId, cleaned, durationSec, strictMode = true)
+            netEaseRaw.set(res)
+            netEaseDone.set(true)
+            resultsChannel.trySend(0 to res?.takeIf { it.hasWordTimings })
+        }
+        huntScope.async {
+            val res = fetchSingleProvider(LyricsProvider.LRCLIB, videoId, cleaned, durationSec, strictMode = true)
+            lrcLibRaw.set(res)
+            resultsChannel.trySend(1 to res?.takeIf { it.hasWordTimings })
+        }
+        if (canQueryCaptions) {
+            huntScope.async {
+                val res = fetchSingleProvider(LyricsProvider.YOUTUBE_CAPTIONS, videoId, cleaned, durationSec, strictMode = true)
+                captionsRaw.set(res)
+                resultsChannel.trySend(2 to res?.takeIf { it.hasWordTimings })
+            }
+        }
+
+        var bestPriority = Int.MAX_VALUE
+        var bestWinner: TrackLyrics? = null
+        var receivedCount = 0
+
+        try {
+            withTimeoutOrNull(phase1WordHuntTimeoutMs) {
+                while (receivedCount < totalSources) {
+                    val (priority, candidate) = resultsChannel.receive()
+                    receivedCount++
+                    if (candidate != null && priority < bestPriority) {
+                        bestPriority = priority
+                        bestWinner = candidate
+                    }
+                    // Early exit as soon as the highest possible priority is decided:
+                    // - NetEase YRC (priority 0) can never be beaten.
+                    // - LRCLIB Enhanced LRC (priority 1) can only be beaten by NetEase; if NetEase finished, return now.
+                    if (bestPriority == 0) break
+                    if (bestPriority == 1 && netEaseDone.get()) break
+                }
+            }
+        } catch (e: CancellationException) {
+            cleanupHunt()
+            throw e
+        }
+
+        if (bestWinner != null) {
+            cleanupHunt()
+            return AutoResolveOutcome(lyrics = bestWinner)
+        }
+
+        val allFinished = receivedCount >= totalSources
+        if (allFinished) {
+            cleanupHunt()
+        }
+
+        // Phase 2: Default fallback waterfall (reusing any Phase 1 results that already completed
+        // without duplicating requests that are still in-flight after a Phase 1 timeout)
+        val phase2Lyrics = try {
+            resolveAutoPhase2Fallback(
+                videoId = videoId,
+                cleaned = cleaned,
+                durationSec = durationSec,
+                memoizedStrictLrcLib = lrcLibRaw.get(),
+                memoizedStrictNetEase = netEaseRaw.get(),
+                memoizedCaptions = captionsRaw.get(),
+                lrcLibAlreadyTried = true,
+                netEaseAlreadyTried = true,
+                captionsAlreadyTried = canQueryCaptions
+            )
+        } catch (e: CancellationException) {
+            cleanupHunt()
+            throw e
+        }
+
+        if (allFinished) {
+            return AutoResolveOutcome(lyrics = phase2Lyrics)
+        }
+
+        // Phase 1 timed out while 1+ tasks are still running: allow a bounded late in-place upgrade
+        // if a real word-timed result arrives shortly after Phase 2 is displayed.
+        val lateUpgrade: suspend () -> TrackLyrics? = {
+            try {
+                var lateBestPriority = Int.MAX_VALUE
+                var lateWinner: TrackLyrics? = null
+                var count = receivedCount
+                withTimeoutOrNull(lateUpgradeMaxWaitMs) {
+                    while (count < totalSources) {
+                        val (priority, candidate) = resultsChannel.receive()
+                        count++
+                        if (candidate != null && priority < lateBestPriority) {
+                            lateBestPriority = priority
+                            lateWinner = candidate
+                        }
+                        if (lateBestPriority == 0) break
+                        if (lateBestPriority == 1 && netEaseDone.get()) break
+                    }
+                }
+                lateWinner?.let { winner ->
+                    // Never overwrite if the user saved manual lyrics or picked an explicit provider meanwhile
+                    val latestCached = runCatching { lyricsDao.getByVideoId(videoId) }.getOrNull()
+                    val latestSource = latestCached?.sourceLabel?.let(LyricsSource::fromLabel)
+                    val latestProvider = LyricsProvider.fromName(latestCached?.preferredProvider)
+                    if (latestSource == LyricsSource.MANUAL) {
+                        null
+                    } else if (latestCached != null && latestProvider != LyricsProvider.AUTO && latestProvider != storedProvider) {
+                        null
+                    } else {
+                        val latestOffset = latestCached?.syncOffsetMs ?: 0L
+                        val enriched = winner.copy(
+                            preferredProvider = storedProvider,
+                            syncOffsetMs = latestOffset
+                        )
+                        cacheLyrics(enriched)
+                        enriched
+                    }
+                }
+            } finally {
+                cleanupHunt()
+            }
+        }
+
+        return AutoResolveOutcome(
+            lyrics = phase2Lyrics,
+            pendingLateWordUpgrade = lateUpgrade
+        )
+    }
+
+    private suspend fun resolveAutoPhase2Fallback(
+        videoId: String,
+        cleaned: CleanedTrackQuery,
+        durationSec: Long,
+        memoizedStrictLrcLib: TrackLyrics?,
+        memoizedStrictNetEase: TrackLyrics?,
+        memoizedCaptions: TrackLyrics?,
+        lrcLibAlreadyTried: Boolean,
+        netEaseAlreadyTried: Boolean,
+        captionsAlreadyTried: Boolean
     ): TrackLyrics? {
         // 1) YouTube Music synced/timed lyrics (ANDROID_MUSIC timedLyricsData)
         val ytm = if (!videoId.startsWith("http")) {
-            runCatching { fetchFromYouTubeMusic(videoId) }.getOrNull()
+            fetchSingleProvider(LyricsProvider.YOUTUBE_MUSIC, videoId, cleaned, durationSec, strictMode = false)
         } else null
         if (ytm != null && ytm.isSynced) return ytm
 
         // 2) LRCLIB or NetEase ONLY if it passes strict matching (title + artist + duration within ±2s)
-        val strictLrcLib = runCatching {
-            fetchFromLrcLib(videoId, cleaned, durationSec, strictMode = true)
-        }.getOrNull()
+        val strictLrcLib = if (lrcLibAlreadyTried) {
+            memoizedStrictLrcLib
+        } else {
+            fetchSingleProvider(LyricsProvider.LRCLIB, videoId, cleaned, durationSec, strictMode = true)
+        }
         if (strictLrcLib != null && strictLrcLib.isSynced) return strictLrcLib
 
-        val strictNetEase = runCatching {
-            fetchFromNetEase(videoId, cleaned, durationSec, strictMode = true)
-        }.getOrNull()
+        val strictNetEase = if (netEaseAlreadyTried) {
+            memoizedStrictNetEase
+        } else {
+            fetchSingleProvider(LyricsProvider.NETEASE, videoId, cleaned, durationSec, strictMode = true)
+        }
         if (strictNetEase != null && strictNetEase.isSynced) return strictNetEase
 
         // 3) YouTube Music unsynced lyrics (right lyrics beats wrong synced lyrics)
@@ -1193,7 +1549,11 @@ class LyricsRepository(
 
         // 4) YouTube Closed Captions fallback
         if (!videoId.startsWith("http")) {
-            val captions = runCatching { fetchFromYouTubeCaptions(videoId) }.getOrNull()
+            val captions = if (captionsAlreadyTried) {
+                memoizedCaptions
+            } else {
+                fetchSingleProvider(LyricsProvider.YOUTUBE_CAPTIONS, videoId, cleaned, durationSec, strictMode = false)
+            }
             if (captions != null && captions.hasContent) return captions
         }
         return null
@@ -1751,6 +2111,8 @@ class LyricsRepository(
         const val DURATION_MATCH_TOLERANCE_SEC = 3L
         const val MIN_SYNC_OFFSET_MS = -15_000L
         const val MAX_SYNC_OFFSET_MS = 15_000L
+        const val PHASE1_WORD_HUNT_TIMEOUT_MS = 4_000L
+        const val LATE_UPGRADE_MAX_WAIT_MS = 6_000L
 
         /**
          * Prefers synced candidates whose duration is within ±3s of [targetDurationSec],

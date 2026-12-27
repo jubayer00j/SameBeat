@@ -544,6 +544,7 @@ fun LyricsBottomSheet(
                                 }
                             }
                             SyncedLyricsReader(
+                                videoId = lyrics.videoId,
                                 lines = displayLines,
                                 positionMs = positionMs,
                                 syncOffsetMs = lyrics.syncOffsetMs,
@@ -879,6 +880,7 @@ fun KaraokeLineText(
 
 @Composable
 private fun SyncedLyricsReader(
+    videoId: String,
     lines: List<LyricLine>,
     positionMs: Long,
     syncOffsetMs: Long = 0L,
@@ -897,7 +899,7 @@ private fun SyncedLyricsReader(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
-    var isAutoScrollPaused by remember(lines) { mutableStateOf(false) }
+    var isAutoScrollPaused by remember(videoId) { mutableStateOf(false) }
 
     val adjustedPositionMs = (positionMs + syncOffsetMs).coerceAtLeast(0L)
     val activeIndex = remember(lines, adjustedPositionMs) {
