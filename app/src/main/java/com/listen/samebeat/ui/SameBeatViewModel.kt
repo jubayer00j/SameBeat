@@ -1401,7 +1401,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private fun startDownloadTrack(track: Track, allowInternalFallback: Boolean) {
         if (track.id.isBlank()) return
         if (!container.offlineDownloadManager.isNetworkAllowedForDownload()) {
-            _snackbarMessage.value = "Wi-Fi only downloads enabled — connect to Wi-Fi or turn it off in Settings"
+            _snackbarMessage.value = WIFI_ONLY_BLOCKED_MSG
             return
         }
         when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback)) {
@@ -1416,10 +1416,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 tracks = listOf(track),
                 allowInternalFallback = allowInternalFallback
             )
-            _snackbarMessage.value = if (queued == 0) {
-                "\"${track.title}\" is already downloaded"
-            } else {
-                "Downloading ${track.title}..."
+            _snackbarMessage.value = when {
+                queued > 0 -> "Downloading ${track.title}..."
+                !container.offlineDownloadManager.isNetworkAllowedForDownload() -> WIFI_ONLY_BLOCKED_MSG
+                else -> "\"${track.title}\" is already downloaded"
             }
         }
     }
@@ -1432,7 +1432,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         val unique = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (unique.isEmpty()) return
         if (!container.offlineDownloadManager.isNetworkAllowedForDownload()) {
-            _snackbarMessage.value = "Wi-Fi only downloads enabled — connect to Wi-Fi or turn it off in Settings"
+            _snackbarMessage.value = WIFI_ONLY_BLOCKED_MSG
             return
         }
         when (container.offlineDownloadManager.resolveTargetStorage(allowInternalFallback)) {
@@ -1449,6 +1449,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             )
             val skipped = unique.size - queued
             _snackbarMessage.value = when {
+                queued == 0 && !container.offlineDownloadManager.isNetworkAllowedForDownload() -> WIFI_ONLY_BLOCKED_MSG
                 queued == 0 -> "All ${unique.size} tracks in $label are already downloaded"
                 skipped > 0 -> "Downloading $queued tracks from $label ($skipped already offline)"
                 else -> "Downloading $queued tracks from $label..."
@@ -1485,6 +1486,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun retryDownload(record: com.listen.samebeat.data.local.DownloadedTrackEntity) {
+        if (!container.offlineDownloadManager.isNetworkAllowedForDownload()) {
+            _snackbarMessage.value = WIFI_ONLY_BLOCKED_MSG
+            return
+        }
         val track = com.listen.samebeat.data.model.Track(
             id = record.videoId,
             title = record.title,
@@ -1499,8 +1504,12 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             }
             is com.listen.samebeat.data.download.StorageResolutionResult.Ready -> Unit
         }
-        container.offlineDownloadManager.retryDownload(record, allowInternalFallback = false)
-        _snackbarMessage.value = "Retrying ${record.title}..."
+        val started = container.offlineDownloadManager.retryDownload(record, allowInternalFallback = false)
+        _snackbarMessage.value = when {
+            started -> "Retrying ${record.title}..."
+            !container.offlineDownloadManager.isNetworkAllowedForDownload() -> WIFI_ONLY_BLOCKED_MSG
+            else -> "Could not retry ${record.title}"
+        }
     }
 
     fun deleteDownload(videoId: String) {
@@ -1876,6 +1885,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return SameBeatViewModel(container) as T
         }
+    }
+
+    companion object {
+        private const val WIFI_ONLY_BLOCKED_MSG =
+            "Wi-Fi only is on — connect to Wi-Fi or turn it off in Settings → Downloads & Storage."
     }
 }
 

@@ -435,16 +435,16 @@ class OfflineDownloadManager(
         track: Track,
         allowInternalFallback: Boolean = false,
         isAutoDownload: Boolean = false
-    ) {
-        if (track.id.isBlank()) return
-        if (!isNetworkAllowedForDownload()) return
+    ): Boolean {
+        if (track.id.isBlank()) return false
+        if (!isNetworkAllowedForDownload()) return false
         val existingHandle = activeDownloads[track.id]
         if (existingHandle != null && !existingHandle.cancelled && existingHandle.job?.isActive == true) {
-            return
+            return true
         }
 
         val storageResult = resolveTargetStorage(allowInternalFallback = allowInternalFallback)
-        val chosenVolume = (storageResult as? StorageResolutionResult.Ready)?.volume ?: return
+        val chosenVolume = (storageResult as? StorageResolutionResult.Ready)?.volume ?: return false
 
         val myToken = tokenGuard.issueToken(track.id)
         val handle = ActiveDownloadHandle(token = myToken)
@@ -648,6 +648,7 @@ class OfflineDownloadManager(
             }
         }
         handle.job = job
+        return true
     }
 
     /**
@@ -726,8 +727,8 @@ class OfflineDownloadManager(
         candidates.size
     }
 
-    fun retryDownload(record: DownloadedTrackEntity, allowInternalFallback: Boolean = false) {
-        downloadTrack(record.toTrack(), allowInternalFallback = allowInternalFallback)
+    fun retryDownload(record: DownloadedTrackEntity, allowInternalFallback: Boolean = false): Boolean {
+        return downloadTrack(record.toTrack(), allowInternalFallback = allowInternalFallback, isAutoDownload = false)
     }
 
     fun cancelDownload(videoId: String) {
