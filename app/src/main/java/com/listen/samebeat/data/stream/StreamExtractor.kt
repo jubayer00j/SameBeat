@@ -722,11 +722,11 @@ class YouTubeStreamExtractor(
             if (rankedAudio.isEmpty()) {
                 val detail = when {
                     cipheredAudioCount > 0 && decipheredAudioCount == 0 && directAudioCount == 0 && directMuxedCount == 0 ->
-                        "All $cipheredAudioCount audio formats use signatureCipher (JS decipher failed)"
+                        "ciphered ($cipheredAudioCount)"
                     directAudioCount > 0 || decipheredAudioCount > 0 ->
-                        "${directAudioCount + decipheredAudioCount} audio formats filtered by codec ($cipheredAudioCount ciphered)"
+                        "codec filtered (${directAudioCount + decipheredAudioCount})"
                     else ->
-                        "No playable audio formats returned ($cipheredAudioCount ciphered)"
+                        "no audio"
                 }
                 runCatching {
                     Log.w(TAG, "[SameBeatPlayback] ${cfg.name} format filter for $videoId: $detail")

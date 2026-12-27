@@ -762,7 +762,7 @@ class InnerTubeClient(
             .ifBlank { extractArtistChannelIdFromRuns(shortByline) }
         val durationText = readRunsText(item.getAsJsonObject("lengthText"))
         val durationMs = parseDurationMs(durationText)
-        val thumb = readThumbnailUrl(item)
+        val thumb = readThumbnailUrl(item).ifBlank { fallbackThumbUrl(videoId) }
         return Track(
             id = videoId,
             title = title,
@@ -1166,7 +1166,7 @@ class InnerTubeClient(
                     ?.getAsJsonObject("musicResponsiveListItemFixedColumnRenderer")
                     ?.getAsJsonObject("text")?.let { readRunsText(it) }
             val durationMs = parseDurationMs(durationStr)
-            val thumbUrl = readThumbnailUrl(item)
+            val thumbUrl = readThumbnailUrl(item).ifBlank { fallbackThumbUrl(videoId) }
 
             return Track(
                 id = videoId,
@@ -1187,7 +1187,7 @@ class InnerTubeClient(
             val artist = readRunsText(subtitleObj)
                 ?.split("•")?.firstOrNull()?.trim()?.ifBlank { "YouTube Music" } ?: "YouTube Music"
             val artistChannelId = extractArtistChannelIdFromRuns(subtitleObj)
-            val thumbUrl = readThumbnailUrl(item)
+            val thumbUrl = readThumbnailUrl(item).ifBlank { fallbackThumbUrl(videoId) }
             return Track(
                 id = videoId,
                 title = title,
@@ -1335,6 +1335,12 @@ class InnerTubeClient(
                     }
                 }
             }.trim().takeIf { it.isNotEmpty() }
+        }
+
+        fun fallbackThumbUrl(videoId: String): String {
+            val clean = videoId.trim()
+            if (clean.isBlank() || clean.startsWith("http", ignoreCase = true)) return ""
+            return "https://i.ytimg.com/vi/$clean/hqdefault.jpg"
         }
 
         private fun readThumbnailUrl(item: JsonObject): String {

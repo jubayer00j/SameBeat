@@ -1051,11 +1051,12 @@ class RoomSyncRepository(
         val id = snap.child("id").safeString()
         val title = snap.child("title").safeString()
         if (id.isBlank() || title.isBlank()) return null
+        val rawThumb = snap.child("thumbUrl").safeString()
         return Track(
             id = id,
             title = title,
             artist = snap.child("artist").safeString(),
-            thumbUrl = snap.child("thumbUrl").safeString(),
+            thumbUrl = rawThumb.ifBlank { InnerTubeClient.fallbackThumbUrl(id) },
             durationMs = snap.child("durationMs").safeLong(0L).coerceAtLeast(0L),
             addedBy = snap.child("addedBy").safeString(),
             likesCount = snap.child("likesCount").safeInt(0).coerceAtLeast(0),

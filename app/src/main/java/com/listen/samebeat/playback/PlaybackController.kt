@@ -68,6 +68,13 @@ class PlaybackController(
     private var retryCountForCurrentTrack: Int = 0
     private var consecutiveFailedTracks: Int = 0
     private val failedClientsForCurrentTrack = mutableSetOf<StreamClientId>()
+    private var newPipeMidSongRetryUsed: Boolean = false
+
+    private fun resetTrackRetryState() {
+        retryCountForCurrentTrack = 0
+        failedClientsForCurrentTrack.clear()
+        newPipeMidSongRetryUsed = false
+    }
 
     private val loadGenerationCounter = AtomicLong(0L)
     @Volatile
@@ -452,8 +459,7 @@ class PlaybackController(
                 lastKnownGoodPositionMs = clampedTargetPos
                 lastHostHeartbeatWallMs = System.currentTimeMillis()
                 if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
-                    retryCountForCurrentTrack = 0
-                    failedClientsForCurrentTrack.clear()
+                    resetTrackRetryState()
                     streamExtractor.clearTrackCooldowns(track.id)
                     val gen = nextLoadGeneration()
                     resolveJob?.cancel()
@@ -514,8 +520,7 @@ class PlaybackController(
                 val player = exoPlayer
                 service?.applyRemoteModeVolume(false)
                 if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
-                    retryCountForCurrentTrack = 0
-                    failedClientsForCurrentTrack.clear()
+                    resetTrackRetryState()
                     streamExtractor.clearTrackCooldowns(track.id)
                     val gen = nextLoadGeneration()
                     resolveJob?.cancel()
@@ -563,8 +568,7 @@ class PlaybackController(
             val player = exoPlayer
             service?.applyRemoteModeVolume(false)
             if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
-                retryCountForCurrentTrack = 0
-                failedClientsForCurrentTrack.clear()
+                resetTrackRetryState()
                 streamExtractor.clearTrackCooldowns(track.id)
                 val gen = nextLoadGeneration()
                 resolveJob?.cancel()
@@ -809,12 +813,25 @@ class PlaybackController(
             MediaCacheManager.evictCacheKey(context, "${track.id}_a")
         }
 
+        val allowFreshNewPipeRetry = NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+            failedClient = failedClient,
+            isHttpAccessDenied = isHttpAccessDenied,
+            alreadyRetriedOnce = newPipeMidSongRetryUsed
+        )
+
         if (track != null && failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
-            failedClientsForCurrentTrack.add(failedClient)
-            if (isHttpAccessDenied) {
-                streamExtractor.blacklistClientForTrack(track.id, failedClient)
-            } else {
+            if (allowFreshNewPipeRetry) {
+                // Allow ONE fresh NewPipeExtractor re-resolution on mid-song chunk 403/410
+                // before excluding or blacklisting NewPipeExtractor for this track.
+                newPipeMidSongRetryUsed = true
                 streamExtractor.invalidateCache(track.id)
+            } else {
+                failedClientsForCurrentTrack.add(failedClient)
+                if (isHttpAccessDenied) {
+                    streamExtractor.blacklistClientForTrack(track.id, failedClient)
+                } else {
+                    streamExtractor.invalidateCache(track.id)
+                }
             }
         } else if (track != null) {
             streamExtractor.invalidateCache(track.id)
@@ -990,8 +1007,7 @@ class PlaybackController(
         nextLoadGeneration()
         loadedTrackId = null
         cachedSource = null
-        retryCountForCurrentTrack = 0
-        failedClientsForCurrentTrack.clear()
+        resetTrackRetryState()
         isResolvingStream = false
         _isBuffering.value = false
         trackLoadedWallMs = 0L
@@ -1118,8 +1134,7 @@ class PlaybackController(
             val initialSeekPos = solo.positionMs.coerceAtLeast(0L)
             lastKnownGoodPositionTrackId = track.id
             lastKnownGoodPositionMs = initialSeekPos
-            retryCountForCurrentTrack = 0
-            failedClientsForCurrentTrack.clear()
+            resetTrackRetryState()
             streamExtractor.clearTrackCooldowns(track.id)
             cachedSource = null
             lastPlaybackErrorMsg = null
@@ -1264,8 +1279,7 @@ class PlaybackController(
                 lastKnownGoodPositionMs = initialSeekPos
             }
 
-            retryCountForCurrentTrack = 0
-            failedClientsForCurrentTrack.clear()
+            resetTrackRetryState()
             streamExtractor.clearTrackCooldowns(track.id)
             cachedSource = null
             lastPlaybackErrorMsg = null
@@ -1906,5 +1920,22 @@ object AutoSkipPolicy {
         if (!hasQueuedTracks) return false
         if (consecutiveFailedTracks >= maxConsecutiveFailedTracks) return false
         return if (inRoom) roomHostSkipUnavailable else userDefaultSkipUnavailable
+    }
+}
+
+/**
+ * Pure policy allowing ONE fresh NewPipeExtractor re-resolution when a mid-song HTTP 403/410
+ * occurs (e.g. expired/throttled googlevideo chunk at ~0:32) before blacklisting NewPipeExtractor
+ * for the current track.
+ */
+object NewPipeMidSongRetryPolicy {
+    fun shouldAllowFreshRetry(
+        failedClient: StreamClientId?,
+        isHttpAccessDenied: Boolean,
+        alreadyRetriedOnce: Boolean
+    ): Boolean {
+        return failedClient == StreamClientId.NEWPIPE_WEB &&
+            isHttpAccessDenied &&
+            !alreadyRetriedOnce
     }
 }
