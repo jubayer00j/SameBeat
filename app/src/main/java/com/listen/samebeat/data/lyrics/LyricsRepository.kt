@@ -509,6 +509,101 @@ object LyricsParser {
         return lines.sortedBy { it.timeMs }
     }
 
+    data class NetEaseSearchCandidate(
+        val id: Long,
+        val title: String,
+        val artist: String,
+        val durationSec: Long
+    )
+
+    fun parseNetEaseSearchResponse(body: String): List<NetEaseSearchCandidate> {
+        if (body.isBlank()) return emptyList()
+        val root = runCatching { JsonParser.parseString(body) }
+            .getOrNull()
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?: return emptyList()
+        val resultObj = root.get("result")?.takeIf { it.isJsonObject }?.asJsonObject ?: return emptyList()
+        val songs = resultObj.get("songs")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        return songs.mapNotNull { el ->
+            val obj = el?.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asLong }.getOrNull() }
+                ?: return@mapNotNull null
+            val durationMs = (obj.get("dt") ?: obj.get("duration"))
+                ?.takeIf { it.isJsonPrimitive }
+                ?.let { runCatching { it.asLong }.getOrNull() }
+                ?: 0L
+            val durSec = durationMs / 1000L
+            val candTitle = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val artistsArr = (obj.get("ar") ?: obj.get("artists"))
+                ?.takeIf { it.isJsonArray }
+                ?.asJsonArray
+            val candArtist = artistsArr
+                ?.mapNotNull { a ->
+                    a?.takeIf { it.isJsonObject }
+                        ?.asJsonObject
+                        ?.get("name")
+                        ?.takeIf { it.isJsonPrimitive }
+                        ?.asString
+                }
+                ?.joinToString(" ")
+                .orEmpty()
+            NetEaseSearchCandidate(
+                id = id,
+                title = candTitle,
+                artist = candArtist,
+                durationSec = durSec
+            )
+        }
+    }
+
+    fun parseNetEaseLyricResponse(
+        videoId: String,
+        body: String,
+        strictMode: Boolean = false
+    ): TrackLyrics? {
+        if (body.isBlank()) return null
+        val root = runCatching { JsonParser.parseString(body) }
+            .getOrNull()
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?: return null
+        val rawYrc = root.get("yrc")
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?.get("lyric")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            .orEmpty()
+            .trim()
+        val rawLrc = root.get("lrc")
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?.get("lyric")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            .orEmpty()
+            .trim()
+        if (rawYrc.isBlank() && rawLrc.isBlank()) return null
+        val synced = parseNetEaseYrc(rawYrc).ifEmpty { parseLrc(rawLrc) }
+        if (strictMode && synced.isEmpty()) return null
+        return if (synced.isNotEmpty()) {
+            TrackLyrics(
+                videoId = videoId,
+                syncedLines = synced,
+                plainText = synced.joinToString("\n") { it.text },
+                source = LyricsSource.NETEASE
+            )
+        } else {
+            TrackLyrics(
+                videoId = videoId,
+                syncedLines = emptyList(),
+                plainText = rawLrc,
+                source = LyricsSource.NETEASE
+            )
+        }
+    }
+
     fun serializeToLrc(lines: List<LyricLine>): String {
         return lines.joinToString("\n") { line ->
             val prefix = "[${formatTimestampParts(line.timeMs)}]"
@@ -1194,7 +1289,7 @@ class LyricsRepository(
             .build()
 
         val searchReq = Request.Builder()
-            .url("https://music.163.com/api/search/get/web?csrf_token=")
+            .url("https://music.163.com/api/cloudsearch/pc")
             .post(form)
             .header("User-Agent", WEB_USER_AGENT)
             .header("Referer", "https://music.163.com/")
@@ -1203,29 +1298,19 @@ class LyricsRepository(
         val rankedSongs = httpClient.newCall(searchReq).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val body = resp.body?.string().orEmpty()
-            val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return null
-            val songs = root.getAsJsonObject("result")?.getAsJsonArray("songs") ?: return null
-            songs.mapNotNull { el ->
-                val obj = el.asJsonObject
-                val id = obj.get("id")?.asLong ?: return@mapNotNull null
-                val durSec = (obj.get("duration")?.asLong ?: 0L) / 1000L
-                val candTitle = obj.get("name")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-                val candArtist = obj.getAsJsonArray("artists")
-                    ?.mapNotNull { a -> a.asJsonObject.get("name")?.takeIf { !it.isJsonNull }?.asString }
-                    ?.joinToString(" ")
-                    .orEmpty()
+            LyricsParser.parseNetEaseSearchResponse(body).mapNotNull { cand ->
                 if (strictMode && !LyricsStrictMatcher.isStrictMatch(
                         queryTitle = query.title,
                         queryArtist = query.artist,
-                        candidateTitle = candTitle,
-                        candidateArtist = candArtist,
+                        candidateTitle = cand.title,
+                        candidateArtist = cand.artist,
                         queryDurationSec = durationSec,
-                        candidateDurationSec = durSec
+                        candidateDurationSec = cand.durationSec
                     )
                 ) {
                     return@mapNotNull null
                 }
-                id to durSec
+                cand.id to cand.durationSec
             }.sortedWith(
                 compareBy<Pair<Long, Long>> { (_, durSec) ->
                     if (durationSec > 0L && durSec > 0L && abs(durSec - durationSec) <= tolSec) 0 else 1
@@ -1247,27 +1332,11 @@ class LyricsRepository(
             httpClient.newCall(lyricReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use
                 val body = resp.body?.string().orEmpty()
-                val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return@use
-                val rawYrc = root.getAsJsonObject("yrc")?.get("lyric")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
-                val rawLrc = root.getAsJsonObject("lrc")?.get("lyric")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
-                if (rawYrc.isBlank() && rawLrc.isBlank()) return@use
-                val synced = LyricsParser.parseNetEaseYrc(rawYrc).ifEmpty { LyricsParser.parseLrc(rawLrc) }
-                if (strictMode && synced.isEmpty()) return@use
-                val lyrics = if (synced.isNotEmpty()) {
-                    TrackLyrics(
-                        videoId = videoId,
-                        syncedLines = synced,
-                        plainText = synced.joinToString("\n") { it.text },
-                        source = LyricsSource.NETEASE
-                    )
-                } else {
-                    TrackLyrics(
-                        videoId = videoId,
-                        syncedLines = emptyList(),
-                        plainText = rawLrc,
-                        source = LyricsSource.NETEASE
-                    )
-                }
+                val lyrics = LyricsParser.parseNetEaseLyricResponse(
+                    videoId = videoId,
+                    body = body,
+                    strictMode = strictMode
+                ) ?: return@use
                 if (lyrics.isSynced && (durationSec <= 0L || (durSec > 0L && abs(durSec - durationSec) <= tolSec))) {
                     return lyrics
                 }

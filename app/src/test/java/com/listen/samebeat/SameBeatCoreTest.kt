@@ -2872,4 +2872,94 @@ class SameBeatCoreTest {
         assertEquals(1f, engine.computeWordProgress(words[0], 11_000L), 0.001f)
         assertEquals(0.5f, engine.computeWordProgress(words[1], 12_500L), 0.001f)
     }
+
+    @Test
+    fun netEaseSearchParser_handlesCloudSearchDtArSchemaFallbackAndEncryptedResult() {
+        val parser = com.listen.samebeat.data.lyrics.LyricsParser
+
+        // 1) /api/cloudsearch/pc schema with dt (ms) and ar (artists array)
+        val cloudSearchJson = """
+            {
+              "code": 200,
+              "result": {
+                "songs": [
+                  {
+                    "id": 1406633327,
+                    "name": "Blinding Lights",
+                    "dt": 200045,
+                    "ar": [
+                      { "id": 185858, "name": "The Weeknd" }
+                    ]
+                  },
+                  {
+                    "id": 999001,
+                    "name": "Legacy Track",
+                    "duration": 245000,
+                    "artists": [
+                      { "id": 1, "name": "Artist One" },
+                      { "id": 2, "name": "Artist Two" }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = parser.parseNetEaseSearchResponse(cloudSearchJson)
+        assertEquals(2, parsed.size)
+        assertEquals(1406633327L, parsed[0].id)
+        assertEquals("Blinding Lights", parsed[0].title)
+        assertEquals("The Weeknd", parsed[0].artist)
+        assertEquals(200L, parsed[0].durationSec)
+
+        assertEquals(999001L, parsed[1].id)
+        assertEquals("Legacy Track", parsed[1].title)
+        assertEquals("Artist One Artist Two", parsed[1].artist)
+        assertEquals(245L, parsed[1].durationSec)
+
+        // 2) Encrypted hex string in "result" (old /api/search/get/web behavior) must fail safely
+        val encryptedResult = """{"result":"35b1748964af8a7c1d883e3a6f3c773bdeadbeef"}"""
+        assertTrue(parser.parseNetEaseSearchResponse(encryptedResult).isEmpty())
+
+        // 3) Captcha / rate-limit / null / non-object JSON must fail safely
+        assertTrue(parser.parseNetEaseSearchResponse("""{"code":400,"result":null}""").isEmpty())
+        assertTrue(parser.parseNetEaseSearchResponse("""{"code":500,"result":{"songs":"blocked"}}""").isEmpty())
+        assertTrue(parser.parseNetEaseSearchResponse("not-json").isEmpty())
+    }
+
+    @Test
+    fun netEaseLyricParser_prefersYrcWordTimingsAndGuardsNonObjectFields() {
+        val parser = com.listen.samebeat.data.lyrics.LyricsParser
+
+        // 1) YRC word-level karaoke timings preferred over LRC
+        val yrcAndLrc = """
+            {
+              "code": 200,
+              "lrc": { "lyric": "[00:10.00]Blinding lights" },
+              "yrc": { "lyric": "[10000,2000](10000,900,0)Blinding (10900,1100,0)lights" }
+            }
+        """.trimIndent()
+        val withYrc = parser.parseNetEaseLyricResponse("vid1", yrcAndLrc)
+        assertNotNull(withYrc)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.NETEASE, withYrc!!.source)
+        assertEquals(1, withYrc.syncedLines.size)
+        assertEquals(2, withYrc.syncedLines[0].words.size)
+        assertEquals(10_000L, withYrc.syncedLines[0].words[0].startMs)
+        assertEquals(10_900L, withYrc.syncedLines[0].words[1].startMs)
+
+        // 2) Non-object yrc/lrc fields (e.g. null or primitive) fail safely and fall back to valid LRC
+        val lrcOnly = """
+            {
+              "code": 200,
+              "yrc": "encrypted_or_null",
+              "lrc": { "lyric": "[00:05.00]Kesariya tera ishq hai piya" }
+            }
+        """.trimIndent()
+        val fallbackLrc = parser.parseNetEaseLyricResponse("vid2", lrcOnly)
+        assertNotNull(fallbackLrc)
+        assertEquals(1, fallbackLrc!!.syncedLines.size)
+        assertEquals("Kesariya tera ishq hai piya", fallbackLrc.syncedLines[0].text)
+
+        // 3) Encrypted/captcha lyric response returns null without throwing
+        assertNull(parser.parseNetEaseLyricResponse("vid3", """{"code":200,"lrc":"blocked","yrc":null}"""))
+    }
 }
