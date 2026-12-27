@@ -179,7 +179,8 @@ class InnerTubeClient(
     /**
      * Unfiltered YouTube Music search returning both Artist Channel cards (`UC...`)
      * from `musicCardShelfRenderer` / artist shelves AND matching tracks.
-     * Falls back to `searchSongs` if the unfiltered response returns zero tracks.
+     * Automatically falls back to `searchSongs` if the unfiltered request fails or returns zero tracks.
+     * Only fails if BOTH requests fail.
      */
     suspend fun search(query: String): Result<com.listen.samebeat.data.model.SearchResults> = withContext(Dispatchers.IO) {
         val clean = query.trim()
@@ -195,29 +196,29 @@ class InnerTubeClient(
             addProperty("query", clean)
         }
 
-        try {
-            val responseJson = postInnerTube(
-                endpoint = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
-                operationLabel = "searchAll($clean)",
-                payload = payload,
-                cookieHeader = creds?.rawCookieHeader,
-                sapisid = creds?.sapisid,
-                requireAuthenticated = false
-            )
-            var parsed = parseSearchResultsJson(responseJson)
-            if (parsed.tracks.isEmpty()) {
-                val fallbackTracks = searchSongs(clean).getOrDefault(emptyList())
-                if (fallbackTracks.isNotEmpty()) {
-                    parsed = parsed.copy(tracks = fallbackTracks)
+        SearchFallbackCoordinator.executeWithSongsFallback(
+            runUnfiltered = {
+                try {
+                    val responseJson = postInnerTube(
+                        endpoint = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                        operationLabel = "searchAll($clean)",
+                        payload = payload,
+                        cookieHeader = creds?.rawCookieHeader,
+                        sapisid = creds?.sapisid,
+                        requireAuthenticated = false
+                    )
+                    Result.success(parseSearchResultsJson(responseJson))
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (e: AuthExpiredException) {
+                    cookieStore.markExpired()
+                    Result.failure(e)
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
-            }
-            Result.success(parsed)
-        } catch (e: AuthExpiredException) {
-            cookieStore.markExpired()
-            Result.failure(e)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+            },
+            runSongsOnly = { searchSongs(clean) }
+        )
     }
 
     suspend fun searchSongs(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
@@ -243,6 +244,8 @@ class InnerTubeClient(
                 requireAuthenticated = false
             )
             Result.success(extractTracksFromJson(responseJson).distinctBy { it.id })
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: AuthExpiredException) {
             cookieStore.markExpired()
             Result.failure(e)
@@ -1794,6 +1797,47 @@ class InnerTubeClient(
             val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
             val hex = digest.joinToString("") { "%02x".format(it) }
             return "SAPISIDHASH ${timestampSec}_$hex"
+        }
+    }
+}
+
+/**
+ * Pure search fallback coordinator (unit-tested independently):
+ * runs unfiltered search first (artists + songs); if it fails or returns zero tracks,
+ * automatically falls back to songs-only search and only surfaces failure when BOTH fail.
+ */
+object SearchFallbackCoordinator {
+    suspend fun executeWithSongsFallback(
+        runUnfiltered: suspend () -> Result<com.listen.samebeat.data.model.SearchResults>,
+        runSongsOnly: suspend () -> Result<List<Track>>
+    ): Result<com.listen.samebeat.data.model.SearchResults> {
+        val primary = runUnfiltered()
+        if (primary.isSuccess) {
+            val parsed = primary.getOrThrow()
+            if (parsed.tracks.isNotEmpty()) {
+                return Result.success(parsed)
+            }
+            val fallback = runSongsOnly()
+            return if (fallback.isSuccess) {
+                Result.success(parsed.copy(tracks = fallback.getOrDefault(emptyList())))
+            } else {
+                Result.success(parsed)
+            }
+        }
+        val fallback = runSongsOnly()
+        return if (fallback.isSuccess) {
+            Result.success(
+                com.listen.samebeat.data.model.SearchResults(
+                    artists = emptyList(),
+                    tracks = fallback.getOrDefault(emptyList())
+                )
+            )
+        } else {
+            Result.failure(
+                fallback.exceptionOrNull()
+                    ?: primary.exceptionOrNull()
+                    ?: IllegalStateException("Search failed")
+            )
         }
     }
 }
