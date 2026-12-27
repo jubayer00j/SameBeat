@@ -656,9 +656,11 @@ class PlaybackController(
     }
 
     fun onTrackEnded() {
-        if (sleepTimerManager?.consumeEndOfTrackIfActive() == true) {
-            // Sleep timer ("End of current track") fired: pause strictly locally,
-            // do NOT pause the room for others and do NOT leave the room.
+        val endedTrackId = (roomSyncRepository.activeRoom.value?.currentTrack
+            ?: _soloState.value.currentTrack)?.id ?: loadedTrackId.orEmpty()
+        if (sleepTimerManager?.consumeEndOfTrackIfMatching(endedTrackId) == true) {
+            // Sleep timer ("End of current track") fired on the bound track's natural end:
+            // pause strictly locally, do NOT pause the room for others and do NOT leave the room.
             pauseLocallyForSleepTimer()
             return
         }
@@ -1000,6 +1002,14 @@ class PlaybackController(
                     syncPlayerToRoom(room)
                     maybePreResolveNextTrack(room, forceOnQueueAdd = true)
                 } else {
+                    if (!loadedTrackId.isNullOrBlank()) {
+                        sleepTimerManager?.handleTrackTransition(
+                            previousTrackKey = loadedTrackId,
+                            newTrackKey = null,
+                            previousPositionMs = _positionMs.value,
+                            previousDurationMs = _durationMs.value
+                        )
+                    }
                     service?.resetPlayerCleanly()
                     clearLoadedTrackState()
                     _positionMs.value = 0L
@@ -1017,6 +1027,14 @@ class PlaybackController(
                 if (roomSyncRepository.activeRoom.value != null) return@collectLatest
                 val track = solo.currentTrack
                 if (track == null) {
+                    if (!loadedTrackId.isNullOrBlank()) {
+                        sleepTimerManager?.handleTrackTransition(
+                            previousTrackKey = loadedTrackId,
+                            newTrackKey = null,
+                            previousPositionMs = _positionMs.value,
+                            previousDurationMs = _durationMs.value
+                        )
+                    }
                     resolveJob?.cancel()
                     preResolveJob?.cancel()
                     service?.resetPlayerCleanly()
@@ -1052,6 +1070,19 @@ class PlaybackController(
         }
 
         if (loadedTrackId != track.id) {
+            if (!loadedTrackId.isNullOrBlank()) {
+                val prevPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(_positionMs.value)
+                val prevDur = _durationMs.value
+                val shouldPause = sleepTimerManager?.handleTrackTransition(
+                    previousTrackKey = loadedTrackId,
+                    newTrackKey = track.id,
+                    previousPositionMs = prevPos,
+                    previousDurationMs = prevDur
+                ) == true
+                if (shouldPause) {
+                    isLocallyPausedBySleepTimer = true
+                }
+            }
             val initialSeekPos = solo.positionMs.coerceAtLeast(0L)
             lastKnownGoodPositionTrackId = track.id
             lastKnownGoodPositionMs = initialSeekPos
@@ -1175,8 +1206,18 @@ class PlaybackController(
         }
 
         if (loadedTrackId != track.id) {
-            if (!loadedTrackId.isNullOrBlank() && sleepTimerManager?.consumeEndOfTrackIfActive() == true) {
-                isLocallyPausedBySleepTimer = true
+            if (!loadedTrackId.isNullOrBlank()) {
+                val prevPos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(_positionMs.value)
+                val prevDur = _durationMs.value
+                val shouldPause = sleepTimerManager?.handleTrackTransition(
+                    previousTrackKey = loadedTrackId,
+                    newTrackKey = track.id,
+                    previousPositionMs = prevPos,
+                    previousDurationMs = prevDur
+                ) == true
+                if (shouldPause) {
+                    isLocallyPausedBySleepTimer = true
+                }
             }
             val isSameRememberedTrack = lastKnownGoodPositionTrackId == track.id && lastKnownGoodPositionMs > 0L
             val initialSeekPos = when {

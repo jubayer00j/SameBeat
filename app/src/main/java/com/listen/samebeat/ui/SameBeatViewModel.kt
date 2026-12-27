@@ -760,7 +760,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun setSleepTimerEndOfTrack() {
-        container.sleepTimerManager.setEndOfCurrentTrack()
+        val currentTrack = activeRoom.value?.currentTrack ?: soloState.value.currentTrack
+        val trackKey = currentTrack?.id.orEmpty()
+        container.sleepTimerManager.setEndOfCurrentTrack(trackKey)
         _snackbarMessage.value = "Sleep timer set for end of current track"
     }
 
