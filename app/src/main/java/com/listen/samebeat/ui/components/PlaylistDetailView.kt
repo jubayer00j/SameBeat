@@ -74,6 +74,8 @@ fun PlaylistDetailView(
     onQueueAll: (List<Track>) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onOpenTrackOptions: (Track) -> Unit,
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -335,13 +337,23 @@ fun PlaylistDetailView(
                             } else {
                                 track.artist.ifBlank { "YouTube Music" }
                             }
-                            Text(
-                                text = meta,
-                                color = SameBeatColors.SecondaryText,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                DownloadedTrackBadge(
+                                    isCompleted = track.id in completedDownloadIds,
+                                    isDownloading = track.id in downloadingIds,
+                                    sizeDp = 13
+                                )
+                                Text(
+                                    text = meta,
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { onOpenTrackOptions(track) },

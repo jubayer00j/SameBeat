@@ -136,6 +136,8 @@ fun PersistentMiniPlayerBar(
     onSkipPrevious: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val effectiveDuration = durationMs.takeIf { it > 0L } ?: track.durationMs
@@ -210,8 +212,13 @@ fun PersistentMiniPlayerBar(
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    DownloadedTrackBadge(
+                        isCompleted = isDownloaded,
+                        isDownloading = isDownloading,
+                        sizeDp = 12
+                    )
                     if (!activeRoomCode.isNullOrBlank()) {
                         Box(
                             modifier = Modifier

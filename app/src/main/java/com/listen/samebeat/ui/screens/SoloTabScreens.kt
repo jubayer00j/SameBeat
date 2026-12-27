@@ -241,7 +241,9 @@ fun SoloMainShellScreen(
     onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
     onRefreshHomeFeed: () -> Unit = {},
     searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
-    onOpenEqualizer: () -> Unit = {}
+    onOpenEqualizer: () -> Unit = {},
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var showFullNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -330,7 +332,9 @@ fun SoloMainShellScreen(
                         onShuffleAll = { tracks -> onPlayAllFromPlaylist(tracks, playlistDetailState.playlist.title, true) },
                         onQueueAll = { tracks -> onQueueAllFromPlaylist(tracks, playlistDetailState.playlist.title) },
                         onPlayTrackNow = onPlayTrackNow,
-                        onOpenTrackOptions = { optionsTrack = it }
+                        onOpenTrackOptions = { optionsTrack = it },
+                        completedDownloadIds = completedDownloadIds,
+                        downloadingIds = downloadingIds
                     )
                 }
             }
@@ -367,7 +371,9 @@ fun SoloMainShellScreen(
                     onOpenPlaylist = onOpenPlaylist,
                     onOpenArtistChannel = onOpenArtistChannel,
                     homeFeedState = homeFeedState,
-                    onSelectHomeMoodChip = onSelectHomeMoodChip
+                    onSelectHomeMoodChip = onSelectHomeMoodChip,
+                    completedDownloadIds = completedDownloadIds,
+                    downloadingIds = downloadingIds
                 )
             }
 
@@ -389,7 +395,9 @@ fun SoloMainShellScreen(
                     onAddTrackToQueue = onAddTrackToQueue,
                     onOpenTrackOptions = { optionsTrack = it },
                     onOpenArtist = onOpenArtist,
-                    onOpenArtistChannel = onOpenArtistChannel
+                    onOpenArtistChannel = onOpenArtistChannel,
+                    completedDownloadIds = completedDownloadIds,
+                    downloadingIds = downloadingIds
                 )
             }
 
@@ -422,7 +430,9 @@ fun SoloMainShellScreen(
                     onDeleteLocalPlaylist = onDeleteLocalPlaylist,
                     onCancelDownload = onCancelDownload,
                     onRetryDownload = onRetryDownload,
-                    onDeleteDownload = onDeleteDownload
+                    onDeleteDownload = onDeleteDownload,
+                    completedDownloadIds = completedDownloadIds,
+                    downloadingIds = downloadingIds
                 )
             }
 
@@ -482,7 +492,9 @@ fun SoloMainShellScreen(
                     onExpand = { showFullNowPlaying = true },
                     onSkipPrevious = onSkipPrevious,
                     onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
+                    onSkipNext = onSkipNext,
+                    isDownloaded = currentTrack.id in completedDownloadIds,
+                    isDownloading = currentTrack.id in downloadingIds
                 )
             }
 
@@ -560,7 +572,9 @@ fun SoloMainShellScreen(
                 onOpenArtist = { track ->
                     showFullNowPlaying = false
                     onOpenArtist(track)
-                }
+                },
+                completedDownloadIds = completedDownloadIds,
+                downloadingIds = downloadingIds
             )
         }
 
@@ -773,7 +787,9 @@ private fun SoloHomeTab(
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
     homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
-    onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {}
+    onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
     val liveCode = activeRoom?.code ?: userActiveRoomCode
@@ -1030,6 +1046,15 @@ private fun SoloHomeTab(
                                                 .fillMaxSize()
                                                 .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
                                         )
+                                        com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                                            isCompleted = track.id in completedDownloadIds,
+                                            isDownloading = track.id in downloadingIds,
+                                            onArtwork = true,
+                                            sizeDp = 13,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                        )
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
@@ -1135,7 +1160,9 @@ private fun SoloHomeTab(
                         onPlayAllTracks = onPlayAllTracks,
                         onOpenTrackOptions = onOpenTrackOptions,
                         onOpenPlaylist = onOpenPlaylist,
-                        onOpenArtistChannel = onOpenArtistChannel
+                        onOpenArtistChannel = onOpenArtistChannel,
+                        completedDownloadIds = completedDownloadIds,
+                        downloadingIds = downloadingIds
                     )
                 }
             }
@@ -1184,6 +1211,15 @@ private fun SoloHomeTab(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                        )
+                                        com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                                            isCompleted = track.id in completedDownloadIds,
+                                            isDownloading = track.id in downloadingIds,
+                                            onArtwork = true,
+                                            sizeDp = 13,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
                                         )
                                         Box(
                                             modifier = Modifier
@@ -1258,7 +1294,9 @@ private fun SoloHomeTab(
                                     track = track,
                                     imageLoader = imageLoader,
                                     onPlay = { onPlayTrackNow(track) },
-                                    onOptions = { onOpenTrackOptions(track) }
+                                    onOptions = { onOpenTrackOptions(track) },
+                                    isDownloaded = track.id in completedDownloadIds,
+                                    isDownloading = track.id in downloadingIds
                                 )
                             }
                         }
@@ -1283,6 +1321,15 @@ private fun SoloHomeTab(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                        )
+                                        com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                                            isCompleted = track.id in completedDownloadIds,
+                                            isDownloading = track.id in downloadingIds,
+                                            onArtwork = true,
+                                            sizeDp = 13,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
                                         )
                                         Box(
                                             modifier = Modifier
@@ -1372,7 +1419,9 @@ private fun SoloSearchTab(
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onOpenTrackOptions: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit = {},
-    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> }
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -1700,7 +1749,15 @@ private fun SoloSearchTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                                    isCompleted = track.id in completedDownloadIds,
+                                    isDownloading = track.id in downloadingIds,
+                                    sizeDp = 13
+                                )
                                 Text(
                                     text = track.artist.ifBlank { "YouTube Music" },
                                     color = SameBeatColors.AuroraCyan,
@@ -1795,7 +1852,9 @@ private fun SoloLibraryTab(
     onDeleteLocalPlaylist: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onRetryDownload: (com.listen.samebeat.data.local.DownloadedTrackEntity) -> Unit,
-    onDeleteDownload: (String) -> Unit
+    onDeleteDownload: (String) -> Unit,
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -2376,7 +2435,9 @@ private fun SoloLibraryTab(
                                 imageLoader = imageLoader,
                                 onPlay = { onPlayTrackNow(track) },
                                 onOptions = { onOpenTrackOptions(track) },
-                                onArtistClick = { onOpenArtist(track) }
+                                onArtistClick = { onOpenArtist(track) },
+                                isDownloaded = track.id in completedDownloadIds,
+                                isDownloading = track.id in downloadingIds
                             )
                         }
                     }
@@ -2701,7 +2762,9 @@ private fun CompactTrackRow(
     imageLoader: ImageLoader,
     onPlay: () -> Unit,
     onOptions: () -> Unit,
-    onArtistClick: (() -> Unit)? = null
+    onArtistClick: (() -> Unit)? = null,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false
 ) {
     Row(
         modifier = Modifier
@@ -2730,20 +2793,30 @@ private fun CompactTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = track.artist.ifBlank { "YouTube Music" },
-                color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (onArtistClick != null) {
-                    Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable(onClick = onArtistClick)
-                } else {
-                    Modifier
-                }
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                    isCompleted = isDownloaded,
+                    isDownloading = isDownloading,
+                    sizeDp = 13
+                )
+                Text(
+                    text = track.artist.ifBlank { "YouTube Music" },
+                    color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (onArtistClick != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onArtistClick)
+                    } else {
+                        Modifier
+                    }
+                )
+            }
         }
         IconButton(onClick = onOptions, modifier = Modifier.size(32.dp)) {
             Icon(

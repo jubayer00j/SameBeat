@@ -155,6 +155,8 @@ class MainActivity : ComponentActivity() {
                 val localPlaylists by viewModel.localPlaylists.collectAsState()
                 val openLocalPlaylist by viewModel.openLocalPlaylist.collectAsState()
                 val downloadedTracks by viewModel.downloadedTracks.collectAsState()
+                val completedDownloadIds by viewModel.completedDownloadIds.collectAsState()
+                val downloadingIds by viewModel.downloadingIds.collectAsState()
                 val storageSummary by viewModel.storageSummary.collectAsState()
                 var showLeaveRoomChoiceDialog by remember { mutableStateOf(false) }
 
@@ -379,7 +381,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenArtistChannel = viewModel::openArtistByChannelId,
                                     homeFeedState = homeFeedState,
                                     onSelectHomeMoodChip = viewModel::selectHomeMoodChip,
-                                    onRefreshHomeFeed = viewModel::refreshHomeFeed
+                                    onRefreshHomeFeed = viewModel::refreshHomeFeed,
+                                    completedDownloadIds = completedDownloadIds,
+                                    downloadingIds = downloadingIds
                                 )
                             }
 
@@ -462,7 +466,9 @@ class MainActivity : ComponentActivity() {
                                         onCancelSleepTimer = viewModel::cancelSleepTimer,
                                         likedTrackIds = likedTrackIds,
                                         onToggleSongLike = viewModel::toggleSongLike,
-                                        onOpenArtist = viewModel::openArtistForTrack
+                                        onOpenArtist = viewModel::openArtistForTrack,
+                                        completedDownloadIds = completedDownloadIds,
+                                        downloadingIds = downloadingIds
                                     )
                                 }
                             }
@@ -649,7 +655,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenSimilarArtist = { channelId, name ->
                                 viewModel.openArtistByChannelId(channelId, name)
-                            }
+                            },
+                            completedDownloadIds = completedDownloadIds,
+                            downloadingIds = downloadingIds
                         )
                     }
 

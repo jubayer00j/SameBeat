@@ -200,7 +200,9 @@ fun ActiveRoomScreen(
     onCancelSleepTimer: () -> Unit = {},
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
-    onOpenArtist: (Track) -> Unit = {}
+    onOpenArtist: (Track) -> Unit = {},
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -276,7 +278,9 @@ fun ActiveRoomScreen(
                         onRemoveTrackFromQueue = onRemoveTrackFromQueue,
                         likedTrackIds = likedTrackIds,
                         onToggleSongLike = onToggleSongLike,
-                        onOpenArtist = onOpenArtist
+                        onOpenArtist = onOpenArtist,
+                        completedDownloadIds = completedDownloadIds,
+                        downloadingIds = downloadingIds
                     )
 
                     RoomTab.DISCOVER -> DiscoverTabContent(
@@ -308,7 +312,9 @@ fun ActiveRoomScreen(
                         onQueueAllFromPlaylist = onQueueAllFromPlaylist,
                         likedTrackIds = likedTrackIds,
                         onToggleSongLike = onToggleSongLike,
-                        onOpenArtist = onOpenArtist
+                        onOpenArtist = onOpenArtist,
+                        completedDownloadIds = completedDownloadIds,
+                        downloadingIds = downloadingIds
                     )
 
                     RoomTab.CHAT -> ChatTabContent(
@@ -482,7 +488,9 @@ private fun QueueTabContent(
     onRemoveTrackFromQueue: (Int) -> Unit,
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
-    onOpenArtist: (Track) -> Unit = {}
+    onOpenArtist: (Track) -> Unit = {},
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -526,7 +534,9 @@ private fun QueueTabContent(
                 onOpenSleepTimer = onOpenSleepTimer,
                 isLiked = room.currentTrack != null && likedTrackIds.contains(room.currentTrack.id),
                 onToggleLike = onToggleSongLike,
-                onArtistClick = onOpenArtist
+                onArtistClick = onOpenArtist,
+                isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
+                isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds
             )
             Spacer(modifier = Modifier.height(14.dp))
         }
@@ -747,7 +757,9 @@ private fun QueueTabContent(
                     onPlayNext = { onAddTrackToQueue(entry.track, true) },
                     onMoveUp = { onMoveTrackInQueue(index, index - 1) },
                     onMoveDown = { onMoveTrackInQueue(index, index + 1) },
-                    onRemove = { onRemoveTrackFromQueue(index) }
+                    onRemove = { onRemoveTrackFromQueue(index) },
+                    isDownloaded = entry.track.id in completedDownloadIds,
+                    isDownloading = entry.track.id in downloadingIds
                 )
             }
         }
@@ -798,7 +810,9 @@ private fun QueueTrackRow(
     onPlayNext: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -839,13 +853,23 @@ private fun QueueTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "${track.artist.ifBlank { "Unknown" }} • ${formatTimeMs(track.durationMs)}",
-                color = SameBeatColors.SecondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                    isCompleted = isDownloaded,
+                    isDownloading = isDownloading,
+                    sizeDp = 12
+                )
+                Text(
+                    text = "${track.artist.ifBlank { "Unknown" }} • ${formatTimeMs(track.durationMs)}",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Box {
@@ -940,7 +964,9 @@ private fun DiscoverTabContent(
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
-    onOpenArtist: (Track) -> Unit = {}
+    onOpenArtist: (Track) -> Unit = {},
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -958,7 +984,9 @@ private fun DiscoverTabContent(
             onShuffleAll = { tracks -> onPlayAllFromPlaylist(tracks, playlistDetailState.playlist.title, true) },
             onQueueAll = { tracks -> onQueueAllFromPlaylist(tracks, playlistDetailState.playlist.title) },
             onPlayTrackNow = onPlayTrackNow,
-            onOpenTrackOptions = { optionsTrack = it }
+            onOpenTrackOptions = { optionsTrack = it },
+            completedDownloadIds = completedDownloadIds,
+            downloadingIds = downloadingIds
         )
     } else {
     LazyColumn(

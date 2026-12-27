@@ -227,6 +227,34 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         container.offlineDownloadManager.downloadsFlow
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * Reactive set of videoIds with a COMPLETED and readable offline audio file.
+     * Single source of truth for offline badges across every track surface.
+     */
+    val completedDownloadIds: StateFlow<Set<String>> = downloadedTracks
+        .map { list ->
+            list.asSequence()
+                .filter { entity ->
+                    entity.status == com.listen.samebeat.data.download.DownloadStatus.COMPLETED &&
+                        container.offlineDownloadManager.isLocalFileReadable(entity.localPath)
+                }
+                .map { it.videoId }
+                .toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /**
+     * Reactive set of videoIds currently downloading.
+     */
+    val downloadingIds: StateFlow<Set<String>> = downloadedTracks
+        .map { list ->
+            list.asSequence()
+                .filter { it.status == com.listen.samebeat.data.download.DownloadStatus.DOWNLOADING }
+                .map { it.videoId }
+                .toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     private val _storageRefreshTick = MutableStateFlow(0)
     val storageSummary: StateFlow<com.listen.samebeat.data.download.StorageSummary> =
         kotlinx.coroutines.flow.combine(downloadedTracks, _storageRefreshTick) { downloads, _ ->

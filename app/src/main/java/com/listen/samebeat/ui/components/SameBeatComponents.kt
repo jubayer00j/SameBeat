@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Lyrics
@@ -175,6 +176,68 @@ fun MemberAvatar(
 }
 
 /**
+ * Shared Midnight Aurora offline-downloaded badge used across every track surface
+ * (Home, Search, Library, Playlists, Queue, Mini-Player, Now Playing).
+ * Renders a crisp Emerald check icon when completed, a compact spinner when downloading,
+ * and nothing otherwise — with zero layout shift when overlaid on artwork or inline next to text.
+ */
+@Composable
+fun DownloadedTrackBadge(
+    isCompleted: Boolean,
+    isDownloading: Boolean = false,
+    onArtwork: Boolean = false,
+    sizeDp: Int = 14,
+    modifier: Modifier = Modifier
+) {
+    if (!isCompleted && !isDownloading) return
+    if (onArtwork) {
+        Box(
+            modifier = modifier
+                .size((sizeDp + 6).dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.72f))
+                .border(
+                    width = 0.75.dp,
+                    color = if (isCompleted) SameBeatColors.AuroraEmerald.copy(alpha = 0.55f)
+                    else SameBeatColors.AuroraCyan.copy(alpha = 0.55f),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isCompleted) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Downloaded offline",
+                    tint = SameBeatColors.AuroraEmerald,
+                    modifier = Modifier.size(sizeDp.dp)
+                )
+            } else {
+                CircularProgressIndicator(
+                    color = SameBeatColors.AuroraCyan,
+                    strokeWidth = 1.6.dp,
+                    modifier = Modifier.size((sizeDp - 2).dp)
+                )
+            }
+        }
+    } else {
+        if (isCompleted) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Downloaded offline",
+                tint = SameBeatColors.AuroraEmerald,
+                modifier = modifier.size(sizeDp.dp)
+            )
+        } else {
+            CircularProgressIndicator(
+                color = SameBeatColors.AuroraCyan,
+                strokeWidth = 1.6.dp,
+                modifier = modifier.size((sizeDp - 1).dp)
+            )
+        }
+    }
+}
+
+/**
  * Large rounded album-art-blurred Now Playing card matching Option B Screen 2:
  * - Aurora/album art blurred backdrop with dark frosted gradient scrim
  * - Track title & artist, smooth glowing cyan line scrubber + timestamps
@@ -199,6 +262,8 @@ fun AuroraNowPlayingCard(
     isLiked: Boolean = false,
     onToggleLike: ((Track) -> Unit)? = null,
     onArtistClick: ((Track) -> Unit)? = null,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -295,22 +360,32 @@ fun AuroraNowPlayingCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = track.artist.ifBlank { "Unknown Artist" },
-                            color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
-                            fontSize = 14.sp,
-                            fontWeight = if (onArtistClick != null) FontWeight.Medium else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = if (onArtistClick != null) {
-                                Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onArtistClick(track) }
-                                    .padding(vertical = 2.dp)
-                            } else {
-                                Modifier
-                            }
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            DownloadedTrackBadge(
+                                isCompleted = isDownloaded,
+                                isDownloading = isDownloading,
+                                sizeDp = 14
+                            )
+                            Text(
+                                text = track.artist.ifBlank { "Unknown Artist" },
+                                color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                                fontSize = 14.sp,
+                                fontWeight = if (onArtistClick != null) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (onArtistClick != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onArtistClick(track) }
+                                        .padding(vertical = 2.dp)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                        }
                     }
                     if (onToggleLike != null) {
                         Spacer(modifier = Modifier.width(6.dp))

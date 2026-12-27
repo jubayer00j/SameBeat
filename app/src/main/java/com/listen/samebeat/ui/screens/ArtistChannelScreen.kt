@@ -83,7 +83,9 @@ fun ArtistChannelScreen(
     onToggleSongLike: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onOpenAlbum: (PlaylistSummary) -> Unit,
-    onOpenSimilarArtist: (String, String) -> Unit
+    onOpenSimilarArtist: (String, String) -> Unit,
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -468,19 +470,29 @@ fun ArtistChannelScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = buildString {
-                                            append(song.artist.ifBlank { details.name })
-                                            if (song.durationMs > 0L) {
-                                                append(" • ")
-                                                append(formatTimeMs(song.durationMs))
-                                            }
-                                        },
-                                        color = SameBeatColors.SecondaryText,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        com.listen.samebeat.ui.components.DownloadedTrackBadge(
+                                            isCompleted = song.id in completedDownloadIds,
+                                            isDownloading = song.id in downloadingIds,
+                                            sizeDp = 13
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(song.artist.ifBlank { details.name })
+                                                if (song.durationMs > 0L) {
+                                                    append(" • ")
+                                                    append(formatTimeMs(song.durationMs))
+                                                }
+                                            },
+                                            color = SameBeatColors.SecondaryText,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = { onToggleSongLike(song) },

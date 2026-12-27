@@ -199,7 +199,9 @@ fun HomeFeedSectionBlock(
     onPlayAllTracks: (List<Track>, String) -> Unit,
     onOpenTrackOptions: (Track) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
-    onOpenArtistChannel: (String, String) -> Unit
+    onOpenArtistChannel: (String, String) -> Unit,
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     when (section) {
         is HomeFeedSection.SongRowsShelf -> {
@@ -271,7 +273,9 @@ fun HomeFeedSectionBlock(
                                     track = track,
                                     imageLoader = imageLoader,
                                     onPlay = { onPlayTrackNow(track) },
-                                    onOptions = { onOpenTrackOptions(track) }
+                                    onOptions = { onOpenTrackOptions(track) },
+                                    isDownloaded = track.id in completedDownloadIds,
+                                    isDownloading = track.id in downloadingIds
                                 )
                             }
                         }
@@ -321,6 +325,17 @@ fun HomeFeedSectionBlock(
                                         cornerRadius = 14.dp,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    if (card.kind == HomeCardKind.TRACK) {
+                                        DownloadedTrackBadge(
+                                            isCompleted = card.id in completedDownloadIds,
+                                            isDownloading = card.id in downloadingIds,
+                                            onArtwork = true,
+                                            sizeDp = 13,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                        )
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -370,7 +385,9 @@ fun HomeFeedSectionBlock(
                             },
                             onOptions = if (card.kind == HomeCardKind.TRACK) {
                                 { onOpenTrackOptions(card.toTrack()) }
-                            } else null
+                            } else null,
+                            isDownloaded = card.kind == HomeCardKind.TRACK && card.id in completedDownloadIds,
+                            isDownloading = card.kind == HomeCardKind.TRACK && card.id in downloadingIds
                         )
                     }
                 }
@@ -459,7 +476,9 @@ fun HomeFeedSectionBlock(
                                         track = track,
                                         imageLoader = imageLoader,
                                         onPlay = { onPlayTrackNow(track) },
-                                        onOptions = { onOpenTrackOptions(track) }
+                                        onOptions = { onOpenTrackOptions(track) },
+                                        isDownloaded = track.id in completedDownloadIds,
+                                        isDownloading = track.id in downloadingIds
                                     )
                                 }
                             }
@@ -481,7 +500,9 @@ fun HomeFeedSectionBlock(
                                 },
                                 onOptions = if (card.kind == HomeCardKind.TRACK) {
                                     { onOpenTrackOptions(card.toTrack()) }
-                                } else null
+                                } else null,
+                                isDownloaded = card.kind == HomeCardKind.TRACK && card.id in completedDownloadIds,
+                                isDownloading = card.kind == HomeCardKind.TRACK && card.id in downloadingIds
                             )
                         }
                     }
@@ -521,7 +542,9 @@ private fun HomeCompactTrackRow(
     track: Track,
     imageLoader: ImageLoader,
     onPlay: () -> Unit,
-    onOptions: () -> Unit
+    onOptions: () -> Unit,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false
 ) {
     Row(
         modifier = Modifier
@@ -553,13 +576,23 @@ private fun HomeCompactTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = track.artist.ifBlank { "YouTube Music" },
-                color = SameBeatColors.SecondaryText,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DownloadedTrackBadge(
+                    isCompleted = isDownloaded,
+                    isDownloading = isDownloading,
+                    sizeDp = 12
+                )
+                Text(
+                    text = track.artist.ifBlank { "YouTube Music" },
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         IconButton(onClick = onOptions, modifier = Modifier.size(30.dp)) {
             Icon(
@@ -578,7 +611,9 @@ private fun HomeCardTile(
     card: HomeCardItem,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
-    onOptions: (() -> Unit)?
+    onOptions: (() -> Unit)?,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false
 ) {
     val isArtist = card.kind == HomeCardKind.ARTIST
     Column(
@@ -602,6 +637,17 @@ private fun HomeCardTile(
                 cornerRadius = if (isArtist) 63.dp else 12.dp,
                 modifier = Modifier.fillMaxSize()
             )
+            if (card.kind == HomeCardKind.TRACK) {
+                DownloadedTrackBadge(
+                    isCompleted = isDownloaded,
+                    isDownloading = isDownloading,
+                    onArtwork = true,
+                    sizeDp = 13,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                )
+            }
             if (onOptions != null) {
                 Box(
                     modifier = Modifier

@@ -113,7 +113,9 @@ fun FullNowPlayingScreen(
     onOpenArtist: (Track) -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState = com.listen.samebeat.data.lyrics.LyricsUiState.Idle,
-    onRequestLyricsPreload: () -> Unit = {}
+    onRequestLyricsPreload: () -> Unit = {},
+    completedDownloadIds: Set<String> = emptySet(),
+    downloadingIds: Set<String> = emptySet()
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -298,7 +300,9 @@ fun FullNowPlayingScreen(
                     onOpenSleepTimer = onOpenSleepTimer,
                     isLiked = currentTrack != null && likedTrackIds.contains(currentTrack.id),
                     onToggleLike = onToggleSongLike,
-                    onArtistClick = onOpenArtist
+                    onArtistClick = onOpenArtist,
+                    isDownloaded = currentTrack != null && currentTrack.id in completedDownloadIds,
+                    isDownloading = currentTrack != null && currentTrack.id in downloadingIds
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             }
@@ -523,7 +527,9 @@ fun FullNowPlayingScreen(
                         onPlayNext = { onAddTrackToQueue(entry.track, true) },
                         onMoveUp = { onMoveTrackInQueue(index, index - 1) },
                         onMoveDown = { onMoveTrackInQueue(index, index + 1) },
-                        onRemove = { onRemoveTrackFromQueue(index) }
+                        onRemove = { onRemoveTrackFromQueue(index) },
+                        isDownloaded = entry.track.id in completedDownloadIds,
+                        isDownloading = entry.track.id in downloadingIds
                     )
                 }
             }
@@ -575,7 +581,9 @@ private fun SoloQueueRow(
     onPlayNext: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -615,13 +623,23 @@ private fun SoloQueueRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "${track.artist.ifBlank { "Unknown" }} • ${formatTimeMs(track.durationMs)}",
-                color = SameBeatColors.SecondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                DownloadedTrackBadge(
+                    isCompleted = isDownloaded,
+                    isDownloading = isDownloading,
+                    sizeDp = 12
+                )
+                Text(
+                    text = "${track.artist.ifBlank { "Unknown" }} • ${formatTimeMs(track.durationMs)}",
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Box {
             IconButton(
