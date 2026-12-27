@@ -65,7 +65,7 @@ fun MainFloatingBottomDock(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp)
             .shadow(18.dp, RoundedCornerShape(999.dp))
             .clip(RoundedCornerShape(999.dp))
             .background(SameBeatColors.SurfaceCard.copy(alpha = 0.96f))
@@ -236,7 +236,7 @@ fun PersistentMiniPlayerBar(
                         )
                     }
                     Text(
-                        text = track.artist.ifBlank { "Unknown Artist" },
+                        text = track.displayArtist(),
                         color = SameBeatColors.SecondaryText,
                         fontSize = 12.sp,
                         maxLines = 1,

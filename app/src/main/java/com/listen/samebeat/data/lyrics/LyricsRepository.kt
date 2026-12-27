@@ -41,7 +41,7 @@ import kotlin.math.abs
 enum class LyricsSource(val label: String) {
     LRCLIB("LRCLIB"),
     NETEASE("NetEase"),
-    YOUTUBE_MUSIC("YT Music"),
+    YOUTUBE_MUSIC("Built-in"),
     YOUTUBE_CAPTIONS("Captions"),
     MANUAL("Custom");
 
@@ -49,7 +49,7 @@ enum class LyricsSource(val label: String) {
         fun fromLabel(label: String): LyricsSource =
             entries.firstOrNull { it.label.equals(label, ignoreCase = true) }
                 ?: when (label.trim().lowercase()) {
-                    "youtube music" -> YOUTUBE_MUSIC
+                    "youtube music", "yt music", "built-in" -> YOUTUBE_MUSIC
                     "youtube captions" -> YOUTUBE_CAPTIONS
                     else -> MANUAL
                 }
@@ -60,7 +60,7 @@ enum class LyricsProvider(val label: String) {
     AUTO("Auto"),
     LRCLIB("LRCLIB"),
     NETEASE("NetEase"),
-    YOUTUBE_MUSIC("YT Music"),
+    YOUTUBE_MUSIC("Built-in"),
     YOUTUBE_CAPTIONS("Captions");
 
     companion object {

@@ -3342,4 +3342,54 @@ class SameBeatCoreTest {
         assertTrue(artistQueryRefined.artists.isEmpty())
         assertEquals("v_hit", artistQueryRefined.tracks.first().id)
     }
+
+    @Test
+    fun searchRankingEngine_allowsExactMatchOfficialArtistBelow100kButRejectsNonExactAndOrdinary() {
+        val engine = com.listen.samebeat.data.remote.SearchRankingEngine
+        val indieOfficial = com.listen.samebeat.data.model.SimilarArtistItem(
+            channelId = "UCindieOfficial",
+            name = "Shironamhin",
+            subscriberText = "42K subscribers",
+            isTopResultCard = true,
+            isOfficialArtist = true
+        )
+        val ordinaryExact = com.listen.samebeat.data.model.SimilarArtistItem(
+            channelId = "UCordinary",
+            name = "Shironamhin",
+            subscriberText = "42K subscribers",
+            isTopResultCard = false,
+            isOfficialArtist = false
+        )
+        val topicExact = com.listen.samebeat.data.model.SimilarArtistItem(
+            channelId = "UCtopicSmall",
+            name = "Shironamhin - Topic",
+            subscriberText = "12K subscribers",
+            isOfficialArtist = true
+        )
+
+        // Exact artist-name query: official artist <100K IS allowed and pinned as hero card
+        assertTrue(engine.isEstablishedArtist(indieOfficial, "Shironamhin"))
+        val exactRefined = engine.refineSearchResults(
+            com.listen.samebeat.data.model.SearchResults(
+                artists = listOf(indieOfficial, ordinaryExact, topicExact),
+                tracks = listOf(
+                    com.listen.samebeat.data.model.Track("t_indie", "Hashimukh", "Shironamhin", durationMs = 240_000L)
+                )
+            ),
+            query = "Shironamhin"
+        )
+        assertEquals("UCindieOfficial", exactRefined.pinnedTopArtist?.channelId)
+        assertTrue(exactRefined.artists.isEmpty())
+
+        // Non-exact / song query: <100K artist stays filtered out; ordinary & tiny Topic channels always rejected
+        assertFalse(engine.isEstablishedArtist(indieOfficial, "Hashimukh"))
+        assertFalse(engine.isEstablishedArtist(ordinaryExact, "Shironamhin"))
+        assertFalse(engine.isEstablishedArtist(topicExact, "Shironamhin - Topic"))
+
+        // Track.displayArtist() strips legacy "YouTube Music" / blank fallbacks
+        assertEquals("Unknown Artist", com.listen.samebeat.data.model.Track(artist = "").displayArtist())
+        assertEquals("Unknown Artist", com.listen.samebeat.data.model.Track(artist = "YouTube Music").displayArtist())
+        assertEquals("Unknown Artist", com.listen.samebeat.data.model.Track(artist = "YT Music").displayArtist())
+        assertEquals("Arijit Singh", com.listen.samebeat.data.model.Track(artist = "Arijit Singh").displayArtist())
+    }
 }

@@ -586,7 +586,7 @@ private fun HomeCompactTrackRow(
                     sizeDp = 12
                 )
                 Text(
-                    text = track.artist.ifBlank { "YouTube Music" },
+                    text = track.artist.ifBlank { "Unknown Artist" },
                     color = SameBeatColors.SecondaryText,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -692,7 +692,7 @@ private fun HomeCardTile(
 private fun HomeCardItem.toTrack(): Track = Track(
     id = id,
     title = title,
-    artist = subtitle.split("•").firstOrNull()?.trim().orEmpty().ifBlank { "YouTube Music" },
+    artist = subtitle.split("•").firstOrNull()?.trim().orEmpty().ifBlank { "Unknown Artist" },
     thumbUrl = thumbUrl,
     durationMs = durationMs,
     artistChannelId = artistChannelId

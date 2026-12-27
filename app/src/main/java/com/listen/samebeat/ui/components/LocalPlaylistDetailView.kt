@@ -603,7 +603,7 @@ fun AddToLocalPlaylistSheet(
                 val expired = com.listen.samebeat.ui.SyncedPlaylistHelper.isAuthExpiredError(err)
                 authExpiredError = expired
                 createError = if (expired) {
-                    "Your YouTube Music session expired. Reconnect to finish creating this playlist."
+                    "Your music account session expired. Reconnect to finish creating this playlist."
                 } else {
                     err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Couldn't create playlist. Try again."
@@ -676,14 +676,14 @@ fun AddToLocalPlaylistSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Sync to YouTube Music",
+                                    text = "Sync to Music Account",
                                     color = SameBeatColors.PrimaryText,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (syncToYtm) "Creates on your YT Music account" else "Saves locally on this device",
+                                    text = if (syncToYtm) "Saves to your connected music account" else "Saves locally on this device",
                                     color = SameBeatColors.SecondaryText,
                                     fontSize = 11.5.sp,
                                     maxLines = 1

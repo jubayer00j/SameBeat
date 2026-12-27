@@ -40,6 +40,22 @@ data class Track(
     fun withQueueRowId(): Track =
         if (queueRowId.isNotBlank()) this
         else copy(queueRowId = "q_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}")
+
+    fun displayArtist(): String = sanitizeArtistDisplay(artist)
+
+    companion object {
+        fun sanitizeArtistDisplay(raw: String): String {
+            val trimmed = raw.trim()
+            return if (trimmed.isBlank() ||
+                trimmed.equals("YouTube Music", ignoreCase = true) ||
+                trimmed.equals("YT Music", ignoreCase = true)
+            ) {
+                "Unknown Artist"
+            } else {
+                trimmed
+            }
+        }
+    }
 }
 
 data class ArtistAlbumItem(

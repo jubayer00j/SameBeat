@@ -499,7 +499,7 @@ fun LyricsBottomSheet(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (loadingProvider == LyricsProvider.AUTO) {
-                                    "Checking LRCLIB, NetEase, YT Music & Captions"
+                                    "Checking LRCLIB, NetEase, Built-in & Captions"
                                 } else {
                                     "Matching track duration & timestamps"
                                 },

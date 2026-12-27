@@ -283,7 +283,7 @@ fun LocalPlaylistTrackEntity.toTrack(): Track = Track(
 fun RecentlyPlayedEntity.toTrack(): Track = Track(
     id = videoId,
     title = title,
-    artist = artist,
+    artist = Track.sanitizeArtistDisplay(artist),
     thumbUrl = artworkUrl,
     durationMs = durationMs
 )
@@ -291,7 +291,7 @@ fun RecentlyPlayedEntity.toTrack(): Track = Track(
 fun DownloadedTrackEntity.toTrack(): Track = Track(
     id = videoId,
     title = title,
-    artist = artist,
+    artist = Track.sanitizeArtistDisplay(artist),
     thumbUrl = artworkUrl,
     durationMs = durationMs
 )

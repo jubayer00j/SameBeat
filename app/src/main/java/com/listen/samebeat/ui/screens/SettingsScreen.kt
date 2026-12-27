@@ -207,7 +207,7 @@ fun SettingsScreen(
                 start = 18.dp,
                 end = 18.dp,
                 top = 6.dp,
-                bottom = if (hasMiniPlayer) 96.dp else 18.dp
+                bottom = if (hasMiniPlayer) 86.dp else 18.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -277,7 +277,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsSectionCard(title = "Account & YouTube Music") {
+                SettingsSectionCard(title = "Account & Music Library") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -492,7 +492,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "YouTube Music",
+                                    text = "Music Account",
                                     color = SameBeatColors.PrimaryText,
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.SemiBold,

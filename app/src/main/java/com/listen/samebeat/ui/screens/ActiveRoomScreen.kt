@@ -1029,7 +1029,7 @@ private fun DiscoverTabContent(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search YouTube Music...",
+                            text = "Search songs, artists, lyrics",
                             color = SameBeatColors.SecondaryText,
                             fontSize = 14.sp,
                             maxLines = 1
@@ -1226,9 +1226,9 @@ private fun DiscoverTabContent(
                 ) {
                     Text(
                         text = when {
-                            ytMusicStatus == YtMusicStatus.EXPIRED -> "YouTube Music session expired"
-                            !ytMusicError.isNullOrBlank() -> "Couldn't sync YouTube Music"
-                            else -> "Connect your YouTube Music"
+                            ytMusicStatus == YtMusicStatus.EXPIRED -> "Music account session expired"
+                            !ytMusicError.isNullOrBlank() -> "Couldn't sync music library"
+                            else -> "Connect your music account"
                         },
                         color = SameBeatColors.PrimaryText,
                         fontWeight = FontWeight.SemiBold,
@@ -1493,7 +1493,7 @@ private fun DiscoverTabContent(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Songs you play in SameBeat or YouTube Music will appear here.",
+                            text = "Songs you play in SameBeat will appear here.",
                             color = SameBeatColors.SecondaryText,
                             fontSize = 12.5.sp
                         )

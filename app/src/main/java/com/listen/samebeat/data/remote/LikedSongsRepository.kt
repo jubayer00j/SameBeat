@@ -83,7 +83,7 @@ class LikedSongsRepository(
     fun toggleLike(track: Track, onFeedback: ((String) -> Unit)? = null) {
         if (track.id.isBlank()) return
         if (secureCookieStore.status.value != YtMusicStatus.CONNECTED || secureCookieStore.getCredentials() == null) {
-            onFeedback?.invoke("Connect YouTube Music in Settings to like songs")
+            onFeedback?.invoke("Connect your music account in Settings to like songs")
             return
         }
         // Per-track in-flight guard: ignore double-taps while a request for this track is running
@@ -154,7 +154,7 @@ class LikedSongsRepository(
                             likedSongDao.deleteById(track.id)
                         }
                     }
-                    onFeedback?.invoke(err.message ?: "Couldn't sync like with YouTube Music")
+                    onFeedback?.invoke(err.message ?: "Couldn't sync like with your music account")
                 }
             } finally {
                 inFlightLikeToggles.remove(track.id)

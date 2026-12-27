@@ -74,7 +74,7 @@ fun YouTubeMusicConnectorScreen(
             Spacer(modifier = Modifier.width(6.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Connect YouTube Music",
+                    text = "Connect Music Account",
                     color = SameBeatColors.PrimaryText,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,

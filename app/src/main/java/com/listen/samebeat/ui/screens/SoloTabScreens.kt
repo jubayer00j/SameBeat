@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -251,9 +254,10 @@ fun SoloMainShellScreen(
     onToggleLyricsRomanization: (String) -> Unit = {},
     ytmBannerDismissedAtMs: Long = 0L,
     onDismissYtmBanner: () -> Unit = {},
+    selectedTab: MainTab = MainTab.HOME,
+    onSelectTab: (MainTab) -> Unit = {},
     onExpandNowPlaying: () -> Unit = {}
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -265,7 +269,10 @@ fun SoloMainShellScreen(
     val currentTrack = activeRoom?.currentTrack ?: soloState.currentTrack
     val liveRoomCode = activeRoom?.code ?: userActiveRoomCode
     val hasMiniPlayer = currentTrack != null
-    val tabBottomPadding: Dp = if (hasMiniPlayer) 184.dp else 104.dp
+    val navBarBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars
+        .asPaddingValues()
+        .calculateBottomPadding()
+    val tabBottomPadding: Dp = navBarBottom + if (hasMiniPlayer) 146.dp else 78.dp
 
     LaunchedEffect(Unit) {
         onHomeEntered()
@@ -354,7 +361,7 @@ fun SoloMainShellScreen(
                     onOpenSettings = onOpenSettings,
                     onReturnToActiveRoom = onReturnToActiveRoom,
                     onJoinRoom = onJoinRoom,
-                    onOpenRoomsTab = { selectedTab = MainTab.ROOMS },
+                    onOpenRoomsTab = { onSelectTab(MainTab.ROOMS) },
                     onStartRoomFromSolo = {
                         if (currentTrack != null) onStartRoomFromSolo() else onStartRoom()
                     },
@@ -487,8 +494,9 @@ fun SoloMainShellScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (currentTrack != null) {
                 PersistentMiniPlayerBar(
@@ -517,7 +525,7 @@ fun SoloMainShellScreen(
                     }
                     if (playlistDetailState != null) onClosePlaylist()
                     if (openLocalPlaylist != null) onCloseLocalPlaylist()
-                    selectedTab = nextTab
+                    onSelectTab(nextTab)
                 }
             )
         }
@@ -565,7 +573,7 @@ fun SoloMainShellScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = selectedTrack.artist.ifBlank { "YouTube Music" },
+                                text = selectedTrack.artist.ifBlank { "Unknown Artist" },
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 12.5.sp,
                                 maxLines = 1,
@@ -764,7 +772,7 @@ private fun SoloHomeTab(
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh YouTube Music",
+                                        contentDescription = "Refresh music library",
                                         tint = SameBeatColors.SecondaryText,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -1282,7 +1290,7 @@ private fun SoloHomeTab(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = track.artist.ifBlank { "YouTube Music" },
+                                        text = track.artist.ifBlank { "Unknown Artist" },
                                         color = SameBeatColors.SecondaryText,
                                         fontSize = 11.5.sp,
                                         maxLines = 1,
@@ -1393,7 +1401,7 @@ private fun SoloSearchTab(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search YouTube Music...",
+                            text = "Search songs, artists, lyrics",
                             color = SameBeatColors.SecondaryText,
                             fontSize = 14.5.sp,
                             maxLines = 1
@@ -1637,7 +1645,7 @@ private fun SoloSearchTab(
                                         sizeDp = 13
                                     )
                                     Text(
-                                        text = track.artist.ifBlank { "YouTube Music" },
+                                        text = track.artist.ifBlank { "Unknown Artist" },
                                         color = SameBeatColors.AuroraCyan,
                                         fontSize = 12.sp,
                                         maxLines = 1,
@@ -1708,7 +1716,7 @@ private fun SoloSearchTab(
         } else if (!isSearchFocused) {
             item(key = "search_empty_hint") {
                 EmptySectionCard(
-                    title = "Find any track on YouTube Music",
+                    title = "Find any song, artist, or lyric",
                     subtitle = "Tap the search bar to search songs, artists, or revisit recent queries."
                 )
             }
@@ -2309,7 +2317,7 @@ private fun SoloLibraryTab(
         item(key = "library_playlists") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "YouTube Music Playlists",
+                    text = "Synced Playlists",
                     color = SameBeatColors.PrimaryText,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -2318,7 +2326,7 @@ private fun SoloLibraryTab(
                 if (playlists.isEmpty()) {
                     EmptySectionCard(
                         title = "No playlists synced yet",
-                        subtitle = "Connect YouTube Music above to browse and play your playlists."
+                        subtitle = "Connect your music account above to browse and play your synced playlists."
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2396,7 +2404,7 @@ private fun SoloLibraryTab(
                 if (likedSongs.isEmpty()) {
                     EmptySectionCard(
                         title = "No liked songs cached",
-                        subtitle = "Connect YouTube Music to sync your Liked Songs privately on-device."
+                        subtitle = "Connect your music account to sync your Liked Songs privately on-device."
                     )
                 } else {
                     val visible = if (showAllLiked) likedSongs else likedSongs.take(5)
@@ -2449,7 +2457,7 @@ private fun SoloLibraryTab(
                     val expired = com.listen.samebeat.ui.SyncedPlaylistHelper.isAuthExpiredError(err)
                     authExpiredError = expired
                     createError = if (expired) {
-                        "Your YouTube Music session expired. Reconnect to finish creating this playlist."
+                        "Your music account session expired. Reconnect to finish creating this playlist."
                     } else {
                         err.localizedMessage?.takeIf { it.isNotBlank() }
                             ?: "Couldn't create playlist. Try again."
@@ -2496,14 +2504,14 @@ private fun SoloLibraryTab(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Sync to YouTube Music",
+                                    text = "Sync to Music Account",
                                     color = SameBeatColors.PrimaryText,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (syncToYtm) "Appears in your YT Music library" else "Saves locally on this device",
+                                    text = if (syncToYtm) "Appears in your connected music library" else "Saves locally on this device",
                                     color = SameBeatColors.SecondaryText,
                                     fontSize = 11.5.sp,
                                     maxLines = 1
@@ -2781,9 +2789,9 @@ private fun YouTubeMusicConnectCard(
                 ) {
                     Text(
                         text = when {
-                            ytMusicStatus == YtMusicStatus.EXPIRED -> "YouTube Music session expired"
-                            !ytMusicError.isNullOrBlank() -> "Couldn't sync YouTube Music"
-                            else -> "Unlock your YouTube Music"
+                            ytMusicStatus == YtMusicStatus.EXPIRED -> "Music account session expired"
+                            !ytMusicError.isNullOrBlank() -> "Couldn't sync music library"
+                            else -> "Connect your music account"
                         },
                         color = SameBeatColors.PrimaryText,
                         fontWeight = FontWeight.Bold,
@@ -2952,7 +2960,7 @@ private fun CompactTrackRow(
                     sizeDp = 13
                 )
                 Text(
-                    text = track.artist.ifBlank { "YouTube Music" },
+                    text = track.artist.ifBlank { "Unknown Artist" },
                     color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     fontSize = 12.sp,
                     maxLines = 1,

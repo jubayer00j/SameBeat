@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -91,14 +92,15 @@ fun PlaylistDetailView(
         state.isLoading -> "$effectiveCount songs • Loading..."
         effectiveCount == 1 -> "1 song"
         effectiveCount > 1 -> "$effectiveCount songs"
-        else -> "YouTube Music Playlist"
+        else -> "Synced Playlist"
     }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 168.dp),
+            .background(SameBeatColors.Background)
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 148.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Header Card: Back arrow + Cover Art + Full Title + Track Count + Action Row
@@ -333,9 +335,9 @@ fun PlaylistDetailView(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             val meta = if (track.durationMs > 0L) {
-                                "${track.artist.ifBlank { "YouTube Music" }} • ${formatTimeMs(track.durationMs)}"
+                                "${track.artist.ifBlank { "Unknown Artist" }} • ${formatTimeMs(track.durationMs)}"
                             } else {
-                                track.artist.ifBlank { "YouTube Music" }
+                                track.artist.ifBlank { "Unknown Artist" }
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

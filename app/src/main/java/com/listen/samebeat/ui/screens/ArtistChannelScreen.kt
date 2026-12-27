@@ -86,9 +86,10 @@ fun ArtistChannelScreen(
     onOpenSimilarArtist: (String, String) -> Unit,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
-    hasMiniPlayer: Boolean = false
+    hasMiniPlayer: Boolean = false,
+    backEnabled: Boolean = true
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = backEnabled, onBack = onBack)
     val context = LocalContext.current
 
     Box(
@@ -205,7 +206,7 @@ fun ArtistChannelScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 108.dp else 48.dp)
+                    contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 88.dp else 24.dp)
                 ) {
                     // Hero banner + circular avatar + Subscribe + Play / Shuffle
                     item(key = "artist_hero") {

@@ -1138,7 +1138,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         val details = current.details ?: return
         if (current.isUpdatingSubscription) return
         if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
-            _snackbarMessage.value = "Connect YouTube Music in Settings to subscribe to artists"
+            _snackbarMessage.value = "Connect your music account in Settings to subscribe to artists"
             return
         }
         val wasSubscribed = details.isSubscribed
@@ -1300,7 +1300,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
         if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
             val authErr = com.listen.samebeat.data.remote.InnerTubeClient.AuthExpiredException(
-                "Your YouTube Music session expired. Reconnect to finish creating \"$clean\"."
+                "Your music account session expired. Reconnect to finish creating \"$clean\"."
             )
             _snackbarMessage.value = authErr.message
             onResult(Result.failure(authErr))
@@ -1337,20 +1337,20 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 )
                 _snackbarMessage.value = when {
                     skippedLocalTrack ->
-                        "Created \"$clean\" on YouTube Music — \"${initialTrack?.title}\" is local-only and couldn't be added"
+                        "Created \"$clean\" in your music library — \"${initialTrack?.title}\" is local-only and couldn't be added"
                     validVideoId != null ->
-                        "Created \"$clean\" on YouTube Music & added ${initialTrack?.title}"
+                        "Created \"$clean\" in your music library & added ${initialTrack?.title}"
                     else ->
-                        "Created \"$clean\" on YouTube Music"
+                        "Created \"$clean\" in your music library"
                 }
                 refreshYouTubeMusicLibrary()
                 onResult(Result.success(Unit))
             }.onFailure { err ->
                 val msg = if (SyncedPlaylistHelper.isAuthExpiredError(err)) {
-                    "Your YouTube Music session expired. Reconnect to finish creating \"$clean\"."
+                    "Your music account session expired. Reconnect to finish creating \"$clean\"."
                 } else {
                     err.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Couldn't create YouTube Music playlist."
+                        ?: "Couldn't create synced playlist."
                 }
                 _snackbarMessage.value = msg
                 onResult(Result.failure(err))
@@ -1751,7 +1751,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 }
             }.onFailure { err ->
                 // True auth expiration or total network failure
-                _ytMusicError.value = err.localizedMessage ?: "Couldn't load YouTube Music library."
+                _ytMusicError.value = err.localizedMessage ?: "Couldn't load synced music library."
                 _snackbarMessage.value = _ytMusicError.value
             }
         }
@@ -1796,7 +1796,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 )
             }.onFailure { err ->
                 val latest = _homeFeedState.value
-                val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't load YouTube Music feed"
+                val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't load music feed"
                 val isMoodSwitch = params != rollbackParamsOnFailure
                 _homeFeedState.value = latest.copy(
                     selectedMoodParams = rollbackParamsOnFailure,
@@ -1841,7 +1841,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             container.preferencesRepository.clearYtmConnectBannerDismissal()
             _ytMusicError.value = null
             _ytSectionNotes.value = emptyMap()
-            _snackbarMessage.value = "YouTube Music: Connected"
+            _snackbarMessage.value = "Music account connected"
             refreshYouTubeMusicLibrary()
         }
         return saved
@@ -1855,7 +1855,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         _homeFeedState.value = HomeFeedUiState()
         _ytMusicError.value = null
         _ytSectionNotes.value = emptyMap()
-        _snackbarMessage.value = "YouTube Music disconnected"
+        _snackbarMessage.value = "Music account disconnected"
     }
 
     // Authentication actions

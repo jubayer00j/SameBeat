@@ -140,7 +140,7 @@ class InnerTubeClient(
         if (authExpired && !loadedAnything) {
             cookieStore.markExpired()
             return@withContext Result.failure(
-                AuthExpiredException("YouTube Music session expired. Tap Reconnect.")
+                AuthExpiredException("Music account session expired. Tap Reconnect.")
             )
         }
 
@@ -158,7 +158,7 @@ class InnerTubeClient(
 
     suspend fun fetchPlaylistTracks(browseId: String): Result<List<Track>> = withContext(Dispatchers.IO) {
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music to open playlists."))
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account to open playlists."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
             val normalizedBrowseId = normalizePlaylistBrowseId(browseId)
@@ -303,7 +303,7 @@ class InnerTubeClient(
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty videoId"))
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music in Settings to like songs."))
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account in Settings to like songs."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
             val payload = buildLikePayload(buildInnerTubeContext(), cleanId)
@@ -339,7 +339,7 @@ class InnerTubeClient(
             return@withContext Result.failure(IllegalArgumentException("Playlist title cannot be empty"))
         }
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music in Settings first."))
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account in Settings first."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
             val payload = buildCreatePlaylistPayload(
@@ -359,7 +359,7 @@ class InnerTubeClient(
             )
             val playlistId = parseCreatePlaylistResponse(responseJson)
                 ?: return@withContext Result.failure(
-                    IllegalStateException("YouTube Music did not return a playlist ID.")
+                    IllegalStateException("Music library did not return a playlist ID.")
                 )
             Result.success(playlistId)
         } catch (e: AuthExpiredException) {
@@ -418,7 +418,7 @@ class InnerTubeClient(
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty videoId"))
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music in Settings to unlike songs."))
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account in Settings to unlike songs."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
             val payload = buildLikePayload(buildInnerTubeContext(), cleanId)
@@ -508,7 +508,7 @@ class InnerTubeClient(
             return@withContext Result.failure(IllegalArgumentException("Invalid artist channel ID"))
         }
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music in Settings to subscribe."))
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account in Settings to subscribe."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
             val payload = buildSubscribePayload(buildInnerTubeContext(), cleanId)
@@ -538,7 +538,7 @@ class InnerTubeClient(
             return@withContext Result.failure(IllegalArgumentException("Invalid artist channel ID"))
         }
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music in Settings to unsubscribe."))
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account in Settings to unsubscribe."))
         ensureWebRemixBootstrap(creds.rawCookieHeader)
         try {
             val payload = buildSubscribePayload(buildInnerTubeContext(), cleanId)
@@ -803,7 +803,7 @@ class InnerTubeClient(
             }
 
             val parsed = runCatching { JsonParser.parseString(bodyStr).asJsonObject }
-                .getOrElse { throw IllegalStateException("[$operationLabel] Invalid JSON from YouTube Music.") }
+                .getOrElse { throw IllegalStateException("[$operationLabel] Invalid response from music service.") }
 
             // Refresh visitorData if InnerTube returned a fresher one
             parsed.getAsJsonObject("responseContext")?.get("visitorData")?.asString?.takeIf { it.isNotBlank() }?.let {
@@ -822,7 +822,7 @@ class InnerTubeClient(
             }
 
             if (requireAuthenticated && isLoggedOutResponse(parsed)) {
-                throw AuthExpiredException("[$operationLabel] YouTube Music session logged out. Tap Reconnect.")
+                throw AuthExpiredException("[$operationLabel] Music account session expired. Tap Reconnect.")
             }
 
             return parsed
@@ -891,7 +891,7 @@ class InnerTubeClient(
         val longByline = item.getAsJsonObject("longBylineText")
         val shortByline = item.getAsJsonObject("shortBylineText")
         val rawArtist = readRunsText(longByline) ?: readRunsText(shortByline) ?: ""
-        val artist = rawArtist.split("•").firstOrNull()?.trim().orEmpty().ifBlank { "YouTube Music" }
+        val artist = rawArtist.split("•").firstOrNull()?.trim().orEmpty().ifBlank { "Unknown Artist" }
         val artistChannelId = extractArtistChannelIdFromRuns(longByline)
             .ifBlank { extractArtistChannelIdFromRuns(shortByline) }
         val durationText = readRunsText(item.getAsJsonObject("lengthText"))
@@ -1381,7 +1381,7 @@ class InnerTubeClient(
             val parts = subtitleRaw.split("•").map { it.trim() }.filter { it.isNotBlank() }
             val artist = parts.firstOrNull {
                 !it.contains(":") && !it.equals("Song", true) && !it.equals("Video", true) && !it.endsWith("plays", true)
-            } ?: "YouTube Music"
+            } ?: "Unknown Artist"
 
             var artistChannelId = extractArtistChannelIdFromRuns(subtitleTextObj)
             if (artistChannelId.isBlank()) {
@@ -1421,7 +1421,7 @@ class InnerTubeClient(
             val title = readRunsText(item.getAsJsonObject("title")) ?: return null
             val subtitleObj = item.getAsJsonObject("subtitle")
             val artist = readRunsText(subtitleObj)
-                ?.split("•")?.firstOrNull()?.trim()?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+                ?.split("•")?.firstOrNull()?.trim()?.ifBlank { "Unknown Artist" } ?: "Unknown Artist"
             val artistChannelId = extractArtistChannelIdFromRuns(subtitleObj)
             val thumbUrl = readThumbnailUrl(item).ifBlank { fallbackThumbUrl(videoId) }
             return Track(
@@ -1616,7 +1616,7 @@ class InnerTubeClient(
                                 ?.split("•")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
                             val artist = subtitleParts.firstOrNull {
                                 !it.equals("Song", ignoreCase = true) && !it.equals("Video", ignoreCase = true)
-                            }.orEmpty().ifBlank { "YouTube Music" }
+                            }.orEmpty().ifBlank { "Unknown Artist" }
                             val durationMs = parseDurationMs(subtitleParts.lastOrNull { it.contains(":") })
                             tracks.add(
                                 Track(
@@ -1936,17 +1936,22 @@ object SearchRankingEngine {
             return subCount != null && subCount >= MIN_ESTABLISHED_SUBSCRIBERS
         }
 
+        val normQuery = normalizeQuery(query)
+        val normName = normalizeQuery(artist.name)
+        val isExactNameMatch = normQuery.isNotBlank() && normName == normQuery
+
         if (subCount != null) {
-            return subCount >= MIN_ESTABLISHED_SUBSCRIBERS
+            if (subCount >= MIN_ESTABLISHED_SUBSCRIBERS) return true
+            // Allow smaller official artists (< 100K) ONLY on an exact artist-name match
+            return artist.isOfficialArtist && isExactNameMatch
         }
 
         // No explicit subscriber count in subtitle: require official artist indicator AND
         // either top-result prominence or strong query match.
         if (!artist.isOfficialArtist) return false
-        val normQuery = normalizeQuery(query)
-        val normName = normalizeQuery(artist.name)
         return artist.isTopResultCard ||
-            (normQuery.isNotBlank() && (normName == normQuery || (normQuery.length >= 4 && normName.startsWith(normQuery))))
+            isExactNameMatch ||
+            (normQuery.length >= 4 && normName.startsWith(normQuery))
     }
 
     fun isClearArtistNameQuery(

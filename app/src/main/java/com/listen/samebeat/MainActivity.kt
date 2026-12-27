@@ -194,8 +194,14 @@ class MainActivity : ComponentActivity() {
 
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
-                val hasMiniPlayerOnHome = currentRoute == ROUTE_HOME &&
-                    (activeRoom?.currentTrack != null || soloState.currentTrack != null)
+                var selectedMainTab by rememberSaveable { mutableStateOf(com.listen.samebeat.ui.components.MainTab.HOME) }
+                val globalCurrentTrack = activeRoom?.currentTrack ?: soloState.currentTrack
+                val isOnArtistPage = artistChannelState != null
+                val isOnHomeShell = currentRoute == ROUTE_HOME && !isOnArtistPage
+                val isOnSettingsPage = currentRoute == ROUTE_SETTINGS && !isOnArtistPage
+                val isOnRoomPage = currentRoute == ROUTE_ROOM && !isOnArtistPage
+                val isMiniPlayerVisible = globalCurrentTrack != null && !showGlobalNowPlaying &&
+                    (isOnHomeShell || isOnArtistPage || isOnSettingsPage)
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     val forceUpdateConfig = mandatoryRelease
@@ -212,33 +218,9 @@ class MainActivity : ComponentActivity() {
                     } else {
                     Scaffold(
                         containerColor = SameBeatColors.Background,
-                        snackbarHost = {
-                            SnackbarHost(
-                                hostState = snackbarHostState,
-                                modifier = Modifier
-                                    .navigationBarsPadding()
-                                    .padding(
-                                        bottom = when {
-                                            hasMiniPlayerOnHome -> 162.dp
-                                            currentRoute == ROUTE_HOME || currentRoute == ROUTE_ROOM -> 88.dp
-                                            else -> 12.dp
-                                        }
-                                    )
-                            ) { data ->
-                                Snackbar(
-                                    snackbarData = data,
-                                    containerColor = SameBeatColors.SurfaceCard,
-                                    contentColor = SameBeatColors.PrimaryText,
-                                    actionColor = SameBeatColors.AuroraCyan
-                                )
-                            }
-                        }
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = innerPadding.calculateBottomPadding())
-                        ) {
+                        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
+                    ) { _ ->
+                        Box(modifier = Modifier.fillMaxSize()) {
                             NavHost(
                                 navController = navController,
                                 startDestination = ROUTE_HOME
@@ -397,6 +379,8 @@ class MainActivity : ComponentActivity() {
                                     onToggleLyricsRomanization = viewModel::toggleLyricsRomanization,
                                     ytmBannerDismissedAtMs = ytmBannerDismissedAtMs,
                                     onDismissYtmBanner = viewModel::dismissYtmConnectBanner,
+                                    selectedTab = selectedMainTab,
+                                    onSelectTab = { selectedMainTab = it },
                                     onExpandNowPlaying = { showGlobalNowPlaying = true }
                                 )
                             }
@@ -539,13 +523,13 @@ class MainActivity : ComponentActivity() {
                                         onTriggerAutoDownloads = viewModel::triggerAutoDownloadsIfEligible,
                                         hasMiniPlayer = showSettingsMiniPlayer
                                     )
-                                    if (showSettingsMiniPlayer && settingsCurrentTrack != null) {
+                                    if (showSettingsMiniPlayer) {
                                         Box(
                                             modifier = Modifier
                                                 .align(androidx.compose.ui.Alignment.BottomCenter)
                                                 .fillMaxWidth()
                                                 .navigationBarsPadding()
-                                                .padding(bottom = 8.dp)
+                                                .padding(bottom = 6.dp)
                                         ) {
                                             com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
                                                 track = settingsCurrentTrack,
@@ -680,7 +664,6 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    val globalCurrentTrack = activeRoom?.currentTrack ?: soloState.currentTrack
                     val globalQueue = activeRoom?.queue ?: soloState.queue
                     val globalRepeat = activeRoom?.repeatMode ?: soloState.repeatMode
                     val globalAutoplay = activeRoom?.autoplay ?: soloState.autoplay
@@ -690,10 +673,6 @@ class MainActivity : ComponentActivity() {
                         if (showGlobalLyricsSheet && globalCurrentTrack != null) {
                             viewModel.loadLyricsForCurrentTrack(forceRefresh = false)
                         }
-                    }
-
-                    androidx.activity.compose.BackHandler(enabled = showGlobalNowPlaying) {
-                        showGlobalNowPlaying = false
                     }
 
                     artistChannelState?.let { artistUi ->
@@ -723,15 +702,16 @@ class MainActivity : ComponentActivity() {
                                 },
                                 completedDownloadIds = completedDownloadIds,
                                 downloadingIds = downloadingIds,
-                                hasMiniPlayer = showArtistMiniPlayer
+                                hasMiniPlayer = showArtistMiniPlayer,
+                                backEnabled = !showGlobalNowPlaying
                             )
-                            if (showArtistMiniPlayer && globalCurrentTrack != null) {
+                            if (showArtistMiniPlayer) {
                                 Box(
                                     modifier = Modifier
                                         .align(androidx.compose.ui.Alignment.BottomCenter)
                                         .fillMaxWidth()
                                         .navigationBarsPadding()
-                                        .padding(bottom = 8.dp)
+                                        .padding(bottom = 6.dp)
                                 ) {
                                     com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
                                         track = globalCurrentTrack,
@@ -751,6 +731,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    // Registered AFTER ArtistChannelScreen & NavHost so Back collapses Full Now Playing first
+                    androidx.activity.compose.BackHandler(enabled = showGlobalNowPlaying) {
+                        showGlobalNowPlaying = false
                     }
 
                     // Single global Full-Screen Now Playing Sheet Overlay (renders above Solo tabs, Settings, AND Artist page)
@@ -793,6 +778,7 @@ class MainActivity : ComponentActivity() {
                             onOpenDiscover = {
                                 showGlobalNowPlaying = false
                                 viewModel.closeArtistChannel()
+                                selectedMainTab = com.listen.samebeat.ui.components.MainTab.SEARCH
                                 navController.popBackStack(ROUTE_HOME, inclusive = false)
                             },
                             onOpenLyrics = {
@@ -901,6 +887,29 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                    }
+
+                    val snackbarBottomPadding = when {
+                        showGlobalNowPlaying -> 16.dp
+                        isOnHomeShell && isMiniPlayerVisible -> 142.dp
+                        isOnHomeShell -> 74.dp
+                        isMiniPlayerVisible -> 78.dp
+                        isOnRoomPage -> 78.dp
+                        else -> 12.dp
+                    }
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = snackbarBottomPadding)
+                    ) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = SameBeatColors.SurfaceCard,
+                            contentColor = SameBeatColors.PrimaryText,
+                            actionColor = SameBeatColors.AuroraCyan
+                        )
                     }
 
                     if (showOpeningSplash) {
