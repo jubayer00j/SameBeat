@@ -575,6 +575,7 @@ fun SoloMainShellScreen(
                 },
                 lyricsState = lyricsState,
                 isLyricsRomanized = currentTrack?.id?.let { it in romanizedTrackIds } == true,
+                karaokeSweepEnabled = preferences.karaokeSweepEnabled,
                 onRequestLyricsPreload = { onLoadLyrics(false) },
                 onOpenSleepTimer = { showSleepTimerSheet = true },
                 onOpenEqualizer = onOpenEqualizer,
@@ -616,6 +617,7 @@ fun SoloMainShellScreen(
                 onSaveManualLyrics = onSaveManualLyrics,
                 isRomanized = currentTrack?.id?.let { it in romanizedTrackIds } == true,
                 onToggleRomanized = { currentTrack?.id?.let(onToggleLyricsRomanization) },
+                karaokeSweepEnabled = preferences.karaokeSweepEnabled,
                 onDismiss = { showLyricsSheet = false }
             )
         }

@@ -90,7 +90,8 @@ class PreferencesRepository(context: Context) {
         autoDownloadRecentCap = prefs.getInt(KEY_AUTO_DOWNLOAD_RECENT_CAP, 50).coerceIn(10, 200),
         smartDownloadsEnabled = prefs.getBoolean(KEY_SMART_DOWNLOADS, false),
         smartDownloadBudgetMb = prefs.getInt(KEY_SMART_DOWNLOAD_BUDGET_MB, 500).coerceIn(100, 4000),
-        defaultLyricsProvider = prefs.getString(KEY_DEFAULT_LYRICS_PROVIDER, "AUTO") ?: "AUTO"
+        defaultLyricsProvider = prefs.getString(KEY_DEFAULT_LYRICS_PROVIDER, "AUTO") ?: "AUTO",
+        karaokeSweepEnabled = prefs.getBoolean(KEY_KARAOKE_SWEEP_ENABLED, true)
     )
 
     fun update(transform: (UserPreferences) -> UserPreferences) {
@@ -129,6 +130,7 @@ class PreferencesRepository(context: Context) {
             .putBoolean(KEY_SMART_DOWNLOADS, updated.smartDownloadsEnabled)
             .putInt(KEY_SMART_DOWNLOAD_BUDGET_MB, updated.smartDownloadBudgetMb)
             .putString(KEY_DEFAULT_LYRICS_PROVIDER, updated.defaultLyricsProvider)
+            .putBoolean(KEY_KARAOKE_SWEEP_ENABLED, updated.karaokeSweepEnabled)
             .apply()
         _preferences.value = updated
     }
@@ -176,6 +178,7 @@ class PreferencesRepository(context: Context) {
         private const val KEY_SMART_DOWNLOADS = "smart_downloads"
         private const val KEY_SMART_DOWNLOAD_BUDGET_MB = "smart_download_budget_mb"
         private const val KEY_DEFAULT_LYRICS_PROVIDER = "default_lyrics_provider"
+        private const val KEY_KARAOKE_SWEEP_ENABLED = "karaoke_sweep_enabled"
         private const val KEY_ROMANIZED_TRACK_IDS = "romanized_track_ids"
         private const val KEY_YTM_BANNER_DISMISSED_AT = "ytm_banner_dismissed_at_ms"
     }

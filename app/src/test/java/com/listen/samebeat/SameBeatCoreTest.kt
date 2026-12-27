@@ -2811,4 +2811,65 @@ class SameBeatCoreTest {
         assertTrue(state3.completedIds.isEmpty())
         assertEquals(setOf("dl2"), state3.downloadingIds)
     }
+
+    @Test
+    fun lyricsParser_parsesEnhancedLrcNetEaseYrcAndYouTubeSrv3WordTimings() {
+        // 1) Enhanced LRC inline <mm:ss.xx> tags + round-trip serializeToLrc
+        val enhancedLrc = "[00:12.00]<00:12.00>Hello <00:12.50>midnight <00:13.40>world"
+        val parsedLrc = com.listen.samebeat.data.lyrics.LyricsParser.parseLrc(enhancedLrc)
+        assertEquals(1, parsedLrc.size)
+        assertEquals("Hello midnight world", parsedLrc[0].text)
+        assertEquals(3, parsedLrc[0].words.size)
+        assertEquals(12_000L, parsedLrc[0].words[0].startMs)
+        assertEquals(12_500L, parsedLrc[0].words[1].startMs)
+        assertEquals(13_400L, parsedLrc[0].words[2].startMs)
+        val roundTrip = com.listen.samebeat.data.lyrics.LyricsParser.parseLrc(
+            com.listen.samebeat.data.lyrics.LyricsParser.serializeToLrc(parsedLrc)
+        )
+        assertEquals(3, roundTrip[0].words.size)
+
+        // 2) NetEase YRC word-level timing
+        val yrc = "[10000,3000](10000,500,0)Sky (10500,1000,0)full (11500,1500,0)of stars"
+        val parsedYrc = com.listen.samebeat.data.lyrics.LyricsParser.parseNetEaseYrc(yrc)
+        assertEquals(1, parsedYrc.size)
+        assertEquals(10_000L, parsedYrc[0].timeMs)
+        assertEquals(13_000L, parsedYrc[0].endTimeMs)
+        assertEquals(3, parsedYrc[0].words.size)
+        assertEquals(10_500L, parsedYrc[0].words[1].startMs)
+        assertEquals(11_500L, parsedYrc[0].words[1].endMs)
+
+        // 3) YouTube SRV3 <p t="..." d="..."><s t="offset">...</s></p>
+        val srv3 = """<timedtext><body><p t="20000" d="2500"><s t="0">Same</s><s t="600">Beat</s><s t="1400">Live</s></p></body></timedtext>"""
+        val parsedSrv3 = com.listen.samebeat.data.lyrics.LyricsParser.parseTimedTextXmlOrVtt(srv3)
+        assertEquals(1, parsedSrv3.size)
+        assertEquals(22_500L, parsedSrv3[0].endTimeMs)
+        assertEquals(3, parsedSrv3[0].words.size)
+        assertEquals(20_000L, parsedSrv3[0].words[0].startMs)
+        assertEquals(20_600L, parsedSrv3[0].words[1].startMs)
+        assertEquals(21_400L, parsedSrv3[0].words[2].startMs)
+    }
+
+    @Test
+    fun karaokeTimingEngine_computesCharacterWeightedFallbackAndProgress() {
+        val engine = com.listen.samebeat.data.lyrics.KaraokeTimingEngine
+        // Line with 2 words: "Hi" (2 chars) and "Aurora" (6 chars) -> total weight 8 over 4000ms
+        // Expected: "Hi " gets 1000ms (10000..11000), "Aurora" gets 3000ms (11000..14000)
+        val line = com.listen.samebeat.data.lyrics.LyricLine(
+            timeMs = 10_000L,
+            text = "Hi Aurora",
+            endTimeMs = 14_000L
+        )
+        val words = engine.resolveWordTimings(line = line, nextLineStartMs = 15_000L)
+        assertEquals(2, words.size)
+        assertEquals(10_000L, words[0].startMs)
+        assertEquals(11_000L, words[0].endMs)
+        assertEquals(11_000L, words[1].startMs)
+        assertEquals(14_000L, words[1].endMs)
+
+        // Progress checks
+        assertEquals(0f, engine.computeWordProgress(words[0], 9_999L), 0.001f)
+        assertEquals(0.5f, engine.computeWordProgress(words[0], 10_500L), 0.001f)
+        assertEquals(1f, engine.computeWordProgress(words[0], 11_000L), 0.001f)
+        assertEquals(0.5f, engine.computeWordProgress(words[1], 12_500L), 0.001f)
+    }
 }

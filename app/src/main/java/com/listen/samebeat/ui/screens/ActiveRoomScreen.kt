@@ -204,7 +204,8 @@ fun ActiveRoomScreen(
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     romanizedTrackIds: Set<String> = emptySet(),
-    onToggleLyricsRomanization: (String) -> Unit = {}
+    onToggleLyricsRomanization: (String) -> Unit = {},
+    karaokeSweepEnabled: Boolean = true
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -376,6 +377,7 @@ fun ActiveRoomScreen(
                 onSaveManualLyrics = onSaveManualLyrics,
                 isRomanized = room.currentTrack?.id?.let { it in romanizedTrackIds } == true,
                 onToggleRomanized = { room.currentTrack?.id?.let(onToggleLyricsRomanization) },
+                karaokeSweepEnabled = karaokeSweepEnabled,
                 onDismiss = { showLyricsSheet = false }
             )
         }

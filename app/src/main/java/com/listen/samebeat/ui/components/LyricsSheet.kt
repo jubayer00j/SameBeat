@@ -100,11 +100,58 @@ fun LyricsBottomSheet(
     onSaveManualLyrics: (String) -> Unit,
     isRomanized: Boolean = false,
     onToggleRomanized: () -> Unit = {},
+    karaokeSweepEnabled: Boolean = true,
     onDismiss: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isEditingManual by remember(track?.id) { mutableStateOf(false) }
     var manualDraft by remember(track?.id) { mutableStateOf("") }
+    val reducedMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+
+    var rawAccent by remember(track?.thumbUrl) { mutableStateOf(SameBeatColors.AuroraCyan) }
+    LaunchedEffect(track?.thumbUrl) {
+        val url = track?.thumbUrl?.takeIf { it.isNotBlank() } ?: run {
+            rawAccent = SameBeatColors.AuroraCyan
+            return@LaunchedEffect
+        }
+        val extracted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val req = coil.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .size(96, 96)
+                    .allowHardware(false)
+                    .build()
+                val res = imageLoader.execute(req) as? coil.request.SuccessResult
+                val bmp = (res?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                val palette = androidx.palette.graphics.Palette.from(bmp).maximumColorCount(12).generate()
+                val rgb = palette.vibrantSwatch?.rgb
+                    ?: palette.lightVibrantSwatch?.rgb
+                    ?: palette.dominantSwatch?.rgb
+                    ?: return@runCatching null
+                val hsl = FloatArray(3)
+                androidx.core.graphics.ColorUtils.colorToHSL(rgb, hsl)
+                hsl[1] = hsl[1].coerceIn(0.45f, 0.90f)
+                hsl[2] = hsl[2].coerceIn(0.60f, 0.78f)
+                Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+            }.getOrNull()
+        }
+        rawAccent = extracted ?: SameBeatColors.AuroraCyan
+    }
+    val accentColor by animateColorAsState(
+        targetValue = rawAccent,
+        animationSpec = tween(420),
+        label = "lyricsSheetAccent"
+    )
 
     val selectedProvider = when (lyricsState) {
         is LyricsUiState.Found -> lyricsState.lyrics.preferredProvider
@@ -486,6 +533,9 @@ fun LyricsBottomSheet(
                                 lines = displayLines,
                                 positionMs = adjustedPositionMs,
                                 fontScale = lyricsFontScale,
+                                accentColor = accentColor,
+                                karaokeEnabled = karaokeSweepEnabled,
+                                reducedMotion = reducedMotion,
                                 onSeek = { lineTimeMs ->
                                     onSeek((lineTimeMs - lyrics.syncOffsetMs).coerceAtLeast(0L))
                                 }
@@ -614,10 +664,116 @@ private fun LyricsSourceBadge(lyrics: TrackLyrics) {
 }
 
 @Composable
+fun KaraokeLineText(
+    line: LyricLine,
+    nextLineStartMs: Long?,
+    adjustedPositionMs: Long,
+    accentColor: Color,
+    karaokeEnabled: Boolean,
+    reducedMotion: Boolean,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    textAlign: TextAlign? = null,
+    modifier: Modifier = Modifier
+) {
+    val safeText = line.text.ifBlank { "♪" }
+    if (!karaokeEnabled || reducedMotion || line.text.isBlank()) {
+        Text(
+            text = safeText,
+            color = SameBeatColors.PrimaryText,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.Bold,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            modifier = modifier
+        )
+        return
+    }
+
+    val words = remember(line, nextLineStartMs) {
+        com.listen.samebeat.data.lyrics.KaraokeTimingEngine.resolveWordTimings(
+            line = line,
+            nextLineStartMs = nextLineStartMs,
+            displayText = safeText
+        )
+    }
+    if (words.isEmpty()) {
+        Text(
+            text = safeText,
+            color = SameBeatColors.PrimaryText,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.Bold,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            modifier = modifier
+        )
+        return
+    }
+
+    val unsungColor = SameBeatColors.PrimaryText.copy(alpha = 0.42f)
+    val sungColor = androidx.compose.ui.graphics.lerp(SameBeatColors.PrimaryText, accentColor, 0.24f)
+    val activePeakColor = androidx.compose.ui.graphics.lerp(SameBeatColors.PrimaryText, accentColor, 0.42f)
+
+    val annotated = androidx.compose.ui.text.buildAnnotatedString {
+        words.forEach { word ->
+            val progress = com.listen.samebeat.data.lyrics.KaraokeTimingEngine.computeWordProgress(
+                word = word,
+                adjustedPositionMs = adjustedPositionMs
+            )
+            val style = when {
+                progress <= 0f -> androidx.compose.ui.text.SpanStyle(
+                    color = unsungColor,
+                    fontWeight = FontWeight.SemiBold
+                )
+                progress >= 1f -> androidx.compose.ui.text.SpanStyle(
+                    color = sungColor,
+                    fontWeight = FontWeight.Bold,
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = accentColor.copy(alpha = 0.25f),
+                        offset = androidx.compose.ui.geometry.Offset.Zero,
+                        blurRadius = 6f
+                    )
+                )
+                else -> androidx.compose.ui.text.SpanStyle(
+                    color = androidx.compose.ui.graphics.lerp(unsungColor, activePeakColor, progress),
+                    fontWeight = FontWeight.ExtraBold,
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = accentColor.copy(alpha = 0.72f * progress),
+                        offset = androidx.compose.ui.geometry.Offset.Zero,
+                        blurRadius = 12f
+                    )
+                )
+            }
+            pushStyle(style)
+            append(word.text)
+            pop()
+        }
+    }
+
+    Text(
+        text = annotated,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = textAlign,
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun SyncedLyricsReader(
     lines: List<LyricLine>,
     positionMs: Long,
     fontScale: Float,
+    accentColor: Color,
+    karaokeEnabled: Boolean,
+    reducedMotion: Boolean,
     onSeek: (Long) -> Unit
 ) {
     val activeFontSp = com.listen.samebeat.data.model.LyricsFontScaleUtils.activeFontSp(fontScale).sp
@@ -666,7 +822,7 @@ private fun SyncedLyricsReader(
                     label = "lyricTextColor"
                 )
                 val bgColor by animateColorAsState(
-                    targetValue = if (isActive) ActiveLyricBg else Color.Transparent,
+                    targetValue = if (isActive) accentColor.copy(alpha = 0.13f) else Color.Transparent,
                     animationSpec = tween(durationMillis = 220),
                     label = "lyricBgColor"
                 )
@@ -678,7 +834,7 @@ private fun SyncedLyricsReader(
                         .background(bgColor)
                         .then(
                             if (isActive) {
-                                Modifier.border(1.dp, ActiveLyricBorder, RoundedCornerShape(14.dp))
+                                Modifier.border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             } else {
                                 Modifier
                             }
@@ -699,22 +855,34 @@ private fun SyncedLyricsReader(
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            SameBeatColors.AuroraCyan,
+                                            accentColor,
                                             SameBeatColors.AuroraEmerald
                                         )
                                     )
                                 )
                         )
                         Spacer(modifier = Modifier.width(10.dp))
+                        KaraokeLineText(
+                            line = line,
+                            nextLineStartMs = lines.getOrNull(index + 1)?.timeMs,
+                            adjustedPositionMs = positionMs,
+                            accentColor = accentColor,
+                            karaokeEnabled = karaokeEnabled,
+                            reducedMotion = reducedMotion,
+                            fontSize = activeFontSp,
+                            lineHeight = activeLineHeightSp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Text(
+                            text = line.text,
+                            color = textColor,
+                            fontSize = inactiveFontSp,
+                            lineHeight = inactiveLineHeightSp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    Text(
-                        text = line.text,
-                        color = textColor,
-                        fontSize = if (isActive) activeFontSp else inactiveFontSp,
-                        lineHeight = if (isActive) activeLineHeightSp else inactiveLineHeightSp,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
         }

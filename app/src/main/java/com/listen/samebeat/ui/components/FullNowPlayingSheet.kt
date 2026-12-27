@@ -114,6 +114,7 @@ fun FullNowPlayingScreen(
     onOpenEqualizer: () -> Unit = {},
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState = com.listen.samebeat.data.lyrics.LyricsUiState.Idle,
     isLyricsRomanized: Boolean = false,
+    karaokeSweepEnabled: Boolean = true,
     onRequestLyricsPreload: () -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet()
@@ -315,6 +316,7 @@ fun FullNowPlayingScreen(
                         lyricsState = lyricsState,
                         positionMs = positionMs,
                         isRomanized = isLyricsRomanized,
+                        karaokeSweepEnabled = karaokeSweepEnabled,
                         imageLoader = imageLoader,
                         onOpenFullLyrics = onOpenLyrics
                     )
@@ -705,6 +707,7 @@ private fun ThreeLineLyricsStripCard(
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState,
     positionMs: Long,
     isRomanized: Boolean,
+    karaokeSweepEnabled: Boolean,
     imageLoader: ImageLoader,
     onOpenFullLyrics: () -> Unit
 ) {
@@ -914,7 +917,7 @@ private fun ThreeLineLyricsStripCard(
                                     }
                             )
 
-                            // Active center line — pop-out scale + soft accent pill glow + bright crisp foreground
+                            // Active center line — pop-out scale + soft accent pill glow + word-by-word karaoke fill
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -931,13 +934,20 @@ private fun ThreeLineLyricsStripCard(
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = curr.ifBlank { "♪" },
-                                    color = SameBeatColors.PrimaryText,
+                                val effectiveLine = window.activeLine ?: com.listen.samebeat.data.lyrics.LyricLine(
+                                    timeMs = 0L,
+                                    text = curr
+                                )
+                                val adjustedPos = (positionMs + window.syncOffsetMs).coerceAtLeast(0L)
+                                KaraokeLineText(
+                                    line = effectiveLine,
+                                    nextLineStartMs = window.nextLineStartMs,
+                                    adjustedPositionMs = adjustedPos,
+                                    accentColor = accentColor,
+                                    karaokeEnabled = karaokeSweepEnabled,
+                                    reducedMotion = reducedMotion,
                                     fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Bold,
                                     maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     modifier = Modifier
                                         .fillMaxWidth()

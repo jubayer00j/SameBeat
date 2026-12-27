@@ -66,7 +66,10 @@ object LyricsRomanizer {
     fun romanizeSyncedLines(lines: List<LyricLine>): List<LyricLine> {
         return lines.map { line ->
             if (containsNonLatinScript(line.text)) {
-                line.copy(text = romanizeText(line.text))
+                line.copy(
+                    text = romanizeText(line.text),
+                    words = line.words.map { w -> w.copy(text = romanizeText(w.text)) }
+                )
             } else {
                 line
             }

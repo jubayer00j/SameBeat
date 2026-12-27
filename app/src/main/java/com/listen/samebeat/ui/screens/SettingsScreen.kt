@@ -686,6 +686,20 @@ fun SettingsScreen(
                         color = SameBeatColors.BorderSubtle.copy(alpha = 0.65f)
                     )
 
+                    SettingsToggleRow(
+                        title = "Word-by-word karaoke sweep",
+                        subtitle = "Highlight each word smoothly as the line is sung",
+                        checked = preferences.karaokeSweepEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdatePreferences { it.copy(karaokeSweepEnabled = enabled) }
+                        }
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = SameBeatColors.BorderSubtle.copy(alpha = 0.65f)
+                    )
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

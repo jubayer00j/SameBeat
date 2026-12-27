@@ -263,7 +263,8 @@ data class UserPreferences(
     val autoDownloadRecentCap: Int = 50,
     val smartDownloadsEnabled: Boolean = false,
     val smartDownloadBudgetMb: Int = 500,
-    val defaultLyricsProvider: String = "AUTO"
+    val defaultLyricsProvider: String = "AUTO",
+    val karaokeSweepEnabled: Boolean = true
 )
 
 object LyricsFontScaleUtils {

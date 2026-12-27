@@ -476,7 +476,8 @@ class MainActivity : ComponentActivity() {
                                         completedDownloadIds = completedDownloadIds,
                                         downloadingIds = downloadingIds,
                                         romanizedTrackIds = romanizedTrackIds,
-                                        onToggleLyricsRomanization = viewModel::toggleLyricsRomanization
+                                        onToggleLyricsRomanization = viewModel::toggleLyricsRomanization,
+                                        karaokeSweepEnabled = preferences.karaokeSweepEnabled
                                     )
                                 }
                             }
