@@ -2654,4 +2654,161 @@ class SameBeatCoreTest {
             )
         )
     }
+
+    @Test
+    fun searchFallbackCoordinator_fallsBackToSongsWhenUnfilteredFailsAndFailsOnlyWhenBothFail() = kotlinx.coroutines.runBlocking {
+        val song = com.listen.samebeat.data.model.Track(id = "dQw4w9WgXcQ", title = "Fallback Song", artist = "Artist")
+
+        // 1) Unfiltered fails -> falls back to searchSongs cleanly with empty artists
+        val recovered = com.listen.samebeat.data.remote.SearchFallbackCoordinator.executeWithSongsFallback(
+            runUnfiltered = { Result.failure(java.io.IOException("Unfiltered timeout")) },
+            runSongsOnly = { Result.success(listOf(song)) }
+        )
+        assertTrue(recovered.isSuccess)
+        assertTrue(recovered.getOrThrow().artists.isEmpty())
+        assertEquals(listOf("dQw4w9WgXcQ"), recovered.getOrThrow().tracks.map { it.id })
+
+        // 2) Both fail -> surfaces failure
+        val bothFailed = com.listen.samebeat.data.remote.SearchFallbackCoordinator.executeWithSongsFallback(
+            runUnfiltered = { Result.failure(java.io.IOException("Unfiltered offline")) },
+            runSongsOnly = { Result.failure(java.io.IOException("Songs offline")) }
+        )
+        assertTrue(bothFailed.isFailure)
+    }
+
+    @Test
+    fun syncedPlaylistHelper_validatesVideoIdsDetectsAuthExpiredAndDeduplicatesMirrors() {
+        val helper = com.listen.samebeat.ui.SyncedPlaylistHelper
+
+        // Video ID validation
+        assertTrue(helper.isValidYouTubeVideoId("dQw4w9WgXcQ"))
+        assertTrue(helper.isValidYouTubeVideoId("aB3_4-5cD6E"))
+        assertFalse(helper.isValidYouTubeVideoId(""))
+        assertFalse(helper.isValidYouTubeVideoId("https://example.com/audio.mp3"))
+        assertFalse(helper.isValidYouTubeVideoId("local_1234567"))
+        assertFalse(helper.isValidYouTubeVideoId("/storage/emulated/0/song.mp3"))
+
+        // Auth expired detection
+        assertTrue(helper.isAuthExpiredError(com.listen.samebeat.data.remote.InnerTubeClient.AuthExpiredException("Session expired")))
+        assertTrue(helper.isAuthExpiredError(IllegalStateException("HTTP 401 unauthorized")))
+        assertFalse(helper.isAuthExpiredError(java.io.IOException("Socket timeout")))
+
+        // Mirror immediate insert + refresh deduplication (handling VL prefix)
+        val mirror = com.listen.samebeat.data.model.PlaylistSummary(
+            id = "PLabc123",
+            title = "Late Night",
+            trackCount = 1,
+            thumbUrl = ""
+        )
+        val existing = com.listen.samebeat.data.model.PlaylistSummary(
+            id = "PLexisting",
+            title = "Existing",
+            trackCount = 10,
+            thumbUrl = ""
+        )
+        val afterCreate = helper.mergeCreatedAndRefreshedPlaylists(
+            current = listOf(existing),
+            newlyCreated = mirror,
+            refreshed = null
+        )
+        assertEquals(listOf("PLabc123", "PLexisting"), afterCreate.map { it.id })
+
+        // Refresh returns VL-prefixed duplicate of the same playlist -> deduped cleanly
+        val refreshedFromYtm = listOf(
+            mirror.copy(id = "VLPLabc123", trackCount = 1),
+            existing
+        )
+        val afterRefresh = helper.mergeCreatedAndRefreshedPlaylists(
+            current = listOf(mirror),
+            newlyCreated = null,
+            refreshed = refreshedFromYtm
+        )
+        assertEquals(2, afterRefresh.size)
+        assertEquals(listOf("PLabc123", "PLexisting"), afterRefresh.map { helper.normalizePlaylistId(it.id) })
+    }
+
+    @Test
+    fun lyricsDefaultProviderPolicy_onlyPersistsExplicitPerTrackChoices() {
+        val policy = com.listen.samebeat.data.lyrics.LyricsDefaultProviderPolicy
+
+        // Default-driven fetch on fresh track (requested == null, saved == AUTO) -> stays AUTO (non-sticky)
+        assertEquals(
+            com.listen.samebeat.data.lyrics.LyricsProvider.AUTO,
+            policy.computePersistedPreferredProvider(
+                requestedProvider = null,
+                existingSavedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.AUTO
+            )
+        )
+
+        // Explicit user provider chip tap -> persists that provider
+        assertEquals(
+            com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB,
+            policy.computePersistedPreferredProvider(
+                requestedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB,
+                existingSavedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.AUTO
+            )
+        )
+
+        // Subsequent refresh without explicit tap keeps existing explicit per-track choice
+        assertEquals(
+            com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB,
+            policy.computePersistedPreferredProvider(
+                requestedProvider = null,
+                existingSavedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB
+            )
+        )
+
+        // Explicit tap on AUTO resets per-track override back to AUTO
+        assertEquals(
+            com.listen.samebeat.data.lyrics.LyricsProvider.AUTO,
+            policy.computePersistedPreferredProvider(
+                requestedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.AUTO,
+                existingSavedProvider = com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB
+            )
+        )
+    }
+
+    @Test
+    fun downloadBadgeStateCache_avoidsRedundantFileChecksDuringProgressTicks() {
+        val cache = com.listen.samebeat.data.download.DownloadBadgeStateCache()
+        var statCalls = 0
+        val completed = com.listen.samebeat.data.local.DownloadedTrackEntity(
+            videoId = "done1",
+            title = "Done",
+            artist = "A",
+            durationMs = 180_000L,
+            artworkUrl = "",
+            storageType = "SD_CARD",
+            localPath = "/sd/done1.m4a",
+            mimeType = "audio/mp4",
+            sizeBytes = 4_000_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.COMPLETED,
+            progress = 100,
+            downloadedAt = 1000L
+        )
+        val activeTick1 = completed.copy(
+            videoId = "dl2",
+            localPath = "",
+            sizeBytes = 100_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.DOWNLOADING,
+            progress = 12
+        )
+        val activeTick2 = activeTick1.copy(progress = 48, sizeBytes = 400_000L)
+
+        val state1 = cache.computeBadgeState(listOf(completed, activeTick1)) { statCalls++; true }
+        assertEquals(setOf("done1"), state1.completedIds)
+        assertEquals(setOf("dl2"), state1.downloadingIds)
+        assertEquals(1, statCalls)
+
+        // Progress tick on dl2 must NOT re-stat unchanged completed SD-card track done1
+        val state2 = cache.computeBadgeState(listOf(completed, activeTick2)) { statCalls++; true }
+        assertEquals(setOf("done1"), state2.completedIds)
+        assertEquals(setOf("dl2"), state2.downloadingIds)
+        assertEquals(1, statCalls)
+
+        // Deleting done1 removes it immediately from completedIds
+        val state3 = cache.computeBadgeState(listOf(activeTick2)) { statCalls++; true }
+        assertTrue(state3.completedIds.isEmpty())
+        assertEquals(setOf("dl2"), state3.downloadingIds)
+    }
 }

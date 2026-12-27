@@ -1261,7 +1261,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             return
         }
         if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
-            val authErr = com.listen.samebeat.data.remote.AuthExpiredException(
+            val authErr = com.listen.samebeat.data.remote.InnerTubeClient.AuthExpiredException(
                 "Your YouTube Music session expired. Reconnect to finish creating \"$clean\"."
             )
             _snackbarMessage.value = authErr.message
@@ -1280,12 +1280,13 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             )
             result.onSuccess { createdId ->
                 val normalizedId = SyncedPlaylistHelper.normalizePlaylistId(createdId)
+                val mirrorTracks = if (validVideoId != null && initialTrack != null) listOf(initialTrack) else emptyList()
                 val mirror = PlaylistSummary(
                     id = normalizedId,
                     title = clean,
+                    trackCount = mirrorTracks.size,
                     thumbUrl = initialTrack?.thumbUrl.orEmpty(),
-                    trackCount = if (validVideoId != null) 1 else 0,
-                    browseId = if (createdId.startsWith("VL")) createdId else "VL$normalizedId"
+                    tracks = mirrorTracks
                 )
                 recentlyCreatedSyncedMirrors.removeAll {
                     SyncedPlaylistHelper.normalizePlaylistId(it.id) == normalizedId
@@ -1972,7 +1973,7 @@ object SyncedPlaylistHelper {
 
     fun isAuthExpiredError(err: Throwable?): Boolean {
         if (err == null) return false
-        if (err is com.listen.samebeat.data.remote.AuthExpiredException) return true
+        if (err is com.listen.samebeat.data.remote.InnerTubeClient.AuthExpiredException) return true
         val msg = err.message.orEmpty().lowercase()
         return msg.contains("expired") ||
             msg.contains("connect youtube music") ||
