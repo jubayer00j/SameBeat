@@ -1339,4 +1339,368 @@ class SameBeatCoreTest {
         )
         assertEquals(listOf("r1", "r2a", "r3", "r2c"), afterClearUndo?.map { it.queueRowId })
     }
+
+    @Test
+    fun innerTubeBuilders_constructValidLikeSubscribeAndBrowsePayloads() {
+        val ctx = com.google.gson.JsonObject().apply {
+            add("client", com.google.gson.JsonObject().apply {
+                addProperty("clientName", "WEB_REMIX")
+            })
+        }
+
+        val likePayload = com.listen.samebeat.data.remote.InnerTubeClient.buildLikePayload(ctx, " dQw4w9WgXcQ ")
+        assertEquals("dQw4w9WgXcQ", likePayload.getAsJsonObject("target").get("videoId").asString)
+        assertEquals("WEB_REMIX", likePayload.getAsJsonObject("context").getAsJsonObject("client").get("clientName").asString)
+
+        val subPayload = com.listen.samebeat.data.remote.InnerTubeClient.buildSubscribePayload(ctx, "UC1234567890")
+        assertEquals(1, subPayload.getAsJsonArray("channelIds").size())
+        assertEquals("UC1234567890", subPayload.getAsJsonArray("channelIds").get(0).asString)
+
+        val browsePayload = com.listen.samebeat.data.remote.InnerTubeClient.buildBrowsePayload(ctx, "UC1234567890")
+        assertEquals("UC1234567890", browsePayload.get("browseId").asString)
+    }
+
+    @Test
+    fun innerTubeParsers_extractArtistChannelIdAndParseArtistChannelAndSearchFallback() {
+        // 1) Extract UC... artistChannelId from responsive track flexColumns runs
+        val trackJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "playlistItemData": { "videoId": "vid123" },
+              "flexColumns": [
+                {
+                  "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": [ { "text": "Midnight Aurora" } ] }
+                  }
+                },
+                {
+                  "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": {
+                      "runs": [
+                        {
+                          "text": "Arijit Singh",
+                          "navigationEndpoint": {
+                            "browseEndpoint": { "browseId": "UCarijit12345" }
+                          }
+                        },
+                        { "text": " • " },
+                        { "text": "4:12" }
+                      ]
+                    }
+                  }
+                }
+              ],
+              "thumbnail": {
+                "musicThumbnailRenderer": {
+                  "thumbnail": {
+                    "thumbnails": [ { "url": "https://img.example/song.jpg" } ]
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val parsedTrack = com.listen.samebeat.data.remote.InnerTubeClient.parseResponsiveTrackJson(trackJson)
+        assertEquals("vid123", parsedTrack?.id)
+        assertEquals("Arijit Singh", parsedTrack?.artist)
+        assertEquals("UCarijit12345", parsedTrack?.artistChannelId)
+        assertEquals(252_000L, parsedTrack?.durationMs)
+
+        // 2) Parse full Artist Channel browse response (header, isSubscribed, Top songs, Albums, Singles, Similar artists)
+        val artistJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "header": {
+                "musicImmersiveHeaderRenderer": {
+                  "title": { "runs": [ { "text": "Arijit Singh" } ] },
+                  "subscriptionButton": {
+                    "subscribeButtonRenderer": {
+                      "subscribed": true,
+                      "longSubscriberCountText": { "runs": [ { "text": "12.4M subscribers" } ] }
+                    }
+                  },
+                  "thumbnail": {
+                    "musicThumbnailRenderer": {
+                      "thumbnail": {
+                        "thumbnails": [ { "url": "https://img.example/banner.jpg" } ]
+                      }
+                    }
+                  }
+                }
+              },
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "title": { "runs": [ { "text": "Songs" } ] },
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "topSong1" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Tum Hi Ho" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh • 4:22" } ] } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [ { "text": "Albums" } ] } } },
+                                  "contents": [
+                                    {
+                                      "musicTwoRowItemRenderer": {
+                                        "title": { "runs": [ { "text": "Aashiqui 2" } ] },
+                                        "subtitle": { "runs": [ { "text": "2013" } ] },
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_album1" } }
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [ { "text": "Singles" } ] } } },
+                                  "contents": [
+                                    {
+                                      "musicTwoRowItemRenderer": {
+                                        "title": { "runs": [ { "text": "Kesariya" } ] },
+                                        "subtitle": { "runs": [ { "text": "2022" } ] },
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_single1" } }
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [ { "text": "Fans might also like" } ] } } },
+                                  "contents": [
+                                    {
+                                      "musicTwoRowItemRenderer": {
+                                        "title": { "runs": [ { "text": "Shreya Ghoshal" } ] },
+                                        "subtitle": { "runs": [ { "text": "8.1M subscribers" } ] },
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "UCshreya999" } }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val channel = com.listen.samebeat.data.remote.InnerTubeClient.parseArtistChannelJson("UCarijit12345", artistJson)
+        assertEquals("Arijit Singh", channel.name)
+        assertTrue(channel.isSubscribed)
+        assertEquals("12.4M subscribers", channel.subscriberText)
+        assertEquals("https://img.example/banner.jpg", channel.bannerUrl)
+        assertEquals(1, channel.topSongs.size)
+        assertEquals("topSong1", channel.topSongs.first().id)
+        assertEquals("UCarijit12345", channel.topSongs.first().artistChannelId)
+        assertEquals(listOf("MPREb_album1"), channel.albums.map { it.browseId })
+        assertEquals(listOf("MPREb_single1"), channel.singles.map { it.browseId })
+        assertEquals(listOf("UCshreya999"), channel.similarArtists.map { it.channelId })
+
+        // 3) Missing artistChannelId fallback: extract first UC... ID from Artists search response
+        val searchFallbackJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "contents": [
+                {
+                  "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": {
+                      "browseEndpoint": { "browseId": "UCfallback777" }
+                    }
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        ).asJsonObject
+        assertEquals(
+            "UCfallback777",
+            com.listen.samebeat.data.remote.InnerTubeClient.extractFirstArtistChannelIdFromSearch(searchFallbackJson)
+        )
+    }
+
+    @Test
+    fun innerTubeParsers_parseHomeFeedMoodChipsSongShelvesCardCarouselsAndArtistSpotlight() {
+        // Verify browse payload includes optional mood params when provided
+        val ctx = com.google.gson.JsonObject().apply {
+            add("client", com.google.gson.JsonObject().apply {
+                addProperty("clientName", "WEB_REMIX")
+            })
+        }
+        val moodPayload = com.listen.samebeat.data.remote.InnerTubeClient.buildBrowsePayload(
+            context = ctx,
+            browseId = "FEmusic_home",
+            params = "ggMPOg1uX1JOQWZFeDByc2Jm"
+        )
+        assertEquals("FEmusic_home", moodPayload.get("browseId").asString)
+        assertEquals("ggMPOg1uX1JOQWZFeDByc2Jm", moodPayload.get("params").asString)
+
+        val homeJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "header": {
+                              "chipCloudRenderer": {
+                                "chips": [
+                                  {
+                                    "chipCloudChipRenderer": {
+                                      "text": { "runs": [ { "text": "Energize" } ] },
+                                      "navigationEndpoint": {
+                                        "browseEndpoint": { "browseId": "FEmusic_home", "params": "p_energize" }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "chipCloudChipRenderer": {
+                                      "text": { "runs": [ { "text": "Relax" } ] },
+                                      "navigationEndpoint": {
+                                        "browseEndpoint": { "browseId": "FEmusic_home", "params": "p_relax" }
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "contents": [
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "header": {
+                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                      "strapline": { "runs": [ { "text": "START RADIO FROM A SONG" } ] },
+                                      "title": { "runs": [ { "text": "Quick picks" } ] }
+                                    }
+                                  },
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "qp1" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Track One" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Artist A", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCartistA" } } } ] } } }
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "qp2" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Track Two" } ] } } },
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Artist B" } ] } } }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "header": {
+                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                      "title": { "runs": [ { "text": "Mixed for you" } ] }
+                                    }
+                                  },
+                                  "contents": [
+                                    {
+                                      "musicTwoRowItemRenderer": {
+                                        "title": { "runs": [ { "text": "My Supermix" } ] },
+                                        "subtitle": { "runs": [ { "text": "Arijit Singh, Pritam and more" } ] },
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "VLRDTMAK5uy_supermix" } }
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "header": {
+                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                      "strapline": { "runs": [ { "text": "MORE FROM" } ] },
+                                      "title": {
+                                        "runs": [
+                                          {
+                                            "text": "Pritam",
+                                            "navigationEndpoint": { "browseEndpoint": { "browseId": "UCpritam123" } }
+                                          }
+                                        ]
+                                      },
+                                      "thumbnail": {
+                                        "musicThumbnailRenderer": {
+                                          "thumbnail": {
+                                            "thumbnails": [ { "url": "https://img.example/pritam.jpg" } ]
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "contents": [
+                                    {
+                                      "musicTwoRowItemRenderer": {
+                                        "title": { "runs": [ { "text": "Ae Dil Hai Mushkil" } ] },
+                                        "subtitle": { "runs": [ { "text": "Album • 2016" } ] },
+                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_adhm" } }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val feed = com.listen.samebeat.data.remote.InnerTubeClient.parseHomeFeedJson(homeJson)
+        assertEquals(listOf("Energize", "Relax"), feed.moodChips.map { it.title })
+        assertEquals(listOf("p_energize", "p_relax"), feed.moodChips.map { it.params })
+        assertEquals(3, feed.sections.size)
+
+        val songShelf = feed.sections[0] as com.listen.samebeat.data.model.HomeFeedSection.SongRowsShelf
+        assertEquals("Quick picks", songShelf.title)
+        assertEquals(listOf("qp1", "qp2"), songShelf.tracks.map { it.id })
+        assertEquals("UCartistA", songShelf.tracks.first().artistChannelId)
+
+        val mixCarousel = feed.sections[1] as com.listen.samebeat.data.model.HomeFeedSection.CardCarousel
+        assertEquals("Mixed for you", mixCarousel.title)
+        assertEquals("VLRDTMAK5uy_supermix", mixCarousel.cards.first().id)
+        assertEquals(com.listen.samebeat.data.model.HomeCardKind.PLAYLIST_OR_ALBUM, mixCarousel.cards.first().kind)
+
+        val spotlight = feed.sections[2] as com.listen.samebeat.data.model.HomeFeedSection.ArtistSpotlightShelf
+        assertEquals("Pritam", spotlight.title)
+        assertEquals("UCpritam123", spotlight.artistChannelId)
+        assertEquals("https://img.example/pritam.jpg", spotlight.artistAvatarUrl)
+        assertEquals(listOf("MPREb_adhm"), spotlight.cards.map { it.id })
+    }
 }

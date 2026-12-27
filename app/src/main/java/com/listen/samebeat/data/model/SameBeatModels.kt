@@ -34,12 +34,104 @@ data class Track(
     val addedBy: String = "",
     val likesCount: Int = 0,
     val likedByMe: Boolean = false,
-    val queueRowId: String = ""
+    val queueRowId: String = "",
+    val artistChannelId: String = ""
 ) {
     fun withQueueRowId(): Track =
         if (queueRowId.isNotBlank()) this
         else copy(queueRowId = "q_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}")
 }
+
+data class ArtistAlbumItem(
+    val browseId: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbUrl: String = ""
+)
+
+data class SimilarArtistItem(
+    val channelId: String,
+    val name: String,
+    val subscriberText: String = "",
+    val thumbUrl: String = ""
+)
+
+data class ArtistChannelDetails(
+    val channelId: String,
+    val name: String,
+    val subscriberText: String = "",
+    val description: String = "",
+    val avatarUrl: String = "",
+    val bannerUrl: String = "",
+    val isSubscribed: Boolean = false,
+    val topSongs: List<Track> = emptyList(),
+    val albums: List<ArtistAlbumItem> = emptyList(),
+    val singles: List<ArtistAlbumItem> = emptyList(),
+    val similarArtists: List<SimilarArtistItem> = emptyList()
+)
+
+data class HomeMoodChip(
+    val title: String,
+    val params: String
+)
+
+enum class HomeCardKind {
+    TRACK,
+    PLAYLIST_OR_ALBUM,
+    ARTIST
+}
+
+data class HomeCardItem(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbUrl: String = "",
+    val kind: HomeCardKind,
+    val artistChannelId: String = "",
+    val durationMs: Long = 0L
+)
+
+sealed class HomeFeedSection {
+    abstract val id: String
+    abstract val title: String
+    abstract val strapline: String
+
+    data class SongRowsShelf(
+        override val id: String,
+        override val title: String,
+        override val strapline: String = "",
+        val tracks: List<Track>
+    ) : HomeFeedSection()
+
+    data class SpeedDialGrid(
+        override val id: String,
+        override val title: String,
+        override val strapline: String = "",
+        val items: List<HomeCardItem>
+    ) : HomeFeedSection()
+
+    data class CardCarousel(
+        override val id: String,
+        override val title: String,
+        override val strapline: String = "",
+        val cards: List<HomeCardItem>
+    ) : HomeFeedSection()
+
+    data class ArtistSpotlightShelf(
+        override val id: String,
+        override val title: String,
+        override val strapline: String = "",
+        val artistChannelId: String,
+        val artistAvatarUrl: String = "",
+        val tracks: List<Track> = emptyList(),
+        val cards: List<HomeCardItem> = emptyList()
+    ) : HomeFeedSection()
+}
+
+data class HomeFeedData(
+    val moodChips: List<HomeMoodChip> = emptyList(),
+    val sections: List<HomeFeedSection> = emptyList()
+)
 
 data class RoomMember(
     val uid: String = "",

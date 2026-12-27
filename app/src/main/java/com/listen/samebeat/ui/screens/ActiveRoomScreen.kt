@@ -44,6 +44,9 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -194,7 +197,10 @@ fun ActiveRoomScreen(
     sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
     onSetSleepTimerMinutes: (Int) -> Unit = {},
     onSetSleepTimerEndOfTrack: () -> Unit = {},
-    onCancelSleepTimer: () -> Unit = {}
+    onCancelSleepTimer: () -> Unit = {},
+    likedTrackIds: Set<String> = emptySet(),
+    onToggleSongLike: (Track) -> Unit = {},
+    onOpenArtist: (Track) -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -267,7 +273,10 @@ fun ActiveRoomScreen(
                         onMoveTrackInQueue = onMoveTrackInQueue,
                         onPlayTrackNow = onPlayTrackNow,
                         onAddTrackToQueue = onAddTrackToQueue,
-                        onRemoveTrackFromQueue = onRemoveTrackFromQueue
+                        onRemoveTrackFromQueue = onRemoveTrackFromQueue,
+                        likedTrackIds = likedTrackIds,
+                        onToggleSongLike = onToggleSongLike,
+                        onOpenArtist = onOpenArtist
                     )
 
                     RoomTab.DISCOVER -> DiscoverTabContent(
@@ -296,7 +305,10 @@ fun ActiveRoomScreen(
                         onClosePlaylist = onClosePlaylist,
                         onRetryPlaylist = onRetryPlaylist,
                         onPlayAllFromPlaylist = onPlayAllFromPlaylist,
-                        onQueueAllFromPlaylist = onQueueAllFromPlaylist
+                        onQueueAllFromPlaylist = onQueueAllFromPlaylist,
+                        likedTrackIds = likedTrackIds,
+                        onToggleSongLike = onToggleSongLike,
+                        onOpenArtist = onOpenArtist
                     )
 
                     RoomTab.CHAT -> ChatTabContent(
@@ -467,7 +479,10 @@ private fun QueueTabContent(
     onMoveTrackInQueue: (Int, Int) -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onRemoveTrackFromQueue: (Int) -> Unit
+    onRemoveTrackFromQueue: (Int) -> Unit,
+    likedTrackIds: Set<String> = emptySet(),
+    onToggleSongLike: (Track) -> Unit = {},
+    onOpenArtist: (Track) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -508,7 +523,10 @@ private fun QueueTabContent(
                 onOpenDiscover = onOpenDiscover,
                 onOpenLyrics = onOpenLyrics,
                 sleepTimerState = sleepTimerState,
-                onOpenSleepTimer = onOpenSleepTimer
+                onOpenSleepTimer = onOpenSleepTimer,
+                isLiked = room.currentTrack != null && likedTrackIds.contains(room.currentTrack.id),
+                onToggleLike = onToggleSongLike,
+                onArtistClick = onOpenArtist
             )
             Spacer(modifier = Modifier.height(14.dp))
         }
@@ -919,7 +937,10 @@ private fun DiscoverTabContent(
     onClosePlaylist: () -> Unit,
     onRetryPlaylist: () -> Unit,
     onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
-    onQueueAllFromPlaylist: (List<Track>, String) -> Unit
+    onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
+    likedTrackIds: Set<String> = emptySet(),
+    onToggleSongLike: (Track) -> Unit = {},
+    onOpenArtist: (Track) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -1593,6 +1614,25 @@ private fun DiscoverTabContent(
                     accent = SameBeatColors.AuroraLavender,
                     onClick = {
                         onAddTrackToQueue(selected, false)
+                        optionsTrack = null
+                    }
+                )
+                val isLikedSelected = likedTrackIds.contains(selected.id)
+                SongOptionActionRow(
+                    icon = if (isLikedSelected) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = if (isLikedSelected) "Remove from Liked Music" else "Like song",
+                    accent = if (isLikedSelected) SameBeatColors.DangerCoral else SameBeatColors.PrimaryText,
+                    onClick = {
+                        onToggleSongLike(selected)
+                        optionsTrack = null
+                    }
+                )
+                SongOptionActionRow(
+                    icon = Icons.Rounded.Person,
+                    label = "Go to artist",
+                    accent = SameBeatColors.AuroraCyan,
+                    onClick = {
+                        onOpenArtist(selected)
                         optionsTrack = null
                     }
                 )

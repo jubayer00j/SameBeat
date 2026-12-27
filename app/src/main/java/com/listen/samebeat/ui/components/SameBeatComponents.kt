@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -175,6 +177,9 @@ fun AuroraNowPlayingCard(
     onOpenLyrics: () -> Unit,
     sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
     onOpenSleepTimer: () -> Unit = {},
+    isLiked: Boolean = false,
+    onToggleLike: ((Track) -> Unit)? = null,
+    onArtistClick: ((Track) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -273,11 +278,47 @@ fun AuroraNowPlayingCard(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = track.artist.ifBlank { "Unknown Artist" },
-                            color = SameBeatColors.SecondaryText,
+                            color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                             fontSize = 14.sp,
+                            fontWeight = if (onArtistClick != null) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (onArtistClick != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onArtistClick(track) }
+                                    .padding(vertical = 2.dp)
+                            } else {
+                                Modifier
+                            }
                         )
+                    }
+                    if (onToggleLike != null) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isLiked) SameBeatColors.DangerCoral.copy(alpha = 0.16f)
+                                    else Color.Black.copy(alpha = 0.35f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isLiked) SameBeatColors.DangerCoral.copy(alpha = 0.55f)
+                                    else SameBeatColors.BorderSubtle,
+                                    CircleShape
+                                )
+                                .clickable { onToggleLike(track) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = if (isLiked) "Remove from Liked Music" else "Like song",
+                                tint = if (isLiked) SameBeatColors.DangerCoral else SameBeatColors.PrimaryText,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             } else {

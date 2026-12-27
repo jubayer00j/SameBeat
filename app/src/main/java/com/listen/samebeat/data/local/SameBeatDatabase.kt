@@ -132,6 +132,12 @@ interface LikedSongDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<LikedSongEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: LikedSongEntity)
+
+    @Query("DELETE FROM liked_songs WHERE id = :videoId")
+    suspend fun deleteById(videoId: String)
+
     @Query("DELETE FROM liked_songs")
     suspend fun clearAll()
 }

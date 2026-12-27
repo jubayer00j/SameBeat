@@ -38,6 +38,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
@@ -216,7 +219,14 @@ fun SoloMainShellScreen(
     onSaveManualLyrics: (String) -> Unit,
     onSetSleepTimerMinutes: (Int) -> Unit,
     onSetSleepTimerEndOfTrack: () -> Unit,
-    onCancelSleepTimer: () -> Unit
+    onCancelSleepTimer: () -> Unit,
+    likedTrackIds: Set<String> = emptySet(),
+    onToggleSongLike: (Track) -> Unit = {},
+    onOpenArtist: (Track) -> Unit = {},
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
+    homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
+    onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
+    onRefreshHomeFeed: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var showFullNowPlaying by rememberSaveable { mutableStateOf(false) }
@@ -335,10 +345,14 @@ fun SoloMainShellScreen(
                         if (currentTrack != null) onStartRoomFromSolo() else onStartRoom()
                     },
                     onConnectYouTubeMusic = onConnectYouTubeMusic,
-                    onRefreshYouTubeMusic = onRefreshYouTubeMusic,
+                    onRefreshYouTubeMusic = onRefreshHomeFeed,
                     onPlayTrackNow = onPlayTrackNow,
+                    onPlayAllTracks = { tracks, title -> onPlayAllFromPlaylist(tracks, title, false) },
                     onOpenTrackOptions = { optionsTrack = it },
-                    onOpenPlaylist = onOpenPlaylist
+                    onOpenPlaylist = onOpenPlaylist,
+                    onOpenArtistChannel = onOpenArtistChannel,
+                    homeFeedState = homeFeedState,
+                    onSelectHomeMoodChip = onSelectHomeMoodChip
                 )
             }
 
@@ -357,7 +371,8 @@ fun SoloMainShellScreen(
                     onClearSearchHistory = onClearSearchHistory,
                     onPlayTrackNow = onPlayTrackNow,
                     onAddTrackToQueue = onAddTrackToQueue,
-                    onOpenTrackOptions = { optionsTrack = it }
+                    onOpenTrackOptions = { optionsTrack = it },
+                    onOpenArtist = onOpenArtist
                 )
             }
 
@@ -377,6 +392,7 @@ fun SoloMainShellScreen(
                     onRefreshYouTubeMusic = onRefreshYouTubeMusic,
                     onPlayTrackNow = onPlayTrackNow,
                     onOpenTrackOptions = { optionsTrack = it },
+                    onOpenArtist = onOpenArtist,
                     onOpenPlaylist = onOpenPlaylist,
                     onCreateLocalPlaylist = { name -> onCreateLocalPlaylist(name, null) },
                     onOpenLocalPlaylist = onOpenLocalPlaylist,
@@ -509,7 +525,13 @@ fun SoloMainShellScreen(
                 onAddTrackToQueue = onAddTrackToQueue,
                 onRemoveTrackFromQueue = onRemoveTrackFromQueue,
                 onAddToPlaylist = { track -> addToPlaylistTrack = track },
-                onDownloadTrack = onDownloadTrack
+                onDownloadTrack = onDownloadTrack,
+                likedTrackIds = likedTrackIds,
+                onToggleSongLike = onToggleSongLike,
+                onOpenArtist = { track ->
+                    showFullNowPlaying = false
+                    onOpenArtist(track)
+                }
             )
         }
 
@@ -618,6 +640,23 @@ fun SoloMainShellScreen(
                         optionsTrack = null
                         onAddTrackToQueue(selectedTrack, false)
                     }
+                    val isLikedTrack = likedTrackIds.contains(selectedTrack.id)
+                    SoloTrackOptionRow(
+                        icon = if (isLikedTrack) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        label = if (isLikedTrack) "Remove from Liked Music" else "Like song",
+                        tint = if (isLikedTrack) SameBeatColors.DangerCoral else SameBeatColors.PrimaryText
+                    ) {
+                        optionsTrack = null
+                        onToggleSongLike(selectedTrack)
+                    }
+                    SoloTrackOptionRow(
+                        icon = Icons.Rounded.Person,
+                        label = "Go to artist",
+                        tint = SameBeatColors.AuroraCyan
+                    ) {
+                        optionsTrack = null
+                        onOpenArtist(selectedTrack)
+                    }
                     SoloTrackOptionRow(
                         icon = Icons.Rounded.LibraryAdd,
                         label = "Add to playlist",
@@ -673,7 +712,7 @@ fun SoloMainShellScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun SoloHomeTab(
     isPlaying: Boolean,
@@ -699,291 +738,330 @@ private fun SoloHomeTab(
     onConnectYouTubeMusic: () -> Unit,
     onRefreshYouTubeMusic: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
+    onPlayAllTracks: (List<Track>, String) -> Unit = { _, _ -> },
     onOpenTrackOptions: (Track) -> Unit,
-    onOpenPlaylist: (PlaylistSummary) -> Unit
+    onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
+    homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
+    onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {}
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
     val liveCode = activeRoom?.code ?: userActiveRoomCode
 
-    LazyColumn(
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing = homeFeedState.isRefreshing || isSyncingYtm,
+        onRefresh = onRefreshYouTubeMusic,
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .statusBarsPadding()
     ) {
-        // Minimal Midnight Aurora Header
-        item(key = "solo_home_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LiveSameBeatLogo(
-                        size = 34.dp,
-                        isPlaying = isPlaying,
-                        isBuffering = isBuffering,
-                        showHaloRings = true
-                    )
-                    Text(
-                        text = "SameBeat",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (ytMusicStatus == YtMusicStatus.CONNECTED) {
-                        IconButton(onClick = onRefreshYouTubeMusic, modifier = Modifier.size(36.dp)) {
-                            if (isSyncingYtm) {
-                                CircularProgressIndicator(
-                                    color = SameBeatColors.AuroraCyan,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "Refresh YouTube Music",
-                                    tint = SameBeatColors.SecondaryText,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = SameBeatColors.PrimaryText,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Compact "Active / Recent Rooms" Strip
-        item(key = "rooms_strip") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // Minimal Midnight Aurora Header
+            item(key = "solo_home_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (!liveCode.isNullOrBlank()) "Live Room" else "Listen Together",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "All rooms",
-                        color = SameBeatColors.AuroraCyan,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenRoomsTab)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LiveSameBeatLogo(
+                            size = 34.dp,
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
+                            showHaloRings = true
+                        )
+                        Text(
+                            text = "SameBeat",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (ytMusicStatus == YtMusicStatus.CONNECTED) {
+                            IconButton(onClick = onRefreshYouTubeMusic, modifier = Modifier.size(36.dp)) {
+                                if (isSyncingYtm || homeFeedState.isRefreshing) {
+                                    CircularProgressIndicator(
+                                        color = SameBeatColors.AuroraCyan,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Refresh YouTube Music",
+                                        tint = SameBeatColors.SecondaryText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                tint = SameBeatColors.PrimaryText,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                 }
+            }
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!liveCode.isNullOrBlank()) {
-                        item(key = "active_room_chip") {
+            // Compact "Active / Recent Rooms" Strip
+            item(key = "rooms_strip") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (!liveCode.isNullOrBlank()) "Live Room" else "Listen Together",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "All rooms",
+                            color = SameBeatColors.AuroraCyan,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenRoomsTab)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!liveCode.isNullOrBlank()) {
+                            item(key = "active_room_chip") {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(SameBeatColors.AuroraEmerald.copy(alpha = 0.14f))
+                                        .border(1.dp, SameBeatColors.AuroraEmerald, RoundedCornerShape(16.dp))
+                                        .clickable { onReturnToActiveRoom(liveCode) }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(SameBeatColors.AuroraEmerald)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Return to $liveCode",
+                                            color = SameBeatColors.PrimaryText,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "${activeRoom?.members?.size ?: 1} listening • Live",
+                                            color = SameBeatColors.AuroraEmerald,
+                                            fontSize = 11.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            item(key = "start_room_chip") {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(SameBeatColors.SurfaceCard)
+                                        .border(1.dp, SameBeatColors.AuroraBorderGradient, RoundedCornerShape(16.dp))
+                                        .clickable(onClick = onStartRoomFromSolo)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Groups,
+                                        contentDescription = null,
+                                        tint = SameBeatColors.AuroraCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Start a Room",
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        items(recentRooms.take(5), key = { it.code }) { room ->
+                            val liveCount = recentRoomsLivePresence[room.code]?.memberCount ?: room.memberCount
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(SameBeatColors.AuroraEmerald.copy(alpha = 0.14f))
-                                    .border(1.dp, SameBeatColors.AuroraEmerald, RoundedCornerShape(16.dp))
-                                    .clickable { onReturnToActiveRoom(liveCode) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .background(SameBeatColors.SurfaceCard)
+                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                    .clickable { onJoinRoom(room.code) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(SameBeatColors.AuroraEmerald)
-                                )
                                 Column {
                                     Text(
-                                        text = "Return to $liveCode",
+                                        text = room.code,
                                         color = SameBeatColors.PrimaryText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = "${activeRoom?.members?.size ?: 1} listening • Live",
-                                        color = SameBeatColors.AuroraEmerald,
+                                        text = "$liveCount listening",
+                                        color = SameBeatColors.SecondaryText,
                                         fontSize = 11.sp,
                                         maxLines = 1
                                     )
                                 }
                             }
                         }
-                    } else {
-                        item(key = "start_room_chip") {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SameBeatColors.SurfaceCard)
-                                    .border(1.dp, SameBeatColors.AuroraBorderGradient, RoundedCornerShape(16.dp))
-                                    .clickable(onClick = onStartRoomFromSolo)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Groups,
-                                    contentDescription = null,
-                                    tint = SameBeatColors.AuroraCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Start a Room",
-                                    color = SameBeatColors.PrimaryText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    items(recentRooms.take(5), key = { it.code }) { room ->
-                        val liveCount = recentRoomsLivePresence[room.code]?.memberCount ?: room.memberCount
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(SameBeatColors.SurfaceCard)
-                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
-                                .clickable { onJoinRoom(room.code) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column {
-                                Text(
-                                    text = room.code,
-                                    color = SameBeatColors.PrimaryText,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "$liveCount listening",
-                                    color = SameBeatColors.SecondaryText,
-                                    fontSize = 11.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
                     }
                 }
             }
-        }
 
-        // YouTube Music Connect / Expired Prompt
-        if (ytMusicStatus != YtMusicStatus.CONNECTED || !ytMusicError.isNullOrBlank()) {
-            item(key = "ytm_connect_card") {
-                YouTubeMusicConnectCard(
-                    ytMusicStatus = ytMusicStatus,
-                    ytMusicError = ytMusicError,
-                    onConnect = onConnectYouTubeMusic
-                )
-            }
-        }
-
-        // Recently Played (Local Room history — works even without YouTube Music connected!)
-        if (recentlyPlayed.isNotEmpty()) {
-            item(key = "recently_played_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Recently Played",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+            // Horizontally scrollable Mood Filter Chips (when connected & loaded)
+            if (homeFeedState.moodChips.isNotEmpty()) {
+                item(key = "home_mood_chips") {
+                    com.listen.samebeat.ui.components.HomeMoodChipsRow(
+                        chips = homeFeedState.moodChips,
+                        selectedParams = homeFeedState.selectedMoodParams,
+                        onSelectChip = onSelectHomeMoodChip
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(recentlyPlayed.take(20), key = { "rp_${it.id}" }) { track ->
-                            Column(
-                                modifier = Modifier
-                                    .width(124.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .combinedClickable(
-                                        onClick = { onPlayTrackNow(track) },
-                                        onLongClick = { onOpenTrackOptions(track) }
-                                    )
-                            ) {
-                                Box(modifier = Modifier.size(124.dp)) {
-                                    SameBeatArtwork(
-                                        url = track.thumbUrl,
-                                        contentDescription = track.title,
-                                        imageLoader = imageLoader,
-                                        cornerRadius = 14.dp,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(6.dp)
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.62f))
-                                            .clickable { onOpenTrackOptions(track) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
-                                            contentDescription = "Song options",
-                                            tint = SameBeatColors.PrimaryText,
-                                            modifier = Modifier.size(16.dp)
+                }
+            }
+
+            // YouTube Music Connect / Expired Prompt
+            if (ytMusicStatus != YtMusicStatus.CONNECTED || !ytMusicError.isNullOrBlank()) {
+                item(key = "ytm_connect_card") {
+                    YouTubeMusicConnectCard(
+                        ytMusicStatus = ytMusicStatus,
+                        ytMusicError = ytMusicError,
+                        onConnect = onConnectYouTubeMusic
+                    )
+                }
+            }
+
+            // Recently Played (Local Room history — always reachable even offline / without YT Music)
+            if (recentlyPlayed.isNotEmpty()) {
+                item(key = "recently_played_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Recently Played",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(recentlyPlayed.take(20), key = { "rp_${it.id}" }) { track ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(124.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .combinedClickable(
+                                            onClick = { onPlayTrackNow(track) },
+                                            onLongClick = { onOpenTrackOptions(track) }
                                         )
+                                ) {
+                                    Box(modifier = Modifier.size(124.dp)) {
+                                        SameBeatArtwork(
+                                            url = track.thumbUrl,
+                                            contentDescription = track.title,
+                                            imageLoader = imageLoader,
+                                            cornerRadius = 14.dp,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .clickable { onOpenTrackOptions(track) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = "Song options",
+                                                tint = SameBeatColors.PrimaryText,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = track.title,
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist.ifBlank { "SameBeat" },
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = track.title,
-                                    color = SameBeatColors.PrimaryText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist.ifBlank { "SameBeat" },
-                                    color = SameBeatColors.SecondaryText,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Listen Again (3-column grid)
-        item(key = "listen_again_section") {
+            // Rich Personalized YouTube Music Home Feed Sections (or smooth shimmer skeleton while loading)
+            if (homeFeedState.isLoading && homeFeedState.sections.isEmpty()) {
+                item(key = "home_feed_skeleton") {
+                    com.listen.samebeat.ui.components.HomeFeedSkeletonLoader()
+                }
+            } else if (homeFeedState.sections.isNotEmpty()) {
+                items(homeFeedState.sections, key = { it.id }) { section ->
+                    com.listen.samebeat.ui.components.HomeFeedSectionBlock(
+                        section = section,
+                        imageLoader = imageLoader,
+                        onPlayTrackNow = onPlayTrackNow,
+                        onPlayAllTracks = onPlayAllTracks,
+                        onOpenTrackOptions = onOpenTrackOptions,
+                        onOpenPlaylist = onOpenPlaylist,
+                        onOpenArtistChannel = onOpenArtistChannel
+                    )
+                }
+            }
+
+            // Listen Again (3-column grid fallback / local history)
+            item(key = "listen_again_section") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Listen again",
@@ -1191,6 +1269,7 @@ private fun SoloHomeTab(
                 }
             }
         }
+        }
     }
 }
 
@@ -1210,7 +1289,8 @@ private fun SoloSearchTab(
     onClearSearchHistory: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onAddTrackToQueue: (Track, Boolean) -> Unit,
-    onOpenTrackOptions: (Track) -> Unit
+    onOpenTrackOptions: (Track) -> Unit,
+    onOpenArtist: (Track) -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -1458,13 +1538,27 @@ private fun SoloSearchTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "${track.artist.ifBlank { "YouTube Music" }} • ${formatTimeMs(track.durationMs)}",
-                                color = SameBeatColors.SecondaryText,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = track.artist.ifBlank { "YouTube Music" },
+                                    color = SameBeatColors.AuroraCyan,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { onOpenArtist(track) }
+                                )
+                                if (track.durationMs > 0L) {
+                                    Text(
+                                        text = " • ${formatTimeMs(track.durationMs)}",
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                         IconButton(
                             onClick = { onAddTrackToQueue(track, false) },
@@ -1519,6 +1613,7 @@ private fun SoloLibraryTab(
     onRefreshYouTubeMusic: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
     onOpenTrackOptions: (Track) -> Unit,
+    onOpenArtist: (Track) -> Unit = {},
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onCreateLocalPlaylist: (String) -> Unit,
     onOpenLocalPlaylist: (String) -> Unit,
@@ -2038,7 +2133,8 @@ private fun SoloLibraryTab(
                                 track = track,
                                 imageLoader = imageLoader,
                                 onPlay = { onPlayTrackNow(track) },
-                                onOptions = { onOpenTrackOptions(track) }
+                                onOptions = { onOpenTrackOptions(track) },
+                                onArtistClick = { onOpenArtist(track) }
                             )
                         }
                     }
@@ -2223,7 +2319,8 @@ private fun CompactTrackRow(
     track: Track,
     imageLoader: ImageLoader,
     onPlay: () -> Unit,
-    onOptions: () -> Unit
+    onOptions: () -> Unit,
+    onArtistClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -2254,10 +2351,17 @@ private fun CompactTrackRow(
             )
             Text(
                 text = track.artist.ifBlank { "YouTube Music" },
-                color = SameBeatColors.SecondaryText,
+                color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                 fontSize = 12.sp,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (onArtistClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onArtistClick)
+                } else {
+                    Modifier
+                }
             )
         }
         IconButton(onClick = onOptions, modifier = Modifier.size(32.dp)) {

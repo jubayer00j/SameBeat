@@ -108,6 +108,9 @@ class MainActivity : ComponentActivity() {
                 val recentRooms by viewModel.recentRooms.collectAsState()
                 val recentRoomsLivePresence by viewModel.recentRoomsLivePresence.collectAsState()
                 val likedSongs by viewModel.likedSongs.collectAsState()
+                val likedTrackIds by viewModel.likedTrackIds.collectAsState()
+                val artistChannelState by viewModel.artistChannelState.collectAsState()
+                val homeFeedState by viewModel.homeFeedState.collectAsState()
                 val playlists by viewModel.playlists.collectAsState()
                 val listenAgain by viewModel.listenAgain.collectAsState()
                 val searchQuery by viewModel.searchQuery.collectAsState()
@@ -361,7 +364,14 @@ class MainActivity : ComponentActivity() {
                                     onSaveManualLyrics = viewModel::saveManualLyrics,
                                     onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
                                     onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
-                                    onCancelSleepTimer = viewModel::cancelSleepTimer
+                                    onCancelSleepTimer = viewModel::cancelSleepTimer,
+                                    likedTrackIds = likedTrackIds,
+                                    onToggleSongLike = viewModel::toggleSongLike,
+                                    onOpenArtist = viewModel::openArtistForTrack,
+                                    onOpenArtistChannel = viewModel::openArtistByChannelId,
+                                    homeFeedState = homeFeedState,
+                                    onSelectHomeMoodChip = viewModel::selectHomeMoodChip,
+                                    onRefreshHomeFeed = viewModel::refreshHomeFeed
                                 )
                             }
 
@@ -441,7 +451,10 @@ class MainActivity : ComponentActivity() {
                                         sleepTimerState = sleepTimerState,
                                         onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
                                         onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
-                                        onCancelSleepTimer = viewModel::cancelSleepTimer
+                                        onCancelSleepTimer = viewModel::cancelSleepTimer,
+                                        likedTrackIds = likedTrackIds,
+                                        onToggleSongLike = viewModel::toggleSongLike,
+                                        onOpenArtist = viewModel::openArtistForTrack
                                     )
                                 }
                             }
@@ -587,6 +600,32 @@ class MainActivity : ComponentActivity() {
                                         color = SameBeatColors.SecondaryText
                                     )
                                 }
+                            }
+                        )
+                    }
+
+                    artistChannelState?.let { artistUi ->
+                        com.listen.samebeat.ui.screens.ArtistChannelScreen(
+                            uiState = artistUi,
+                            likedTrackIds = likedTrackIds,
+                            imageLoader = container.imageLoader,
+                            onBack = viewModel::closeArtistChannel,
+                            onRetry = viewModel::retryArtistChannel,
+                            onToggleSubscribe = viewModel::toggleArtistSubscribe,
+                            onPlayTrackNow = { track ->
+                                viewModel.playTrackNow(track)
+                            },
+                            onPlayAll = { tracks, label, shuffle ->
+                                viewModel.playAllTracks(tracks, label, shuffle)
+                            },
+                            onToggleSongLike = viewModel::toggleSongLike,
+                            onAddTrackToQueue = viewModel::addTrackToQueue,
+                            onOpenAlbum = { albumSummary ->
+                                viewModel.closeArtistChannel()
+                                viewModel.openPlaylistDetail(albumSummary)
+                            },
+                            onOpenSimilarArtist = { channelId, name ->
+                                viewModel.openArtistByChannelId(channelId, name)
                             }
                         )
                     }

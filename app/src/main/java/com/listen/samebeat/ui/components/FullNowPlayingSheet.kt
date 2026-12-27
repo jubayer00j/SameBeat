@@ -105,7 +105,10 @@ fun FullNowPlayingScreen(
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onRemoveTrackFromQueue: (Int) -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
-    onDownloadTrack: (Track) -> Unit = {}
+    onDownloadTrack: (Track) -> Unit = {},
+    likedTrackIds: Set<String> = emptySet(),
+    onToggleSongLike: (Track) -> Unit = {},
+    onOpenArtist: (Track) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -265,7 +268,10 @@ fun FullNowPlayingScreen(
                     onOpenDiscover = onOpenDiscover,
                     onOpenLyrics = onOpenLyrics,
                     sleepTimerState = sleepTimerState,
-                    onOpenSleepTimer = onOpenSleepTimer
+                    onOpenSleepTimer = onOpenSleepTimer,
+                    isLiked = currentTrack != null && likedTrackIds.contains(currentTrack.id),
+                    onToggleLike = onToggleSongLike,
+                    onArtistClick = onOpenArtist
                 )
                 Spacer(modifier = Modifier.height(14.dp))
             }

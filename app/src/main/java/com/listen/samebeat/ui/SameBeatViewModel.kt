@@ -78,6 +78,36 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _likedSongs = MutableStateFlow<List<Track>>(emptyList())
     val likedSongs: StateFlow<List<Track>> = _likedSongs.asStateFlow()
 
+    val likedTrackIds: StateFlow<Set<String>> = _likedSongs
+        .map { list -> list.map { it.id }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    data class ArtistChannelUiState(
+        val channelId: String = "",
+        val artistNameHint: String = "",
+        val isLoading: Boolean = false,
+        val isUpdatingSubscription: Boolean = false,
+        val details: com.listen.samebeat.data.model.ArtistChannelDetails? = null,
+        val errorMessage: String? = null
+    )
+
+    private var artistChannelJob: Job? = null
+    private val _artistChannelState = MutableStateFlow<ArtistChannelUiState?>(null)
+    val artistChannelState: StateFlow<ArtistChannelUiState?> = _artistChannelState.asStateFlow()
+
+    data class HomeFeedUiState(
+        val moodChips: List<com.listen.samebeat.data.model.HomeMoodChip> = emptyList(),
+        val selectedMoodParams: String? = null,
+        val sections: List<com.listen.samebeat.data.model.HomeFeedSection> = emptyList(),
+        val isLoading: Boolean = false,
+        val isRefreshing: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private var homeFeedJob: Job? = null
+    private val _homeFeedState = MutableStateFlow(HomeFeedUiState())
+    val homeFeedState: StateFlow<HomeFeedUiState> = _homeFeedState.asStateFlow()
+
     private val _playlists = MutableStateFlow<List<PlaylistSummary>>(emptyList())
     val playlists: StateFlow<List<PlaylistSummary>> = _playlists.asStateFlow()
 
@@ -886,6 +916,214 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         _playlistDetailState.value = null
     }
 
+    // --- Two-Way YouTube Music Song Likes & Artist Channel ---
+
+    fun toggleSongLike(track: Track) {
+        if (track.id.isBlank()) return
+        if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
+            _snackbarMessage.value = "Connect YouTube Music in Settings to like songs"
+            return
+        }
+        val previousList = _likedSongs.value
+        val currentlyLiked = previousList.any { it.id == track.id }
+        val targetLiked = !currentlyLiked
+
+        // Optimistic UI update
+        val updatedList = if (targetLiked) {
+            listOf(track) + previousList.filterNot { it.id == track.id }
+        } else {
+            previousList.filterNot { it.id == track.id }
+        }
+        _likedSongs.value = updatedList
+
+        viewModelScope.launch {
+            val likedDao = container.database.likedSongDao()
+            runCatching {
+                if (targetLiked) {
+                    likedDao.upsert(
+                        com.listen.samebeat.data.local.LikedSongEntity(
+                            id = track.id,
+                            title = track.title.ifBlank { "Untitled" },
+                            artist = track.artist,
+                            thumbUrl = track.thumbUrl,
+                            durationMs = track.durationMs,
+                            cachedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    likedDao.deleteById(track.id)
+                }
+            }
+
+            val result = if (targetLiked) {
+                container.innerTubeClient.likeTrack(track.id)
+            } else {
+                container.innerTubeClient.unlikeTrack(track.id)
+            }
+
+            result.onSuccess {
+                _snackbarMessage.value = if (targetLiked) {
+                    "Added \"${track.title}\" to Liked Music"
+                } else {
+                    "Removed \"${track.title}\" from Liked Music"
+                }
+            }.onFailure { err ->
+                // Roll back optimistic state & Room cache
+                _likedSongs.value = previousList
+                runCatching {
+                    if (currentlyLiked) {
+                        val orig = previousList.firstOrNull { it.id == track.id } ?: track
+                        likedDao.upsert(
+                            com.listen.samebeat.data.local.LikedSongEntity(
+                                id = orig.id,
+                                title = orig.title,
+                                artist = orig.artist,
+                                thumbUrl = orig.thumbUrl,
+                                durationMs = orig.durationMs,
+                                cachedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    } else {
+                        likedDao.deleteById(track.id)
+                    }
+                }
+                _snackbarMessage.value = err.message ?: "Couldn't sync like with YouTube Music"
+            }
+        }
+    }
+
+    fun openArtistForTrack(track: Track) {
+        val artistHint = track.artist.ifBlank { "Artist" }
+        if (track.artistChannelId.startsWith("UC")) {
+            openArtistByChannelId(track.artistChannelId, artistHint)
+            return
+        }
+        artistChannelJob?.cancel()
+        _artistChannelState.value = ArtistChannelUiState(
+            channelId = "",
+            artistNameHint = artistHint,
+            isLoading = true,
+            details = null,
+            errorMessage = null
+        )
+        artistChannelJob = viewModelScope.launch {
+            val resolvedId = container.innerTubeClient.resolveArtistChannelId(track)
+            resolvedId.onSuccess { channelId ->
+                loadArtistChannelInternal(channelId, artistHint)
+            }.onFailure { err ->
+                _artistChannelState.value = ArtistChannelUiState(
+                    channelId = "",
+                    artistNameHint = artistHint,
+                    isLoading = false,
+                    details = null,
+                    errorMessage = err.message ?: "Couldn't find artist channel"
+                )
+            }
+        }
+    }
+
+    fun openArtistByChannelId(channelId: String, artistNameHint: String = "") {
+        val cleanId = channelId.trim()
+        if (!cleanId.startsWith("UC")) {
+            _snackbarMessage.value = "Artist channel unavailable"
+            return
+        }
+        artistChannelJob?.cancel()
+        _artistChannelState.value = ArtistChannelUiState(
+            channelId = cleanId,
+            artistNameHint = artistNameHint.ifBlank { "Artist" },
+            isLoading = true,
+            details = null,
+            errorMessage = null
+        )
+        artistChannelJob = viewModelScope.launch {
+            loadArtistChannelInternal(cleanId, artistNameHint)
+        }
+    }
+
+    private suspend fun loadArtistChannelInternal(channelId: String, artistNameHint: String) {
+        _artistChannelState.value = ArtistChannelUiState(
+            channelId = channelId,
+            artistNameHint = artistNameHint.ifBlank { "Artist" },
+            isLoading = true,
+            details = null,
+            errorMessage = null
+        )
+        val result = container.innerTubeClient.getArtistChannel(channelId)
+        result.onSuccess { details ->
+            _artistChannelState.value = ArtistChannelUiState(
+                channelId = channelId,
+                artistNameHint = details.name,
+                isLoading = false,
+                details = details,
+                errorMessage = null
+            )
+        }.onFailure { err ->
+            _artistChannelState.value = ArtistChannelUiState(
+                channelId = channelId,
+                artistNameHint = artistNameHint.ifBlank { "Artist" },
+                isLoading = false,
+                details = null,
+                errorMessage = err.message ?: "Couldn't load artist channel"
+            )
+        }
+    }
+
+    fun retryArtistChannel() {
+        val current = _artistChannelState.value ?: return
+        if (current.channelId.startsWith("UC")) {
+            openArtistByChannelId(current.channelId, current.artistNameHint)
+        }
+    }
+
+    fun closeArtistChannel() {
+        artistChannelJob?.cancel()
+        _artistChannelState.value = null
+    }
+
+    fun toggleArtistSubscribe() {
+        val current = _artistChannelState.value ?: return
+        val details = current.details ?: return
+        if (current.isUpdatingSubscription) return
+        if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
+            _snackbarMessage.value = "Connect YouTube Music in Settings to subscribe to artists"
+            return
+        }
+        val wasSubscribed = details.isSubscribed
+        val targetSubscribed = !wasSubscribed
+        _artistChannelState.value = current.copy(
+            isUpdatingSubscription = true,
+            details = details.copy(isSubscribed = targetSubscribed)
+        )
+        viewModelScope.launch {
+            val result = if (targetSubscribed) {
+                container.innerTubeClient.subscribeArtist(details.channelId)
+            } else {
+                container.innerTubeClient.unsubscribeArtist(details.channelId)
+            }
+            result.onSuccess {
+                val latest = _artistChannelState.value
+                if (latest != null && latest.channelId == details.channelId) {
+                    _artistChannelState.value = latest.copy(isUpdatingSubscription = false)
+                }
+                _snackbarMessage.value = if (targetSubscribed) {
+                    "Subscribed to ${details.name}"
+                } else {
+                    "Unsubscribed from ${details.name}"
+                }
+            }.onFailure { err ->
+                val latest = _artistChannelState.value
+                if (latest != null && latest.channelId == details.channelId && latest.details != null) {
+                    _artistChannelState.value = latest.copy(
+                        isUpdatingSubscription = false,
+                        details = latest.details.copy(isSubscribed = wasSubscribed)
+                    )
+                }
+                _snackbarMessage.value = err.message ?: "Couldn't update subscription"
+            }
+        }
+    }
+
     fun playAllTracks(tracks: List<Track>, playlistTitle: String, shuffle: Boolean = false) {
         if (tracks.isEmpty()) {
             _snackbarMessage.value = "No playable songs found in $playlistTitle"
@@ -1272,6 +1510,13 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
      * already-loaded Liked songs or Listen again items or shows a blocking error banner.
      */
     fun refreshYouTubeMusicLibrary() {
+        refreshYouTubeMusicLibraryInternal(alsoLoadHomeFeed = true)
+    }
+
+    private fun refreshYouTubeMusicLibraryInternal(alsoLoadHomeFeed: Boolean) {
+        if (alsoLoadHomeFeed) {
+            loadHomeFeed(params = _homeFeedState.value.selectedMoodParams, isRefresh = false)
+        }
         viewModelScope.launch {
             _isSyncingYtm.value = true
             _ytMusicError.value = null
@@ -1306,6 +1551,66 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
+    fun loadHomeFeed(params: String? = _homeFeedState.value.selectedMoodParams, isRefresh: Boolean = false) {
+        if (ytMusicStatus.value != YtMusicStatus.CONNECTED && container.secureCookieStore.getCredentials() == null) {
+            _homeFeedState.value = _homeFeedState.value.copy(isLoading = false, isRefreshing = false)
+            return
+        }
+        homeFeedJob?.cancel()
+        val prev = _homeFeedState.value
+        _homeFeedState.value = prev.copy(
+            selectedMoodParams = params,
+            isLoading = !isRefresh && prev.sections.isEmpty(),
+            isRefreshing = isRefresh,
+            errorMessage = null
+        )
+        homeFeedJob = viewModelScope.launch {
+            val result = container.innerTubeClient.getHomeFeed(params = params)
+            result.onSuccess { data ->
+                val latest = _homeFeedState.value
+                // Preserve existing mood chips if a mood-filtered response returns fewer/empty chips
+                val mergedChips = if (params == null && data.moodChips.isNotEmpty()) {
+                    data.moodChips
+                } else if (latest.moodChips.isNotEmpty()) {
+                    latest.moodChips
+                } else {
+                    data.moodChips
+                }
+                _homeFeedState.value = latest.copy(
+                    moodChips = mergedChips,
+                    sections = data.sections,
+                    isLoading = false,
+                    isRefreshing = false,
+                    errorMessage = null
+                )
+            }.onFailure { err ->
+                val latest = _homeFeedState.value
+                _homeFeedState.value = latest.copy(
+                    isLoading = false,
+                    isRefreshing = false,
+                    errorMessage = err.localizedMessage ?: "Couldn't refresh home feed"
+                )
+            }
+        }
+    }
+
+    fun selectHomeMoodChip(chip: com.listen.samebeat.data.model.HomeMoodChip) {
+        val currentParams = _homeFeedState.value.selectedMoodParams
+        val nextParams = if (currentParams == chip.params) null else chip.params
+        _homeFeedState.value = _homeFeedState.value.copy(
+            selectedMoodParams = nextParams,
+            isLoading = true
+        )
+        loadHomeFeed(params = nextParams, isRefresh = false)
+    }
+
+    fun refreshHomeFeed() {
+        loadHomeFeed(params = _homeFeedState.value.selectedMoodParams, isRefresh = true)
+        if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
+            refreshYouTubeMusicLibraryInternal(alsoLoadHomeFeed = false)
+        }
+    }
+
     fun onYouTubeMusicCookiesCaptured(cookieHeader: String): Boolean {
         val saved = container.secureCookieStore.saveFromCookieHeader(cookieHeader)
         if (saved) {
@@ -1318,9 +1623,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun disconnectYouTubeMusic() {
+        homeFeedJob?.cancel()
         container.secureCookieStore.clear()
         _likedSongs.value = emptyList()
         _playlists.value = emptyList()
+        _homeFeedState.value = HomeFeedUiState()
         _ytMusicError.value = null
         _ytSectionNotes.value = emptyMap()
         viewModelScope.launch {
