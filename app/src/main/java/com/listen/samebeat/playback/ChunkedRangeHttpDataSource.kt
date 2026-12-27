@@ -58,13 +58,16 @@ data class ChunkErrorDetails(
  * client-matched header sanitization, and concise chunk error formatting.
  */
 object GoogleVideoChunkHelper {
-    const val INITIAL_CHUNK_SIZE_BYTES = 512L * 1024L // 512 KB instant-start chunk
-    const val MAX_CHUNK_SIZE_BYTES = 1024L * 1024L    // 1 MB hard ceiling per HTTP request
+    const val INITIAL_CHUNK_SIZE_BYTES = 512L * 1024L       // 512 KB instant-start chunk (large >16 MB streams)
+    const val MAX_CHUNK_SIZE_BYTES = 1024L * 1024L          // 1 MB hard ceiling per HTTP chunk request
+    const val SINGLE_REQUEST_MAX_BYTES = 16L * 1024L * 1024L // 16 MB ceiling for single full-track audio fetch
 
     const val ANDROID_USER_AGENT =
         "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip"
     const val IOS_USER_AGENT =
         "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+    const val VISIONOS_USER_AGENT =
+        "com.google.ios.youtube/19.29.1 (RealityDevice14,1; U; CPU OS 17_5 like Mac OS X;)"
 
     private val WEB_CLIENT_NAMES = setOf(
         "WEB",
@@ -114,7 +117,16 @@ object GoogleVideoChunkHelper {
 
     /**
      * Returns true when the `c=` client query parameter on a `googlevideo.com` URL
-     * belongs to a non-web client (e.g. `ANDROID_VR`, `ANDROID`, `IOS`, `TVHTML5`).
+     * belongs to `VISIONOS` (Apple Vision Pro client), which rejects split second-chunk
+     * range requests with HTTP 403.
+     */
+    fun isVisionOsClientParam(cParam: String?): Boolean {
+        return cParam?.trim()?.equals("VISIONOS", ignoreCase = true) == true
+    }
+
+    /**
+     * Returns true when the `c=` client query parameter on a `googlevideo.com` URL
+     * belongs to a non-web client (e.g. `ANDROID_VR`, `ANDROID`, `IOS`, `VISIONOS`, `TVHTML5`).
      */
     fun isNonWebClientParam(cParam: String?): Boolean {
         val normalized = cParam?.trim()?.uppercase().orEmpty()
@@ -125,7 +137,7 @@ object GoogleVideoChunkHelper {
     /**
      * Ensures `Accept-Encoding: identity` on `googlevideo.com` audio requests and strips
      * `Cookie` / `Origin` / `Referer` / `X-Origin` / `Authorization` whenever the URL's `c=`
-     * parameter belongs to a non-web client (`ANDROID_VR`, `ANDROID`, `IOS`, etc.).
+     * parameter belongs to a non-web client (`ANDROID_VR`, `ANDROID`, `IOS`, `VISIONOS`, etc.).
      */
     fun sanitizeHeadersForUrl(
         url: String,
@@ -152,17 +164,74 @@ object GoogleVideoChunkHelper {
 
     /**
      * Picks a User-Agent consistent with the `googlevideo.com` URL's `c=` parameter so
-     * non-web URLs (e.g. `ANDROID_VR` extracted via NewPipeExtractor) never send a desktop browser UA.
+     * non-web URLs (e.g. `ANDROID_VR` or `VISIONOS` extracted via NewPipeExtractor)
+     * never send a mismatched User-Agent.
      */
     fun resolveMatchingUserAgent(url: String, fallbackUserAgent: String): String {
         if (!isGoogleVideoPlaybackUrl(url)) {
             return fallbackUserAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT }
         }
         return when (extractQueryParam(url, "c")?.uppercase()) {
+            "VISIONOS" -> VISIONOS_USER_AGENT
             "ANDROID_VR" -> StreamSource.DEFAULT_STREAM_USER_AGENT
             "ANDROID", "ANDROID_MUSIC", "ANDROID_TESTSUITE" -> ANDROID_USER_AGENT
             "IOS", "IOS_MUSIC" -> IOS_USER_AGENT
             else -> fallbackUserAgent.ifBlank { StreamSource.DEFAULT_STREAM_USER_AGENT }
+        }
+    }
+
+    /**
+     * Returns true when a `googlevideo.com/videoplayback` stream should be fetched as a
+     * single unsplit request instead of forcing the 512 KB chunk split:
+     *  - Always for `c=VISIONOS` when starting at `position == 0L` (prevents HTTP 403 at byte 524288)
+     *  - Always for progressive audio streams with known `clen <= 16 MB` when `position == 0L`
+     * Keeps bounded chunking for non-VISIONOS streams larger than 16 MB (or unknown length / seeks).
+     */
+    fun shouldUseSingleFullTrackRequest(
+        url: String,
+        position: Long,
+        requestedLength: Long,
+        contentLength: Long
+    ): Boolean {
+        if (!isGoogleVideoPlaybackUrl(url)) return false
+        if (position != 0L) return false
+        val isOpenEndedOrFull = requestedLength < 0L || (contentLength > 0L && requestedLength >= contentLength)
+        if (!isOpenEndedOrFull) return false
+
+        val isVisionOs = isVisionOsClientParam(extractQueryParam(url, "c"))
+        if (isVisionOs) return true
+
+        val effectiveClen = if (contentLength > 0L) contentLength else extractContentLengthFromUrl(url)
+        return effectiveClen in 1L..SINGLE_REQUEST_MAX_BYTES
+    }
+
+    /**
+     * Builds the URL for a single full-track `googlevideo.com/videoplayback` request:
+     *  - When [contentLength] is known (> 0): sets `&range=0-<clen-1>`
+     *  - When [contentLength] is unknown (<= 0): omits `&range=` cleanly
+     */
+    fun buildSingleFullTrackUrl(url: String, contentLength: Long): String {
+        if (contentLength > 0L) {
+            return buildGoogleVideoRangeUrl(url, 0L, contentLength - 1L)
+        }
+        return stripRangeQueryParam(url)
+    }
+
+    fun stripRangeQueryParam(url: String): String {
+        val hashIndex = url.indexOf('#')
+        val baseWithoutFragment = if (hashIndex >= 0) url.substring(0, hashIndex) else url
+        val fragment = if (hashIndex >= 0) url.substring(hashIndex) else ""
+
+        val queryIndex = baseWithoutFragment.indexOf('?')
+        if (queryIndex < 0) return url
+        val pathPart = baseWithoutFragment.substring(0, queryIndex)
+        val queryPart = baseWithoutFragment.substring(queryIndex + 1)
+        val filteredParams = queryPart.split('&')
+            .filter { it.isNotEmpty() && !it.substringBefore('=').equals("range", ignoreCase = true) }
+        return if (filteredParams.isEmpty()) {
+            "$pathPart$fragment"
+        } else {
+            "$pathPart?${filteredParams.joinToString("&")}$fragment"
         }
     }
 
@@ -270,6 +339,87 @@ class ChunkedRangeHttpDataSource(
             if (clen > 0L) clen else C.LENGTH_UNSET.toLong()
         } else {
             C.LENGTH_UNSET.toLong()
+        }
+
+        val useSingleFullTrack = GoogleVideoChunkHelper.shouldUseSingleFullTrackRequest(
+            url = urlString,
+            position = nextPosition,
+            requestedLength = dataSpec.length,
+            contentLength = totalContentLength
+        )
+        if (useSingleFullTrack) {
+            chunkedModeEnabled = false
+            val singleUrl = GoogleVideoChunkHelper.buildSingleFullTrackUrl(
+                url = urlString,
+                contentLength = totalContentLength
+            )
+            val singleSpec = dataSpec.buildUpon()
+                .setUri(Uri.parse(singleUrl))
+                .setPosition(0L)
+                .setLength(C.LENGTH_UNSET.toLong())
+                .setKey(null)
+                .build()
+            val openedLen = try {
+                upstream.open(singleSpec)
+            } catch (e: IOException) {
+                val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
+                reportChunkFailure(
+                    url = urlString,
+                    startByte = 0L,
+                    endByte = endByte,
+                    exception = e
+                )
+                throw e
+            }
+            isOpen = true
+            runCatching {
+                val cParam = GoogleVideoChunkHelper.extractQueryParam(urlString, "c").orEmpty()
+                val itag = GoogleVideoChunkHelper.extractQueryParam(urlString, "itag").orEmpty()
+                Log.d(
+                    TAG,
+                    "Opened single full-track HTTP/2 stream client=$streamClientLabel c=$cParam " +
+                        "itag=$itag clen=$totalContentLength openedLen=$openedLen"
+                )
+            }
+            return when {
+                openedLen != C.LENGTH_UNSET.toLong() -> openedLen
+                totalContentLength != C.LENGTH_UNSET.toLong() -> totalContentLength
+                else -> C.LENGTH_UNSET.toLong()
+            }
+        }
+
+        val isVisionOsSeek = isGoogleVideoStream &&
+            nextPosition > 0L &&
+            GoogleVideoChunkHelper.isVisionOsClientParam(GoogleVideoChunkHelper.extractQueryParam(urlString, "c")) &&
+            totalContentLength != C.LENGTH_UNSET.toLong() &&
+            nextPosition < totalContentLength
+        if (isVisionOsSeek) {
+            chunkedModeEnabled = false
+            val endByte = if (remainingRequested != C.LENGTH_UNSET.toLong() && remainingRequested > 0L) {
+                minOf(nextPosition + remainingRequested - 1L, totalContentLength - 1L)
+            } else {
+                totalContentLength - 1L
+            }
+            val seekUrl = GoogleVideoChunkHelper.buildGoogleVideoRangeUrl(urlString, nextPosition, endByte)
+            val seekSpec = dataSpec.buildUpon()
+                .setUri(Uri.parse(seekUrl))
+                .setPosition(0L)
+                .setLength(C.LENGTH_UNSET.toLong())
+                .setKey(null)
+                .build()
+            val openedLen = try {
+                upstream.open(seekSpec)
+            } catch (e: IOException) {
+                reportChunkFailure(
+                    url = urlString,
+                    startByte = nextPosition,
+                    endByte = endByte,
+                    exception = e
+                )
+                throw e
+            }
+            isOpen = true
+            return if (openedLen != C.LENGTH_UNSET.toLong()) openedLen else (endByte - nextPosition + 1L)
         }
 
         chunkedModeEnabled = shouldChunk(dataSpec, isGoogleVideoStream)
