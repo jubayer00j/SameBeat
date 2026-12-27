@@ -1011,13 +1011,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             resolvedId.onSuccess { channelId ->
                 loadArtistChannelInternal(channelId, artistHint)
             }.onFailure { err ->
-                _artistChannelState.value = ArtistChannelUiState(
-                    channelId = "",
-                    artistNameHint = artistHint,
-                    isLoading = false,
-                    details = null,
-                    errorMessage = err.message ?: "Couldn't find artist channel"
-                )
+                _artistChannelState.value = null
+                _snackbarMessage.value = err.message ?: "Couldn't find artist channel for $artistHint"
             }
         }
     }

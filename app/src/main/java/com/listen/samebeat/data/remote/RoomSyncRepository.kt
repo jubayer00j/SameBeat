@@ -1059,7 +1059,8 @@ class RoomSyncRepository(
             durationMs = snap.child("durationMs").safeLong(0L).coerceAtLeast(0L),
             addedBy = snap.child("addedBy").safeString(),
             likesCount = snap.child("likesCount").safeInt(0).coerceAtLeast(0),
-            queueRowId = snap.child("queueRowId").safeString()
+            queueRowId = snap.child("queueRowId").safeString(),
+            artistChannelId = snap.child("artistChannelId").safeString()
         )
     }
 
@@ -1093,7 +1094,8 @@ class RoomSyncRepository(
         "durationMs" to durationMs,
         "addedBy" to addedBy,
         "likesCount" to likesCount,
-        "queueRowId" to queueRowId
+        "queueRowId" to queueRowId,
+        "artistChannelId" to artistChannelId
     )
 
     private fun RoomMember.toFirebaseMap(): Map<String, Any> = mapOf(

@@ -457,14 +457,13 @@ class InnerTubeClient(
                 )
                 val matched = extractPlaylistPanelTracks(nextJson)
                     .firstOrNull { it.id == cleanVideoId && it.artistChannelId.startsWith("UC") }
-                    ?: extractPlaylistPanelTracks(nextJson).firstOrNull { it.artistChannelId.startsWith("UC") }
                 if (matched != null && matched.artistChannelId.startsWith("UC")) {
                     return@withContext Result.success(matched.artistChannelId)
                 }
             }
         }
 
-        // Attempt 2: InnerTube Artists search by artist name
+        // Attempt 2: InnerTube Artists search by artist name (must match artist name confidently)
         val artistQuery = track.artist.trim()
             .substringBefore(",")
             .substringBefore("&")
@@ -488,7 +487,7 @@ class InnerTubeClient(
                     sapisid = creds?.sapisid,
                     requireAuthenticated = false
                 )
-                extractFirstArtistChannelIdFromSearch(searchJson)?.let { ucId ->
+                extractMatchingArtistChannelIdFromSearch(searchJson, artistQuery)?.let { ucId ->
                     return@withContext Result.success(ucId)
                 }
             } catch (e: Exception) {
@@ -496,7 +495,7 @@ class InnerTubeClient(
             }
         }
 
-        Result.failure(IllegalStateException("Couldn't find artist channel for \"${track.artist.ifBlank { track.title }}\""))
+        Result.failure(IllegalStateException("Couldn't verify artist channel for \"${track.artist.ifBlank { track.title }}\""))
     }
 
     /**
@@ -1064,6 +1063,38 @@ class InnerTubeClient(
                 if (browseId.startsWith("UC")) return browseId
             }
             return ""
+        }
+
+        /**
+         * Extracts the first `UC...` artist channel ID from an InnerTube Artists search response
+         * whose rendered artist title matches [expectedArtistName] (case-insensitive normalized).
+         * Returns null instead of a mismatched artist when no confident match exists.
+         */
+        fun extractMatchingArtistChannelIdFromSearch(
+            root: JsonElement,
+            expectedArtistName: String
+        ): String? {
+            val expected = expectedArtistName.trim().lowercase(Locale.ROOT)
+            if (expected.isBlank()) return null
+            var found: String? = null
+            walkJson(root) { obj ->
+                if (found != null) return@walkJson
+                val renderer = obj.getAsJsonObject("musicResponsiveListItemRenderer") ?: return@walkJson
+                val browseId = renderer.getAsJsonObject("navigationEndpoint")
+                    ?.getAsJsonObject("browseEndpoint")
+                    ?.get("browseId")?.asString.orEmpty()
+                if (!browseId.startsWith("UC")) return@walkJson
+                val candidateName = renderer.getAsJsonArray("flexColumns")?.getOrNull(0)?.asJsonObject
+                    ?.getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.getAsJsonObject("text")?.let { readRunsText(it) }
+                    ?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                if (candidateName.isNotBlank() &&
+                    (candidateName == expected || candidateName.contains(expected) || expected.contains(candidateName))
+                ) {
+                    found = browseId
+                }
+            }
+            return found
         }
 
         /**
