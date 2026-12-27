@@ -98,6 +98,14 @@ class PlaybackController(
     private var resolveJob: Job? = null
     private var preResolveJob: Job? = null
     private var soloAutoplayJob: Job? = null
+    private val soloAutoplayGeneration = AtomicLong(0L)
+
+    private fun invalidatePendingSoloAutoplay() {
+        soloAutoplayGeneration.incrementAndGet()
+        soloAutoplayJob?.cancel()
+        soloAutoplayJob = null
+        lastAutoplaySeedTrackId = null
+    }
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
@@ -312,8 +320,7 @@ class PlaybackController(
 
     fun playSoloTrackNow(track: Track) {
         isLocallyPausedBySleepTimer = false
-        soloAutoplayJob?.cancel()
-        lastAutoplaySeedTrackId = null
+        invalidatePendingSoloAutoplay()
         ensurePlaybackServiceStarted()
         val current = _soloState.value
         if (current.currentTrack?.id == track.id && track.id.isNotBlank()) {
@@ -365,6 +372,7 @@ class PlaybackController(
     }
 
     fun clearSoloQueue() {
+        invalidatePendingSoloAutoplay()
         _soloState.value = SoloQueueManager.clearQueue(_soloState.value)
     }
 
@@ -382,6 +390,7 @@ class PlaybackController(
 
     fun playAllSolo(tracks: List<Track>, shuffle: Boolean) {
         if (tracks.isEmpty()) return
+        invalidatePendingSoloAutoplay()
         isLocallyPausedBySleepTimer = false
         ensurePlaybackServiceStarted()
         _soloState.value = SoloQueueManager.playAll(_soloState.value, tracks, shuffle)
@@ -543,6 +552,7 @@ class PlaybackController(
     private fun toggleSoloPlayPause() {
         val solo = _soloState.value
         val track = solo.currentTrack ?: return
+        invalidatePendingSoloAutoplay()
         isLocallyPausedBySleepTimer = false
         val nextPlaying = !_isActuallyPlaying.value
         val currentPos = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value
@@ -588,6 +598,7 @@ class PlaybackController(
         val room = roomSyncRepository.activeRoom.value
         if (room == null) {
             val track = _soloState.value.currentTrack ?: return
+            invalidatePendingSoloAutoplay()
             val clamped = positionMs.coerceAtLeast(0L)
             recordKnownGoodPosition(track.id, clamped)
             _positionMs.value = clamped
@@ -613,6 +624,7 @@ class PlaybackController(
     }
 
     fun skipNext() {
+        invalidatePendingSoloAutoplay()
         isLocallyPausedBySleepTimer = false
         val room = roomSyncRepository.activeRoom.value
         if (room == null) {
@@ -696,6 +708,9 @@ class PlaybackController(
                 innerTubeClient != null && lastAutoplaySeedTrackId != current.id
             ) {
                 lastAutoplaySeedTrackId = current.id
+                val capturedToken = soloAutoplayGeneration.incrementAndGet()
+                val endedPosMs = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
+                    ?: _positionMs.value
                 runCatching { exoPlayer?.pause() }
                 soloAutoplayJob?.cancel()
                 soloAutoplayJob = scope.launch {
@@ -707,10 +722,24 @@ class PlaybackController(
                         Result.failure(e)
                     }
 
-                    // Guard: only apply if still in solo mode on the same finished track with autoplay still ON
-                    if (roomSyncRepository.activeRoom.value != null) return@launch
+                    val inRoomNow = roomSyncRepository.activeRoom.value != null
                     val latestSolo = _soloState.value
-                    if (!latestSolo.autoplay || latestSolo.currentTrack?.id != current.id || latestSolo.queue.isNotEmpty()) {
+                    val livePosNow = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
+                        ?: _positionMs.value
+                    val soughtBack = endedPosMs > 3_000L && livePosNow < (endedPosMs - 3_000L)
+                    val userPausedOrIntervened = !latestSolo.isPlaying || soughtBack
+
+                    val decision = SoloAutoplayGuard.decideCompletionAction(
+                        capturedToken = capturedToken,
+                        currentToken = soloAutoplayGeneration.get(),
+                        inRoom = inRoomNow,
+                        autoplayEnabled = latestSolo.autoplay,
+                        seedTrackId = current.id,
+                        currentTrackId = latestSolo.currentTrack?.id,
+                        queueIsEmpty = latestSolo.queue.isEmpty(),
+                        userPausedOrSeekingBack = userPausedOrIntervened
+                    )
+                    if (decision == SoloAutoplayGuard.CompletionAction.DISCARD) {
                         return@launch
                     }
 
@@ -993,6 +1022,7 @@ class PlaybackController(
                     publishLiveStateAndDiagnostics()
                     return@collectLatest
                 }
+                invalidatePendingSoloAutoplay()
                 val track = room.currentTrack
                 if (track != null && track.durationMs > 0L && _durationMs.value == 0L) {
                     _durationMs.value = track.durationMs
@@ -1827,5 +1857,33 @@ object HostSyncGuard {
             return HostHeartbeatAction.RESYNC_HOST_TO_ROOM
         }
         return HostHeartbeatAction.PUSH_LOCAL_POSITION
+    }
+}
+
+/**
+ * Pure guard ensuring a pending Solo Autoplay fetch NEVER overrides a user pause,
+ * seek-back, track switch, queue clear, or room join.
+ */
+object SoloAutoplayGuard {
+    enum class CompletionAction {
+        AUTO_ADVANCE,
+        DISCARD
+    }
+
+    fun decideCompletionAction(
+        capturedToken: Long,
+        currentToken: Long,
+        inRoom: Boolean,
+        autoplayEnabled: Boolean,
+        seedTrackId: String,
+        currentTrackId: String?,
+        queueIsEmpty: Boolean,
+        userPausedOrSeekingBack: Boolean
+    ): CompletionAction {
+        if (capturedToken != currentToken) return CompletionAction.DISCARD
+        if (inRoom || !autoplayEnabled) return CompletionAction.DISCARD
+        if (currentTrackId != seedTrackId || !queueIsEmpty) return CompletionAction.DISCARD
+        if (userPausedOrSeekingBack) return CompletionAction.DISCARD
+        return CompletionAction.AUTO_ADVANCE
     }
 }
