@@ -426,37 +426,79 @@ class PlaybackController(
         }
         val prefs = preferencesRepository.preferences.value
         val wasLocallySleepPaused = isLocallyPausedBySleepTimer
+        val knownDur = resolveKnownDurationMs(room)
+        val targetPos = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
+        val clampedTargetPos = if (knownDur > 0L) targetPos.coerceIn(0L, knownDur) else targetPos.coerceAtLeast(0L)
+
         if (wasLocallySleepPaused) {
             isLocallyPausedBySleepTimer = false
-            // If the room is still playing for others, just resume this user locally
+            // Room kept playing for others while this user (host OR guest) was locally sleep-paused:
+            // always seek to the room's current expected position before resuming playback or heartbeats.
             if (room.isPlaying && !prefs.remoteMode) {
                 ensurePlaybackServiceStarted()
-                val knownDur = resolveKnownDurationMs(room)
-                val targetPos = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
-                runCatching {
-                    service?.applyRemoteModeVolume(false)
-                    if (!isRoomAuthority(room) && targetPos > 0L) {
-                        exoPlayer?.seekTo(targetPos)
+                val player = exoPlayer
+                service?.applyRemoteModeVolume(false)
+                _positionMs.value = clampedTargetPos
+                lastKnownGoodPositionTrackId = track.id
+                lastKnownGoodPositionMs = clampedTargetPos
+                lastHostHeartbeatWallMs = System.currentTimeMillis()
+                if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
+                    retryCountForCurrentTrack = 0
+                    failedClientsForCurrentTrack.clear()
+                    streamExtractor.clearTrackCooldowns(track.id)
+                    val gen = nextLoadGeneration()
+                    resolveJob?.cancel()
+                    resolveJob = scope.launch {
+                        loadTrackStream(
+                            track = track,
+                            seekPositionMs = clampedTargetPos,
+                            shouldPlayLocally = true,
+                            bypassCache = false,
+                            attemptNumber = 0,
+                            requestGeneration = gen
+                        )
                     }
-                    exoPlayer?.playWhenReady = true
-                    exoPlayer?.play()
+                } else {
+                    runCatching {
+                        if (clampedTargetPos > 0L) {
+                            player?.seekTo(clampedTargetPos)
+                        }
+                        player?.playWhenReady = true
+                        player?.play()
+                    }
                 }
                 publishLiveStateAndDiagnostics()
                 service?.updatePlaybackNotification()
                 return
             }
         }
+
         val currentlyPlaying = if (prefs.remoteMode) room.isPlaying else _isActuallyPlaying.value
         val nextPlaying = !currentlyPlaying
-        val currentPos = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value
-        val knownDur = resolveKnownDurationMs(room)
+        val localPos = runCatching { exoPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull() ?: _positionMs.value
+
+        // If the room is ALREADY playing while local playback was paused (e.g. audio focus loss / local pause),
+        // resume at the room's expected position instead of pushing a stale local position backwards.
+        val effectiveResumePos = if (nextPlaying && room.isPlaying &&
+            HostSyncGuard.decideHostHeartbeatAction(
+                roomIsPlaying = true,
+                localPositionMs = localPos,
+                expectedRoomPositionMs = clampedTargetPos
+            ) == HostSyncGuard.HostHeartbeatAction.RESYNC_HOST_TO_ROOM
+        ) {
+            clampedTargetPos
+        } else {
+            localPos
+        }
 
         lastHostHeartbeatWallMs = System.currentTimeMillis()
-        roomSyncRepository.updatePlaybackState(
-            isPlaying = nextPlaying,
-            positionMs = currentPos,
-            durationMs = knownDur
-        )
+        if (!(nextPlaying && room.isPlaying)) {
+            roomSyncRepository.updatePlaybackState(
+                isPlaying = nextPlaying,
+                positionMs = effectiveResumePos,
+                durationMs = knownDur
+            )
+        }
         if (nextPlaying) {
             ensurePlaybackServiceStarted()
             if (!prefs.remoteMode) {
@@ -471,7 +513,7 @@ class PlaybackController(
                     resolveJob = scope.launch {
                         loadTrackStream(
                             track = track,
-                            seekPositionMs = if (player.playbackState == Player.STATE_ENDED) 0L else currentPos,
+                            seekPositionMs = if (player.playbackState == Player.STATE_ENDED && !room.isPlaying) 0L else effectiveResumePos,
                             shouldPlayLocally = true,
                             bypassCache = true,
                             attemptNumber = 0,
@@ -480,6 +522,9 @@ class PlaybackController(
                     }
                 } else {
                     runCatching {
+                        if (effectiveResumePos != localPos) {
+                            player?.seekTo(effectiveResumePos)
+                        }
                         player?.playWhenReady = true
                         player?.play()
                     }
@@ -1541,14 +1586,33 @@ class PlaybackController(
                             val now = System.currentTimeMillis()
                             if (isRoomAuthority(room)) {
                                 // Host lightweight heartbeat every 5s while actively playing so Room Sync
-                                // always tracks real position + real ExoPlayer durationMs accurately
-                                if (player.isPlaying && (now - lastHostHeartbeatWallMs) >= HOST_HEARTBEAT_INTERVAL_MS) {
+                                // always tracks real position + real ExoPlayer durationMs accurately.
+                                // Guard: never push a stale/behind local position that would rewind guests.
+                                if (!isLocallyPausedBySleepTimer && player.isPlaying && room.isPlaying &&
+                                    (now - lastHostHeartbeatWallMs) >= HOST_HEARTBEAT_INTERVAL_MS
+                                ) {
                                     lastHostHeartbeatWallMs = now
-                                    roomSyncRepository.updatePlaybackState(
-                                        isPlaying = true,
-                                        positionMs = currentPos,
-                                        durationMs = trackDur
-                                    )
+                                    when (
+                                        HostSyncGuard.decideHostHeartbeatAction(
+                                            roomIsPlaying = room.isPlaying,
+                                            localPositionMs = currentPos,
+                                            expectedRoomPositionMs = targetPos
+                                        )
+                                    ) {
+                                        HostSyncGuard.HostHeartbeatAction.RESYNC_HOST_TO_ROOM -> {
+                                            val seekTarget = if (trackDur > 0L) targetPos.coerceIn(0L, trackDur) else targetPos.coerceAtLeast(0L)
+                                            _positionMs.value = seekTarget
+                                            recordKnownGoodPosition(room.currentTrack.id, seekTarget)
+                                            runCatching { player.seekTo(seekTarget) }
+                                        }
+                                        HostSyncGuard.HostHeartbeatAction.PUSH_LOCAL_POSITION -> {
+                                            roomSyncRepository.updatePlaybackState(
+                                                isPlaying = true,
+                                                positionMs = currentPos,
+                                                durationMs = trackDur
+                                            )
+                                        }
+                                    }
                                 }
                             } else if (trackDur > 0L && canGuestAutoResync(room, player, prefs.autoResync, prefs.remoteMode)) {
                                 if (roomSyncRepository.exceedsDriftTolerance(
@@ -1694,5 +1758,33 @@ class PlaybackController(
                 lower.contains("io") ||
                 lower.contains("eof")
         }
+    }
+}
+
+/**
+ * Pure host-sync guard preventing a locally paused / lagging host from pushing a stale
+ * position that would rewind guests in the room.
+ */
+object HostSyncGuard {
+    const val STALE_BEHIND_THRESHOLD_MS = 4_000L
+
+    enum class HostHeartbeatAction {
+        PUSH_LOCAL_POSITION,
+        RESYNC_HOST_TO_ROOM
+    }
+
+    fun decideHostHeartbeatAction(
+        roomIsPlaying: Boolean,
+        localPositionMs: Long,
+        expectedRoomPositionMs: Long,
+        thresholdMs: Long = STALE_BEHIND_THRESHOLD_MS
+    ): HostHeartbeatAction {
+        if (roomIsPlaying &&
+            expectedRoomPositionMs > 0L &&
+            (expectedRoomPositionMs - localPositionMs) > thresholdMs
+        ) {
+            return HostHeartbeatAction.RESYNC_HOST_TO_ROOM
+        }
+        return HostHeartbeatAction.PUSH_LOCAL_POSITION
     }
 }
