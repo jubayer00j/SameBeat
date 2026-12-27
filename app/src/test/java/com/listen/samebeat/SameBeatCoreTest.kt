@@ -2438,4 +2438,112 @@ class SameBeatCoreTest {
         )
         assertEquals(listOf("new1"), candidates.map { it.id })
     }
+
+    @Test
+    fun autoDownloadSweepGate_enforcesDebounceSingleFlightAndForceOverride() {
+        val gate = com.listen.samebeat.data.download.AutoDownloadSweepGate
+        val debounce = 180_000L
+
+        // First sweep (lastSweepMs == 0) is allowed
+        assertTrue(gate.shouldRunSweep(nowMs = 10_000L, lastSweepMs = 0L, debounceMs = debounce))
+
+        // Within debounce window -> blocked unless forced
+        assertFalse(gate.shouldRunSweep(nowMs = 100_000L, lastSweepMs = 10_000L, debounceMs = debounce, force = false))
+        assertTrue(gate.shouldRunSweep(nowMs = 100_000L, lastSweepMs = 10_000L, debounceMs = debounce, force = true))
+
+        // Past debounce window -> allowed
+        assertTrue(gate.shouldRunSweep(nowMs = 190_000L, lastSweepMs = 10_000L, debounceMs = debounce, force = false))
+
+        // Never allows overlapping concurrent sweep even when forced
+        assertFalse(gate.shouldRunSweep(nowMs = 500_000L, lastSweepMs = 10_000L, debounceMs = debounce, force = true, isRunning = true))
+    }
+
+    @Test
+    fun lyricsDefaultProviderPolicy_triesConfiguredProviderFirstAndFallsBackToAuto() {
+        val policy = com.listen.samebeat.data.lyrics.LyricsDefaultProviderPolicy
+        val lrcLibHit = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = "vid1",
+            syncedLines = listOf(com.listen.samebeat.data.lyrics.LyricLine(1000L, "Hello")),
+            plainText = "Hello",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB
+        )
+        val autoHit = com.listen.samebeat.data.lyrics.TrackLyrics(
+            videoId = "vid1",
+            syncedLines = listOf(com.listen.samebeat.data.lyrics.LyricLine(1000L, "Auto Hello")),
+            plainText = "Auto Hello",
+            source = com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC
+        )
+
+        // 1) Configured LRCLIB succeeds -> Auto waterfall is NOT invoked
+        var autoCalled = false
+        val fromPrimary = policy.resolveWithDefaultProvider(
+            defaultProvider = com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB,
+            fetchProvider = { p -> if (p == com.listen.samebeat.data.lyrics.LyricsProvider.LRCLIB) lrcLibHit else null },
+            resolveAutoFallback = { autoCalled = true; autoHit }
+        )
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.LRCLIB, fromPrimary?.source)
+        assertFalse(autoCalled)
+
+        // 2) Configured NetEase misses -> falls back to Auto waterfall
+        val calledProviders = mutableListOf<com.listen.samebeat.data.lyrics.LyricsProvider>()
+        val fromFallback = policy.resolveWithDefaultProvider(
+            defaultProvider = com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE,
+            fetchProvider = { p -> calledProviders.add(p); null },
+            resolveAutoFallback = { autoCalled = true; autoHit }
+        )
+        assertEquals(listOf(com.listen.samebeat.data.lyrics.LyricsProvider.NETEASE), calledProviders)
+        assertTrue(autoCalled)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC, fromFallback?.source)
+
+        // 3) Configured AUTO -> skips specific provider and invokes Auto waterfall directly
+        var specificCalled = false
+        val fromAuto = policy.resolveWithDefaultProvider(
+            defaultProvider = com.listen.samebeat.data.lyrics.LyricsProvider.AUTO,
+            fetchProvider = { specificCalled = true; lrcLibHit },
+            resolveAutoFallback = { autoHit }
+        )
+        assertFalse(specificCalled)
+        assertEquals(com.listen.samebeat.data.lyrics.LyricsSource.YOUTUBE_MUSIC, fromAuto?.source)
+    }
+
+    @Test
+    fun downloadOriginPolicy_keepsManualStickyAndPromotesAutoOnManualRequest() {
+        val policy = com.listen.samebeat.data.download.DownloadOriginPolicy
+
+        // Brand-new auto download -> AUTO (true)
+        assertTrue(policy.resolveIsAutoDownload(existingIsAutoDownload = null, requestedIsAutoDownload = true))
+        // Brand-new manual download -> MANUAL (false)
+        assertFalse(policy.resolveIsAutoDownload(existingIsAutoDownload = null, requestedIsAutoDownload = false))
+        // Existing MANUAL record re-downloaded during an auto sweep -> MUST stay MANUAL (false)
+        assertFalse(policy.resolveIsAutoDownload(existingIsAutoDownload = false, requestedIsAutoDownload = true))
+        // Existing AUTO record requested manually -> promoted to MANUAL (false)
+        assertFalse(policy.resolveIsAutoDownload(existingIsAutoDownload = true, requestedIsAutoDownload = false))
+        assertTrue(policy.shouldPromoteCompletedToManual(existingIsAutoDownload = true, requestedIsAutoDownload = false))
+        assertFalse(policy.shouldPromoteCompletedToManual(existingIsAutoDownload = true, requestedIsAutoDownload = true))
+        assertFalse(policy.shouldPromoteCompletedToManual(existingIsAutoDownload = false, requestedIsAutoDownload = false))
+
+        // Verify promoted manual track is NEVER pruned by Smart Downloads
+        val promotedManual = com.listen.samebeat.data.local.DownloadedTrackEntity(
+            videoId = "promoted1",
+            title = "Promoted Track",
+            artist = "A",
+            durationMs = 180_000L,
+            artworkUrl = "",
+            storageType = "INTERNAL",
+            localPath = "/tmp/promoted1.m4a",
+            mimeType = "audio/mp4",
+            sizeBytes = 6_000_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.COMPLETED,
+            progress = 100,
+            downloadedAt = 500L,
+            isAutoDownload = policy.resolveIsAutoDownload(existingIsAutoDownload = true, requestedIsAutoDownload = false)
+        )
+        val autoOther = promotedManual.copy(videoId = "autoOther", downloadedAt = 1_000L, isAutoDownload = true)
+        val pruned = com.listen.samebeat.data.download.DownloadStorageHelper.selectAutoDownloadsToPrune(
+            allDownloads = listOf(promotedManual, autoOther),
+            maxAutoCount = 0,
+            maxAutoBytes = 1_000L
+        )
+        assertEquals(listOf("autoOther"), pruned.map { it.videoId })
+    }
 }
