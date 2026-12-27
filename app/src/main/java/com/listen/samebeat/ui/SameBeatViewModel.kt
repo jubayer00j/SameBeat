@@ -76,12 +76,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         .map { list -> list.map { it.emoji } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), listOf("🔥", "❤️", "🎶", "😂", "✨", "🎧"))
 
-    private val _likedSongs = MutableStateFlow<List<Track>>(emptyList())
-    val likedSongs: StateFlow<List<Track>> = _likedSongs.asStateFlow()
-
-    val likedTrackIds: StateFlow<Set<String>> = _likedSongs
-        .map { list -> list.map { it.id }.toSet() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val likedSongs: StateFlow<List<Track>> = container.likedSongsRepository.likedSongs
+    val likedTrackIds: StateFlow<Set<String>> = container.likedSongsRepository.likedTrackIds
 
     data class ArtistChannelUiState(
         val channelId: String = "",
@@ -605,13 +601,6 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     private fun observeCachedLibrary() {
         viewModelScope.launch {
-            container.database.likedSongDao().observeAll().collect { cached ->
-                if (cached.isNotEmpty() && _likedSongs.value.isEmpty()) {
-                    _likedSongs.value = cached.map { it.toTrack() }
-                }
-            }
-        }
-        viewModelScope.launch {
             container.database.listenAgainDao().observeAll().collect { cached ->
                 if (cached.isNotEmpty()) {
                     val existingIds = _listenAgain.value.map { it.id }.toSet()
@@ -1029,90 +1018,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     // --- Two-Way YouTube Music Song Likes & Artist Channel ---
 
-    private val inFlightLikeToggles = java.util.concurrent.ConcurrentHashMap<String, Pair<Track, Boolean>>()
-
     fun toggleSongLike(track: Track) {
-        if (track.id.isBlank()) return
-        if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
-            _snackbarMessage.value = "Connect YouTube Music in Settings to like songs"
-            return
-        }
-        // Per-track in-flight guard: ignore double-taps while a request for this track is running
-        if (inFlightLikeToggles.containsKey(track.id)) return
-
-        val existingEntry = _likedSongs.value.firstOrNull { it.id == track.id }
-        val wasLiked = existingEntry != null
-        val targetLiked = !wasLiked
-        inFlightLikeToggles[track.id] = track to targetLiked
-
-        // Optimistic UI update targeting ONLY this track
-        _likedSongs.value = LikedSongsReconciler.applyTrackLikeState(
-            currentList = _likedSongs.value,
-            track = track,
-            liked = targetLiked
-        )
-
-        viewModelScope.launch {
-            val likedDao = container.database.likedSongDao()
-            try {
-                runCatching {
-                    if (targetLiked) {
-                        likedDao.upsert(
-                            com.listen.samebeat.data.local.LikedSongEntity(
-                                id = track.id,
-                                title = track.title.ifBlank { "Untitled" },
-                                artist = track.artist,
-                                thumbUrl = track.thumbUrl,
-                                durationMs = track.durationMs,
-                                cachedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    } else {
-                        likedDao.deleteById(track.id)
-                    }
-                }
-
-                val result = if (targetLiked) {
-                    container.innerTubeClient.likeTrack(track.id)
-                } else {
-                    container.innerTubeClient.unlikeTrack(track.id)
-                }
-
-                result.onSuccess {
-                    _snackbarMessage.value = if (targetLiked) {
-                        "Added \"${track.title}\" to Liked Music"
-                    } else {
-                        "Removed \"${track.title}\" from Liked Music"
-                    }
-                }.onFailure { err ->
-                    // Roll back ONLY this track's like state against the latest live list (never overwrite with stale snapshot)
-                    val restoreTrack = existingEntry ?: track
-                    _likedSongs.value = LikedSongsReconciler.applyTrackLikeState(
-                        currentList = _likedSongs.value,
-                        track = restoreTrack,
-                        liked = wasLiked
-                    )
-                    runCatching {
-                        if (wasLiked) {
-                            likedDao.upsert(
-                                com.listen.samebeat.data.local.LikedSongEntity(
-                                    id = restoreTrack.id,
-                                    title = restoreTrack.title,
-                                    artist = restoreTrack.artist,
-                                    thumbUrl = restoreTrack.thumbUrl,
-                                    durationMs = restoreTrack.durationMs,
-                                    cachedAtMs = System.currentTimeMillis()
-                                )
-                            )
-                        } else {
-                            likedDao.deleteById(track.id)
-                        }
-                    }
-                    _snackbarMessage.value = err.message ?: "Couldn't sync like with YouTube Music"
-                }
-            } finally {
-                inFlightLikeToggles.remove(track.id)
-            }
+        container.likedSongsRepository.toggleLike(track) { feedback ->
+            _snackbarMessage.value = feedback
         }
     }
 
@@ -1749,10 +1657,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             result.onSuccess { catalog ->
                 if (catalog.isFromYouTubeMusic) {
                     if (catalog.likedSongs.isNotEmpty()) {
-                        _likedSongs.value = LikedSongsReconciler.mergeRefreshWithInFlight(
-                            refreshedList = catalog.likedSongs,
-                            inFlightDesired = inFlightLikeToggles
-                        )
+                        container.likedSongsRepository.applyRefreshedLikedSongs(catalog.likedSongs)
                     }
                     if (catalog.playlists.isNotEmpty()) {
                         _playlists.value = catalog.playlists
@@ -1762,7 +1667,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     }
                     _ytSectionNotes.value = catalog.sectionErrors
                     // Only surface a top-level error banner if NOTHING loaded at all
-                    val nothingLoaded = _likedSongs.value.isEmpty() &&
+                    val nothingLoaded = likedSongs.value.isEmpty() &&
                         _playlists.value.isEmpty() &&
                         _listenAgain.value.isEmpty()
                     if (nothingLoaded && catalog.sectionErrors.isNotEmpty()) {
@@ -1870,14 +1775,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun disconnectYouTubeMusic() {
         homeFeedJob?.cancel()
         container.secureCookieStore.clear()
-        _likedSongs.value = emptyList()
+        container.likedSongsRepository.clearAll()
         _playlists.value = emptyList()
         _homeFeedState.value = HomeFeedUiState()
         _ytMusicError.value = null
         _ytSectionNotes.value = emptyMap()
-        viewModelScope.launch {
-            runCatching { container.database.likedSongDao().clearAll() }
-        }
         _snackbarMessage.value = "YouTube Music disconnected"
     }
 

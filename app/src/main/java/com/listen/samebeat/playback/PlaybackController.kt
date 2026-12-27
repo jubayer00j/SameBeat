@@ -57,7 +57,8 @@ class PlaybackController(
     private val sleepTimerManager: SleepTimerManager? = null,
     private val offlineDownloadManager: com.listen.samebeat.data.download.OfflineDownloadManager? = null,
     private val recentlyPlayedDao: com.listen.samebeat.data.local.RecentlyPlayedDao? = null,
-    private val innerTubeClient: com.listen.samebeat.data.remote.InnerTubeClient? = null
+    private val innerTubeClient: com.listen.samebeat.data.remote.InnerTubeClient? = null,
+    private val likedSongsRepository: com.listen.samebeat.data.remote.LikedSongsRepository? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -90,16 +91,49 @@ class PlaybackController(
     @Volatile
     var onToggleTrackLike: ((Track) -> Unit)? = null
 
+    init {
+        likedSongsRepository?.let { repo ->
+            scope.launch {
+                repo.likedTrackIds.collect {
+                    service?.updatePlaybackNotification()
+                }
+            }
+        }
+    }
+
     fun isTrackLiked(videoId: String): Boolean {
         if (videoId.isBlank()) return false
-        return isTrackLikedProvider?.invoke(videoId) == true
+        return likedSongsRepository?.isLiked(videoId)
+            ?: (isTrackLikedProvider?.invoke(videoId) == true)
+    }
+
+    private fun resolveTrackFromPlayer(): Track? {
+        val item = runCatching { exoPlayer?.currentMediaItem }.getOrNull() ?: return null
+        val id = item.mediaId.trim()
+        if (id.isBlank()) return null
+        val meta = item.mediaMetadata
+        return Track(
+            id = id,
+            title = meta.title?.toString().orEmpty().ifBlank { "Now Playing" },
+            artist = meta.artist?.toString().orEmpty(),
+            thumbUrl = meta.artworkUri?.toString().orEmpty(),
+            durationMs = runCatching { exoPlayer?.duration?.takeIf { it > 0L } }.getOrNull() ?: 0L
+        )
     }
 
     fun toggleCurrentTrackLike() {
         val track = roomSyncRepository.activeRoom.value?.currentTrack
             ?: _soloState.value.currentTrack
+            ?: resolveTrackFromPlayer()
             ?: return
-        onToggleTrackLike?.invoke(track)
+        val repo = likedSongsRepository
+        if (repo != null) {
+            repo.toggleLike(track) { msg ->
+                _statusBanner.value = msg
+            }
+        } else {
+            onToggleTrackLike?.invoke(track)
+        }
     }
 
     fun notifyLikedStateChanged() {
@@ -228,6 +262,7 @@ class PlaybackController(
             recordKnownGoodPosition(currentMediaId, currentPos)
         }
         publishLiveStateAndDiagnostics()
+        service.updatePlaybackNotification()
         val room = roomSyncRepository.activeRoom.value
         if (room != null) {
             syncPlayerToRoom(room)

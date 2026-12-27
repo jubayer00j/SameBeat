@@ -66,6 +66,13 @@ class SameBeatContainer(context: Context) {
         listenAgainDao = database.listenAgainDao()
     )
 
+    val likedSongsRepository: com.listen.samebeat.data.remote.LikedSongsRepository =
+        com.listen.samebeat.data.remote.LikedSongsRepository(
+            likedSongDao = database.likedSongDao(),
+            secureCookieStore = secureCookieStore,
+            innerTubeClient = innerTubeClient
+        )
+
     val hiddenWebViewResolver: com.listen.samebeat.data.stream.HiddenWebViewStreamResolver =
         com.listen.samebeat.data.stream.HiddenWebViewStreamResolver(appContext)
     val streamExtractor: StreamExtractor = YouTubeStreamExtractor(
@@ -98,7 +105,8 @@ class SameBeatContainer(context: Context) {
         sleepTimerManager = sleepTimerManager,
         offlineDownloadManager = offlineDownloadManager,
         recentlyPlayedDao = database.recentlyPlayedDao(),
-        innerTubeClient = innerTubeClient
+        innerTubeClient = innerTubeClient,
+        likedSongsRepository = likedSongsRepository
     )
 }
 
