@@ -416,6 +416,9 @@ interface DownloadedTrackDao {
     @Query("UPDATE downloaded_tracks SET status = :status, progress = :progress WHERE videoId = :videoId")
     suspend fun updateStatus(videoId: String, status: String, progress: Int)
 
+    @Query("UPDATE downloaded_tracks SET isAutoDownload = 0 WHERE videoId = :videoId")
+    suspend fun markAsManual(videoId: String)
+
     @Query("DELETE FROM downloaded_tracks WHERE videoId = :videoId")
     suspend fun deleteByVideoId(videoId: String)
 

@@ -317,6 +317,30 @@ object AutoDownloadSweepGate {
 }
 
 /**
+ * Pure policy making MANUAL download origin sticky (unit-tested independently).
+ * - Any manual request (`requestedIsAutoDownload == false`) produces MANUAL (`false`).
+ * - Any track previously downloaded manually (`existingIsAutoDownload == false`) stays MANUAL
+ *   even if re-downloaded during an auto-download sweep.
+ * - Manually requesting an already-completed AUTO download promotes it to MANUAL so Smart prune
+ *   can never delete it.
+ */
+object DownloadOriginPolicy {
+    fun resolveIsAutoDownload(
+        existingIsAutoDownload: Boolean?,
+        requestedIsAutoDownload: Boolean
+    ): Boolean {
+        if (!requestedIsAutoDownload) return false
+        if (existingIsAutoDownload == false) return false
+        return true
+    }
+
+    fun shouldPromoteCompletedToManual(
+        existingIsAutoDownload: Boolean?,
+        requestedIsAutoDownload: Boolean
+    ): Boolean = !requestedIsAutoDownload && existingIsAutoDownload == true
+}
+
+/**
  * Manages offline audio downloads to either Internal app storage or External SD Card
  * via `ContextCompat.getExternalFilesDirs(context, null)` — zero extra runtime permissions
  * required on Android 8.1+ (API 26) through Android 15+.
@@ -332,7 +356,8 @@ class OfflineDownloadManager(
         @Volatile var job: Job? = null,
         @Volatile var call: Call? = null,
         @Volatile var tempFile: File? = null,
-        @Volatile var cancelled: Boolean = false
+        @Volatile var cancelled: Boolean = false,
+        @Volatile var promotedToManual: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -463,6 +488,14 @@ class OfflineDownloadManager(
         if (!isNetworkAllowedForDownload()) return false
         val existingHandle = activeDownloads[track.id]
         if (existingHandle != null && !existingHandle.cancelled && existingHandle.job?.isActive == true) {
+            if (!isAutoDownload) {
+                existingHandle.promotedToManual = true
+                scope.launch {
+                    mutexFor(track.id).withLock {
+                        downloadedTrackDao.markAsManual(track.id)
+                    }
+                }
+            }
             return true
         }
 
@@ -470,12 +503,13 @@ class OfflineDownloadManager(
         val chosenVolume = (storageResult as? StorageResolutionResult.Ready)?.volume ?: return false
 
         val myToken = tokenGuard.issueToken(track.id)
-        val handle = ActiveDownloadHandle(token = myToken)
+        val handle = ActiveDownloadHandle(token = myToken, promotedToManual = !isAutoDownload)
         activeDownloads[track.id] = handle
 
         val job = scope.launch {
             val mutex = mutexFor(track.id)
             var shouldProceed = true
+            var effectiveIsAuto = isAutoDownload
             mutex.withLock {
                 if (!tokenGuard.isCurrent(track.id, myToken) || handle.cancelled) {
                     shouldProceed = false
@@ -491,7 +525,14 @@ class OfflineDownloadManager(
 
                 val existing = downloadedTrackDao.getByVideoId(track.id)
                 val existingReadable = existing?.localPath?.let(::isLocalFileReadable) == true
+                effectiveIsAuto = DownloadOriginPolicy.resolveIsAutoDownload(
+                    existingIsAutoDownload = existing?.isAutoDownload,
+                    requestedIsAutoDownload = isAutoDownload
+                )
                 if (DownloadStorageHelper.shouldSkipCompletedDownload(existing, existingReadable)) {
+                    if (DownloadOriginPolicy.shouldPromoteCompletedToManual(existing?.isAutoDownload, isAutoDownload)) {
+                        downloadedTrackDao.markAsManual(track.id)
+                    }
                     // Already downloaded and readable offline — never overwrite or re-download.
                     shouldProceed = false
                     return@withLock
@@ -512,7 +553,7 @@ class OfflineDownloadManager(
                         status = DownloadStatus.DOWNLOADING,
                         progress = 0,
                         downloadedAt = System.currentTimeMillis(),
-                        isAutoDownload = isAutoDownload
+                        isAutoDownload = effectiveIsAuto && !handle.promotedToManual
                     )
                 )
             }
@@ -635,7 +676,7 @@ class OfflineDownloadManager(
                                 status = DownloadStatus.COMPLETED,
                                 progress = 100,
                                 downloadedAt = System.currentTimeMillis(),
-                                isAutoDownload = isAutoDownload
+                                isAutoDownload = effectiveIsAuto && !handle.promotedToManual
                             )
                         )
                     }
@@ -676,6 +717,8 @@ class OfflineDownloadManager(
 
     /**
      * Queues downloads only for tracks that do not already have a COMPLETED readable file.
+     * Also promotes any already-completed AUTO download in [tracks] to MANUAL so Smart prune
+     * never deletes tracks the user explicitly asked to download.
      * Returns the number of tracks actually scheduled (excluding already-downloaded tracks).
      */
     suspend fun downloadTracksSkippingCompleted(
@@ -684,8 +727,20 @@ class OfflineDownloadManager(
     ): Int = withContext(Dispatchers.IO) {
         if (!isNetworkAllowedForDownload()) return@withContext 0
         val existingById = downloadedTrackDao.getAll().associateBy { it.videoId }
+        val uniqueTracks = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        uniqueTracks.forEach { track ->
+            val existing = existingById[track.id]
+            val readable = existing?.localPath?.let(::isLocalFileReadable) == true
+            if (DownloadStorageHelper.shouldSkipCompletedDownload(existing, readable) &&
+                DownloadOriginPolicy.shouldPromoteCompletedToManual(existing?.isAutoDownload, requestedIsAutoDownload = false)
+            ) {
+                mutexFor(track.id).withLock {
+                    downloadedTrackDao.markAsManual(track.id)
+                }
+            }
+        }
         val missing = DownloadStorageHelper.filterTracksNeedingDownload(
-            tracks = tracks,
+            tracks = uniqueTracks,
             existingById = existingById,
             isFileReadable = ::isLocalFileReadable
         )
