@@ -1703,4 +1703,238 @@ class SameBeatCoreTest {
         assertEquals("https://img.example/pritam.jpg", spotlight.artistAvatarUrl)
         assertEquals(listOf("MPREb_adhm"), spotlight.cards.map { it.id })
     }
+
+    @Test
+    fun artistSearchFallback_matchesExpectedArtistAndRejectsUnrelatedArtist() {
+        val searchJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "contents": [
+                {
+                  "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UCwrongArtist" } },
+                    "flexColumns": [
+                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Wrong Artist" } ] } } }
+                    ]
+                  }
+                },
+                {
+                  "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UCarijitExact" } },
+                    "flexColumns": [
+                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Arijit Singh" } ] } } }
+                    ]
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        assertEquals(
+            "UCarijitExact",
+            com.listen.samebeat.data.remote.InnerTubeClient.extractMatchingArtistChannelIdFromSearch(
+                searchJson,
+                expectedArtistName = "Arijit Singh"
+            )
+        )
+        assertNull(
+            com.listen.samebeat.data.remote.InnerTubeClient.extractMatchingArtistChannelIdFromSearch(
+                searchJson,
+                expectedArtistName = "Completely Different Band"
+            )
+        )
+    }
+
+    @Test
+    fun soloAutoplayGuard_discardsWhenUserPausedSeekedSwitchedOrJoinedRoom() {
+        val guard = com.listen.samebeat.playback.SoloAutoplayGuard
+        // Uninterrupted solo end -> AUTO_ADVANCE
+        assertEquals(
+            com.listen.samebeat.playback.SoloAutoplayGuard.CompletionAction.AUTO_ADVANCE,
+            guard.decideCompletionAction(
+                capturedToken = 4L,
+                currentToken = 4L,
+                inRoom = false,
+                autoplayEnabled = true,
+                seedTrackId = "vidA",
+                currentTrackId = "vidA",
+                queueIsEmpty = true,
+                userPausedOrSeekingBack = false
+            )
+        )
+        // User paused or sought back during fetch -> DISCARD
+        assertEquals(
+            com.listen.samebeat.playback.SoloAutoplayGuard.CompletionAction.DISCARD,
+            guard.decideCompletionAction(
+                capturedToken = 4L,
+                currentToken = 4L,
+                inRoom = false,
+                autoplayEnabled = true,
+                seedTrackId = "vidA",
+                currentTrackId = "vidA",
+                queueIsEmpty = true,
+                userPausedOrSeekingBack = true
+            )
+        )
+        // Token invalidated by new user action (play another track, pause, seek, room join) -> DISCARD
+        assertEquals(
+            com.listen.samebeat.playback.SoloAutoplayGuard.CompletionAction.DISCARD,
+            guard.decideCompletionAction(
+                capturedToken = 4L,
+                currentToken = 5L,
+                inRoom = false,
+                autoplayEnabled = true,
+                seedTrackId = "vidA",
+                currentTrackId = "vidA",
+                queueIsEmpty = true,
+                userPausedOrSeekingBack = false
+            )
+        )
+        // User entered a room during fetch -> DISCARD
+        assertEquals(
+            com.listen.samebeat.playback.SoloAutoplayGuard.CompletionAction.DISCARD,
+            guard.decideCompletionAction(
+                capturedToken = 4L,
+                currentToken = 4L,
+                inRoom = true,
+                autoplayEnabled = true,
+                seedTrackId = "vidA",
+                currentTrackId = "vidA",
+                queueIsEmpty = true,
+                userPausedOrSeekingBack = false
+            )
+        )
+    }
+
+    @Test
+    fun likedSongsReconciler_rollsBackSingleTrackAndPreservesInFlightDuringRefresh() {
+        val t1 = com.listen.samebeat.data.model.Track(id = "v1", title = "Song 1")
+        val t2 = com.listen.samebeat.data.model.Track(id = "v2", title = "Song 2")
+        val t3 = com.listen.samebeat.data.model.Track(id = "v3", title = "Song 3")
+
+        // Rollback v1 to unliked without touching v2 or v3
+        val afterRollback = com.listen.samebeat.ui.LikedSongsReconciler.applyTrackLikeState(
+            currentList = listOf(t1, t2, t3),
+            track = t1,
+            liked = false
+        )
+        assertEquals(listOf("v2", "v3"), afterRollback.map { it.id })
+
+        // Library refresh arrives while v3 is optimistically liked in-flight and v1 is optimistically unliked in-flight
+        val merged = com.listen.samebeat.ui.LikedSongsReconciler.mergeRefreshWithInFlight(
+            refreshedList = listOf(t1, t2),
+            inFlightDesired = mapOf("v3" to (t3 to true), "v1" to (t1 to false))
+        )
+        assertEquals(listOf("v3", "v2"), merged.map { it.id })
+    }
+
+    @Test
+    fun autoSkipPolicy_respectsSkipUnavailableSettingInRoomAndSolo() {
+        // Room host turned OFF skipUnavailableTracks -> never auto-skip even if queue has tracks
+        assertFalse(
+            com.listen.samebeat.playback.AutoSkipPolicy.shouldAutoSkip(
+                inRoom = true,
+                roomHostSkipUnavailable = false,
+                userDefaultSkipUnavailable = true,
+                hasQueuedTracks = true,
+                consecutiveFailedTracks = 1
+            )
+        )
+        // Room host turned ON skipUnavailableTracks -> auto-skip allowed up to limit
+        assertTrue(
+            com.listen.samebeat.playback.AutoSkipPolicy.shouldAutoSkip(
+                inRoom = true,
+                roomHostSkipUnavailable = true,
+                userDefaultSkipUnavailable = false,
+                hasQueuedTracks = true,
+                consecutiveFailedTracks = 1
+            )
+        )
+        // Solo mode respects local user preference
+        assertFalse(
+            com.listen.samebeat.playback.AutoSkipPolicy.shouldAutoSkip(
+                inRoom = false,
+                roomHostSkipUnavailable = true,
+                userDefaultSkipUnavailable = false,
+                hasQueuedTracks = true,
+                consecutiveFailedTracks = 1
+            )
+        )
+        assertTrue(
+            com.listen.samebeat.playback.AutoSkipPolicy.shouldAutoSkip(
+                inRoom = false,
+                roomHostSkipUnavailable = false,
+                userDefaultSkipUnavailable = true,
+                hasQueuedTracks = true,
+                consecutiveFailedTracks = 1
+            )
+        )
+        // Consecutive failure cap still stops infinite skip loops
+        assertFalse(
+            com.listen.samebeat.playback.AutoSkipPolicy.shouldAutoSkip(
+                inRoom = false,
+                roomHostSkipUnavailable = true,
+                userDefaultSkipUnavailable = true,
+                hasQueuedTracks = true,
+                consecutiveFailedTracks = 3,
+                maxConsecutiveFailedTracks = 3
+            )
+        )
+    }
+
+    @Test
+    fun downloadJobTokenGuard_preventsStaleCancelFromClobberingImmediateRetry() {
+        val guard = com.listen.samebeat.data.download.DownloadJobTokenGuard()
+        val job1Token = guard.issueToken("vid1")
+        assertTrue(guard.isCurrent("vid1", job1Token))
+
+        // User taps Cancel -> issues cancelToken, invalidating job1
+        val cancelToken = guard.issueToken("vid1")
+        assertFalse(guard.isCurrent("vid1", job1Token))
+        assertTrue(guard.isCurrent("vid1", cancelToken))
+
+        // User immediately taps Retry -> issues job2Token, invalidating BOTH job1 and cancelToken
+        val job2Token = guard.issueToken("vid1")
+        assertFalse(guard.isCurrent("vid1", job1Token))
+        assertFalse(guard.isCurrent("vid1", cancelToken))
+        assertTrue(guard.isCurrent("vid1", job2Token))
+    }
+
+    @Test
+    fun newPipeMidSongRetryPolicy_allowsSingleFreshRetryOn403AndFallbackThumbPopulatesBlankArt() {
+        // First mid-song 403 on NewPipeExtractor -> allow 1 fresh re-resolution
+        assertTrue(
+            com.listen.samebeat.playback.NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+                failedClient = com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB,
+                isHttpAccessDenied = true,
+                alreadyRetriedOnce = false
+            )
+        )
+        // Second mid-song 403 on NewPipeExtractor -> do NOT retry again (blacklist/fall back)
+        assertFalse(
+            com.listen.samebeat.playback.NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+                failedClient = com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB,
+                isHttpAccessDenied = true,
+                alreadyRetriedOnce = true
+            )
+        )
+        // Non-NewPipe client -> never gets the NewPipe fresh retry exception
+        assertFalse(
+            com.listen.samebeat.playback.NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+                failedClient = com.listen.samebeat.data.stream.StreamClientId.ANDROID_VR,
+                isHttpAccessDenied = true,
+                alreadyRetriedOnce = false
+            )
+        )
+        // Fallback thumbnail URL for missing artwork
+        assertEquals(
+            "https://i.ytimg.com/vi/abc123XYZ90/hqdefault.jpg",
+            com.listen.samebeat.data.remote.InnerTubeClient.fallbackThumbUrl("abc123XYZ90")
+        )
+        assertEquals(
+            "",
+            com.listen.samebeat.data.remote.InnerTubeClient.fallbackThumbUrl("")
+        )
+    }
 }
