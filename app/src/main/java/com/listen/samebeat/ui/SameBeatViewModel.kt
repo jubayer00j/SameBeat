@@ -1249,9 +1249,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
+    private val recentlyCreatedSyncedMirrors = java.util.concurrent.CopyOnWriteArrayList<PlaylistSummary>()
+
     /**
-     * Creates a playlist either synced to YouTube Music (when connected & [syncToYouTubeMusic] is ON)
-     * or locally in Room. Invokes [onResult] so dialogs can display loading/error/retry states cleanly.
+     * Creates a playlist either synced to YouTube Music (when [syncToYouTubeMusic] is ON)
+     * or locally in Room. Invokes [onResult] so dialogs can display loading/error/reconnect states cleanly.
      */
     fun createPlaylist(
         rawName: String,
@@ -1266,30 +1268,64 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             onResult(Result.failure(IllegalArgumentException("Playlist name is required")))
             return
         }
-        if (!syncToYouTubeMusic || ytMusicStatus.value != YtMusicStatus.CONNECTED) {
+        if (!syncToYouTubeMusic) {
             createLocalPlaylist(clean, initialTrack)
             onResult(Result.success(Unit))
             return
         }
+        if (ytMusicStatus.value != YtMusicStatus.CONNECTED || container.secureCookieStore.getCredentials() == null) {
+            val authErr = com.listen.samebeat.data.remote.AuthExpiredException(
+                "Your YouTube Music session expired. Reconnect to finish creating \"$clean\"."
+            )
+            _snackbarMessage.value = authErr.message
+            onResult(Result.failure(authErr))
+            return
+        }
         viewModelScope.launch {
-            val videoIds = listOfNotNull(initialTrack?.id?.trim()?.takeIf { it.isNotBlank() })
+            val validVideoId = initialTrack?.id?.trim()?.takeIf { SyncedPlaylistHelper.isValidYouTubeVideoId(it) }
+            val skippedLocalTrack = initialTrack != null && validVideoId == null
+            val videoIds = listOfNotNull(validVideoId)
             val result = container.innerTubeClient.createPlaylist(
                 title = clean,
                 description = description.trim(),
                 privacyStatus = privacy,
                 videoIds = videoIds
             )
-            result.onSuccess {
-                _snackbarMessage.value = if (initialTrack != null) {
-                    "Created \"$clean\" on YouTube Music & added ${initialTrack.title}"
-                } else {
-                    "Created \"$clean\" on YouTube Music"
+            result.onSuccess { createdId ->
+                val normalizedId = SyncedPlaylistHelper.normalizePlaylistId(createdId)
+                val mirror = PlaylistSummary(
+                    id = normalizedId,
+                    title = clean,
+                    thumbUrl = initialTrack?.thumbUrl.orEmpty(),
+                    trackCount = if (validVideoId != null) 1 else 0,
+                    browseId = if (createdId.startsWith("VL")) createdId else "VL$normalizedId"
+                )
+                recentlyCreatedSyncedMirrors.removeAll {
+                    SyncedPlaylistHelper.normalizePlaylistId(it.id) == normalizedId
+                }
+                recentlyCreatedSyncedMirrors.add(0, mirror)
+                _playlists.value = SyncedPlaylistHelper.mergeCreatedAndRefreshedPlaylists(
+                    current = _playlists.value,
+                    newlyCreated = mirror,
+                    refreshed = null
+                )
+                _snackbarMessage.value = when {
+                    skippedLocalTrack ->
+                        "Created \"$clean\" on YouTube Music — \"${initialTrack?.title}\" is local-only and couldn't be added"
+                    validVideoId != null ->
+                        "Created \"$clean\" on YouTube Music & added ${initialTrack?.title}"
+                    else ->
+                        "Created \"$clean\" on YouTube Music"
                 }
                 refreshYouTubeMusicLibrary()
                 onResult(Result.success(Unit))
             }.onFailure { err ->
-                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Couldn't create YouTube Music playlist."
+                val msg = if (SyncedPlaylistHelper.isAuthExpiredError(err)) {
+                    "Your YouTube Music session expired. Reconnect to finish creating \"$clean\"."
+                } else {
+                    err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Couldn't create YouTube Music playlist."
+                }
                 _snackbarMessage.value = msg
                 onResult(Result.failure(err))
             }
@@ -1660,7 +1696,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                         container.likedSongsRepository.applyRefreshedLikedSongs(catalog.likedSongs)
                     }
                     if (catalog.playlists.isNotEmpty()) {
-                        _playlists.value = catalog.playlists
+                        val refreshedIds = catalog.playlists.mapTo(HashSet()) {
+                            SyncedPlaylistHelper.normalizePlaylistId(it.id)
+                        }
+                        recentlyCreatedSyncedMirrors.removeAll {
+                            SyncedPlaylistHelper.normalizePlaylistId(it.id) in refreshedIds
+                        }
+                        _playlists.value = SyncedPlaylistHelper.mergeCreatedAndRefreshedPlaylists(
+                            current = recentlyCreatedSyncedMirrors.toList(),
+                            newlyCreated = null,
+                            refreshed = catalog.playlists
+                        )
                     }
                     if (catalog.listenAgain.isNotEmpty()) {
                         _listenAgain.value = catalog.listenAgain
@@ -1907,6 +1953,74 @@ object LikedSongsReconciler {
         var result = refreshedList
         inFlightDesired.forEach { (_, pair) ->
             result = applyTrackLikeState(result, pair.first, pair.second)
+        }
+        return result
+    }
+}
+
+/**
+ * Pure helper for synced YouTube Music playlist creation, videoId validation,
+ * auth-expired detection, and local-mirror reconciliation without duplicates.
+ */
+object SyncedPlaylistHelper {
+    private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+
+    fun isValidYouTubeVideoId(rawId: String?): Boolean {
+        val clean = rawId?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        if (clean.contains("://") || clean.contains("/") || clean.startsWith("local_", ignoreCase = true)) {
+            return false
+        }
+        return YOUTUBE_VIDEO_ID_REGEX.matches(clean)
+    }
+
+    fun normalizePlaylistId(rawId: String): String {
+        val trimmed = rawId.trim()
+        return if (trimmed.startsWith("VL") && trimmed.length > 2) {
+            trimmed.removePrefix("VL")
+        } else {
+            trimmed
+        }
+    }
+
+    fun isAuthExpiredError(err: Throwable?): Boolean {
+        if (err == null) return false
+        if (err is com.listen.samebeat.data.remote.AuthExpiredException) return true
+        val msg = err.message.orEmpty().lowercase()
+        return msg.contains("expired") ||
+            msg.contains("connect youtube music") ||
+            msg.contains("401") ||
+            msg.contains("sign in")
+    }
+
+    fun mergeCreatedAndRefreshedPlaylists(
+        current: List<PlaylistSummary>,
+        newlyCreated: PlaylistSummary?,
+        refreshed: List<PlaylistSummary>?
+    ): List<PlaylistSummary> {
+        val result = mutableListOf<PlaylistSummary>()
+        val seenIds = HashSet<String>()
+
+        fun addUnique(item: PlaylistSummary) {
+            val key = normalizePlaylistId(item.id)
+            if (key.isNotBlank() && seenIds.add(key)) {
+                result.add(item)
+            }
+        }
+
+        if (newlyCreated != null) {
+            addUnique(newlyCreated)
+        }
+        if (refreshed != null) {
+            val refreshedKeys = refreshed.mapTo(HashSet()) { normalizePlaylistId(it.id) }
+            current.forEach { mirror ->
+                if (normalizePlaylistId(mirror.id) !in refreshedKeys) {
+                    addUnique(mirror)
+                }
+            }
+            refreshed.forEach(::addUnique)
+        } else {
+            current.forEach(::addUnique)
         }
         return result
     }

@@ -773,6 +773,7 @@ fun SoloMainShellScreen(
                 onCreateAndAdd = { newName, description, syncToYtm, privacy, onResult ->
                     onCreatePlaylist(newName, description, syncToYtm, privacy, targetTrack, onResult)
                 },
+                onConnectYouTubeMusic = onConnectYouTubeMusic,
                 onDismiss = { addToPlaylistTrack = null }
             )
         }
@@ -2490,20 +2491,35 @@ private fun SoloLibraryTab(
         var privacy by remember { mutableStateOf(com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE) }
         var isCreating by remember { mutableStateOf(false) }
         var createError by remember { mutableStateOf<String?>(null) }
+        var authExpiredError by remember { mutableStateOf(false) }
+
+        LaunchedEffect(isYtmConnected) {
+            if (isYtmConnected && authExpiredError) {
+                authExpiredError = false
+                createError = null
+            }
+        }
 
         fun submitCreate() {
             val clean = newPlaylistName.trim()
             if (clean.isBlank() || isCreating) return
             isCreating = true
             createError = null
-            onCreatePlaylist(clean, newPlaylistDesc.trim(), syncToYtm && isYtmConnected, privacy) { res ->
+            authExpiredError = false
+            onCreatePlaylist(clean, newPlaylistDesc.trim(), syncToYtm, privacy) { res ->
                 isCreating = false
                 res.onSuccess {
                     newPlaylistName = ""
                     showCreatePlaylistDialog = false
                 }.onFailure { err ->
-                    createError = err.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Couldn't create playlist. Try again."
+                    val expired = com.listen.samebeat.ui.SyncedPlaylistHelper.isAuthExpiredError(err)
+                    authExpiredError = expired
+                    createError = if (expired) {
+                        "Your YouTube Music session expired. Reconnect to finish creating this playlist."
+                    } else {
+                        err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Couldn't create playlist. Try again."
+                    }
                 }
             }
         }
@@ -2514,7 +2530,7 @@ private fun SoloLibraryTab(
             titleContentColor = SameBeatColors.PrimaryText,
             title = {
                 Text(
-                    text = if (isYtmConnected) "New playlist" else "New local playlist",
+                    text = if (isYtmConnected || authExpiredError) "New playlist" else "New local playlist",
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -2538,7 +2554,7 @@ private fun SoloLibraryTab(
                         )
                     )
 
-                    if (isYtmConnected) {
+                    if (isYtmConnected || authExpiredError) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2640,15 +2656,28 @@ private fun SoloLibraryTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    androidx.compose.material3.TextButton(
-                        onClick = { submitCreate() },
-                        enabled = newPlaylistName.isNotBlank() && !isCreating
-                    ) {
-                        Text(
-                            text = if (createError != null) "Retry" else "Create",
-                            color = SameBeatColors.AuroraCyan,
-                            fontWeight = FontWeight.Bold
-                        )
+                    if (authExpiredError) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { onConnectYouTubeMusic() },
+                            enabled = !isCreating
+                        ) {
+                            Text(
+                                text = "Reconnect",
+                                color = SameBeatColors.AuroraCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        androidx.compose.material3.TextButton(
+                            onClick = { submitCreate() },
+                            enabled = newPlaylistName.isNotBlank() && !isCreating
+                        ) {
+                            Text(
+                                text = if (createError != null) "Retry" else "Create",
+                                color = SameBeatColors.AuroraCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             },

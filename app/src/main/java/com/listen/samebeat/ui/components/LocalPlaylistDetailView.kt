@@ -569,6 +569,7 @@ fun AddToLocalPlaylistSheet(
         privacy: com.listen.samebeat.data.model.PlaylistPrivacy,
         onResult: (Result<Unit>) -> Unit
     ) -> Unit,
+    onConnectYouTubeMusic: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -579,19 +580,34 @@ fun AddToLocalPlaylistSheet(
     var privacy by remember { mutableStateOf(com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE) }
     var isCreating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
+    var authExpiredError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isYtMusicConnected) {
+        if (isYtMusicConnected && authExpiredError) {
+            authExpiredError = false
+            createError = null
+        }
+    }
 
     fun submitCreate() {
         val clean = newName.trim()
         if (clean.isBlank() || isCreating) return
         isCreating = true
         createError = null
-        onCreateAndAdd(clean, newDescription.trim(), syncToYtm && isYtMusicConnected, privacy) { res ->
+        authExpiredError = false
+        onCreateAndAdd(clean, newDescription.trim(), syncToYtm, privacy) { res ->
             isCreating = false
             res.onSuccess {
                 onDismiss()
             }.onFailure { err ->
-                createError = err.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Couldn't create playlist. Try again."
+                val expired = com.listen.samebeat.ui.SyncedPlaylistHelper.isAuthExpiredError(err)
+                authExpiredError = expired
+                createError = if (expired) {
+                    "Your YouTube Music session expired. Reconnect to finish creating this playlist."
+                } else {
+                    err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Couldn't create playlist. Try again."
+                }
             }
         }
     }
@@ -756,15 +772,28 @@ fun AddToLocalPlaylistSheet(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                         }
-                        TextButton(
-                            onClick = { submitCreate() },
-                            enabled = newName.isNotBlank() && !isCreating
-                        ) {
-                            Text(
-                                text = if (createError != null) "Retry" else "Create & Add",
-                                color = SameBeatColors.AuroraCyan,
-                                fontWeight = FontWeight.Bold
-                            )
+                        if (authExpiredError) {
+                            TextButton(
+                                onClick = { onConnectYouTubeMusic() },
+                                enabled = !isCreating
+                            ) {
+                                Text(
+                                    text = "Reconnect",
+                                    color = SameBeatColors.AuroraCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { submitCreate() },
+                                enabled = newName.isNotBlank() && !isCreating
+                            ) {
+                                Text(
+                                    text = if (createError != null) "Retry" else "Create & Add",
+                                    color = SameBeatColors.AuroraCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
