@@ -233,32 +233,62 @@ object KaraokeTimingEngine {
     private const val MAX_FALLBACK_LINE_DURATION_MS = 9_500L
     private val WORD_TOKEN_REGEX = Regex("""\S+\s*""")
 
-    fun resolveWordTimings(
+    /**
+     * Returns true ONLY when the line carries real word-level timestamps
+     * (e.g. NetEase YRC, Enhanced LRC `<mm:ss.xx>`, or YouTube SRV3 word offsets).
+     * Line-only lyrics (standard YT Music `timedLyricsData` / plain LRC) return false
+     * so the UI renders a clean whole-line highlight instead of faking a constant-speed sweep.
+     */
+    fun hasTrueWordTimings(
+        line: LyricLine,
+        displayText: String = line.text
+    ): Boolean {
+        return displayText.isNotBlank() && line.words.isNotEmpty() && displayText == line.text
+    }
+
+    /**
+     * Resolves normalized word timings ONLY when real word-level timestamps exist.
+     * Returns an empty list for line-only lyrics (signaling clean whole-line highlight mode).
+     */
+    fun resolveTrueWordTimings(
         line: LyricLine,
         nextLineStartMs: Long?,
         displayText: String = line.text
     ): List<LyricWord> {
-        val cleanDisplay = displayText.ifBlank { return emptyList() }
+        if (!hasTrueWordTimings(line, displayText)) return emptyList()
         val lineStart = line.timeMs.coerceAtLeast(0L)
         val rawEnd = when {
             line.endTimeMs > lineStart -> line.endTimeMs
             nextLineStartMs != null && nextLineStartMs > lineStart -> nextLineStartMs
             else -> lineStart + DEFAULT_LINE_DURATION_MS
         }
-
-        // Prefer real word-level timestamps when available
-        if (line.words.isNotEmpty() && displayText == line.text) {
-            return line.words.mapIndexed { idx, word ->
-                val start = word.startMs.coerceAtLeast(lineStart)
-                val nextWordStart = line.words.getOrNull(idx + 1)?.startMs
-                val end = when {
-                    word.endMs > start -> word.endMs
-                    nextWordStart != null && nextWordStart > start -> nextWordStart
-                    rawEnd > start -> rawEnd
-                    else -> start + 350L
-                }
-                word.copy(startMs = start, endMs = end)
+        return line.words.mapIndexed { idx, word ->
+            val start = word.startMs.coerceAtLeast(lineStart)
+            val nextWordStart = line.words.getOrNull(idx + 1)?.startMs
+            val end = when {
+                word.endMs > start -> word.endMs
+                nextWordStart != null && nextWordStart > start -> nextWordStart
+                rawEnd > start -> rawEnd
+                else -> start + 350L
             }
+            word.copy(startMs = start, endMs = end)
+        }
+    }
+
+    fun resolveWordTimings(
+        line: LyricLine,
+        nextLineStartMs: Long?,
+        displayText: String = line.text
+    ): List<LyricWord> {
+        val cleanDisplay = displayText.ifBlank { return emptyList() }
+        val trueWords = resolveTrueWordTimings(line, nextLineStartMs, cleanDisplay)
+        if (trueWords.isNotEmpty()) return trueWords
+
+        val lineStart = line.timeMs.coerceAtLeast(0L)
+        val rawEnd = when {
+            line.endTimeMs > lineStart -> line.endTimeMs
+            nextLineStartMs != null && nextLineStartMs > lineStart -> nextLineStartMs
+            else -> lineStart + DEFAULT_LINE_DURATION_MS
         }
 
         // Weighted fallback across line duration (weighted by trimmed word character length)

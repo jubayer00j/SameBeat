@@ -901,7 +901,7 @@ private fun ThreeLineLyricsStripCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             // Top previous line — fogged & gently scaled down
@@ -909,6 +909,7 @@ private fun ThreeLineLyricsStripCard(
                                 text = prev.ifBlank { " " },
                                 color = SameBeatColors.SecondaryText.copy(alpha = 0.50f),
                                 fontSize = 12.5.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -921,7 +922,7 @@ private fun ThreeLineLyricsStripCard(
                                     }
                             )
 
-                            // Active center line — pop-out scale + soft accent pill glow + word-by-word karaoke fill
+                            // Active center line — pop-out scale + soft accent pill glow + true word-synced karaoke fill
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -935,7 +936,7 @@ private fun ThreeLineLyricsStripCard(
                                             )
                                         )
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 val effectiveLine = window.activeLine ?: com.listen.samebeat.data.lyrics.LyricLine(
@@ -953,6 +954,7 @@ private fun ThreeLineLyricsStripCard(
                                     karaokeEnabled = karaokeSweepEnabled,
                                     reducedMotion = reducedMotion,
                                     fontSize = 15.5.sp,
+                                    lineHeight = 20.sp,
                                     maxLines = 2,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     modifier = Modifier
@@ -970,6 +972,7 @@ private fun ThreeLineLyricsStripCard(
                                 text = next.ifBlank { " " },
                                 color = SameBeatColors.SecondaryText.copy(alpha = 0.50f),
                                 fontSize = 12.5.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

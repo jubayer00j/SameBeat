@@ -697,39 +697,51 @@ fun KaraokeLineText(
     textAlign: TextAlign? = null,
     modifier: Modifier = Modifier
 ) {
-    val safeText = line.text.ifBlank { "♪" }
-    if (!karaokeEnabled || reducedMotion || line.text.isBlank()) {
-        Text(
-            text = safeText,
-            color = SameBeatColors.PrimaryText,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            fontWeight = FontWeight.Bold,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = textAlign,
-            modifier = modifier
-        )
-        return
+    val baseStyle = androidx.compose.material3.LocalTextStyle.current.copy(
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        fontWeight = FontWeight.Bold,
+        textAlign = textAlign ?: TextAlign.Unspecified
+    )
+    // Avoid expensive shadow blur filters on Android < 12 (API < 31) for smooth 60fps on low-end GPUs.
+    val highlightStyle = remember(baseStyle, accentColor) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            baseStyle.copy(
+                shadow = Shadow(
+                    color = accentColor.copy(alpha = 0.30f),
+                    offset = Offset.Zero,
+                    blurRadius = 6f
+                )
+            )
+        } else {
+            baseStyle
+        }
     }
 
-    val words = remember(line, nextLineStartMs, safeText) {
-        KaraokeTimingEngine.resolveWordTimings(
-            line = line,
-            nextLineStartMs = nextLineStartMs,
-            displayText = safeText
-        )
+    val safeText = line.text.ifBlank { "♪" }
+    // Use real word-level timestamps ONLY (NetEase YRC, Enhanced LRC <mm:ss.xx>, YouTube SRV3).
+    // Line-only lyrics (standard YT Music timedLyricsData / plain LRC) stay in clean whole-line highlight mode.
+    val words = remember(line, nextLineStartMs, safeText, karaokeEnabled, reducedMotion) {
+        if (!karaokeEnabled || reducedMotion || line.text.isBlank()) {
+            emptyList()
+        } else {
+            KaraokeTimingEngine.resolveTrueWordTimings(
+                line = line,
+                nextLineStartMs = nextLineStartMs,
+                displayText = safeText
+            )
+        }
     }
+
     if (words.isEmpty()) {
+        val wholeLineColor = lerp(SameBeatColors.PrimaryText, accentColor, 0.16f)
         Text(
             text = safeText,
-            color = SameBeatColors.PrimaryText,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            fontWeight = FontWeight.Bold,
+            color = wholeLineColor,
+            style = highlightStyle,
+            softWrap = true,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
-            textAlign = textAlign,
             modifier = modifier
         )
         return
@@ -790,51 +802,32 @@ fun KaraokeLineText(
         }
     }
 
-    var textLayoutResult by remember(safeText, fontSize, lineHeight, maxLines, textAlign) {
+    var textLayoutResult by remember(safeText, baseStyle, maxLines) {
         mutableStateOf<TextLayoutResult?>(null)
     }
 
     val unsungColor = SameBeatColors.PrimaryText.copy(alpha = 0.38f)
     val highlightColor = lerp(SameBeatColors.PrimaryText, accentColor, 0.32f)
-    // Avoid expensive shadow blur filters on Android < 12 (API < 31) for smooth 60fps on low-end GPUs.
-    val highlightStyle = remember(accentColor) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            TextStyle(
-                shadow = Shadow(
-                    color = accentColor.copy(alpha = 0.30f),
-                    offset = Offset.Zero,
-                    blurRadius = 6f
-                )
-            )
-        } else {
-            TextStyle.Default
-        }
-    }
 
     Box(modifier = modifier) {
-        // Layer 1 (base): full line rendered once in dimmed text style
+        // Layer 1 (base): full line rendered once in dimmed text style (exact same layout style as Layer 2)
         Text(
             text = safeText,
             color = unsungColor,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            fontWeight = FontWeight.Bold,
+            style = baseStyle,
+            softWrap = true,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
-            textAlign = textAlign,
             modifier = Modifier.fillMaxWidth()
         )
-        // Layer 2 (highlight): exact same line clipped horizontally per visual line in the draw phase
+        // Layer 2 (highlight): exact same line & TextStyle clipped per visual line in the draw phase
         Text(
             text = safeText,
             color = highlightColor,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            fontWeight = FontWeight.Bold,
             style = highlightStyle,
+            softWrap = true,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
-            textAlign = textAlign,
             onTextLayout = { textLayoutResult = it },
             modifier = Modifier
                 .fillMaxWidth()
@@ -846,11 +839,17 @@ fun KaraokeLineText(
                         return@drawWithContent
                     }
                     val layout = textLayoutResult
-                    if (layout == null || layout.lineCount <= 1) {
-                        val left = layout?.getLineLeft(0) ?: 0f
-                        val right = layout?.getLineRight(0) ?: size.width
+                    if (layout == null) {
+                        clipRect(left = 0f, top = 0f, right = size.width * progress, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                    } else if (layout.lineCount <= 1) {
+                        val left = layout.getLineLeft(0)
+                        val right = layout.getLineRight(0)
+                        val top = layout.getLineTop(0)
+                        val bottom = layout.getLineBottom(0)
                         val sweepRight = left + (right - left) * progress
-                        clipRect(left = left, top = 0f, right = sweepRight, bottom = size.height) {
+                        clipRect(left = left, top = top, right = sweepRight, bottom = bottom) {
                             this@drawWithContent.drawContent()
                         }
                     } else {

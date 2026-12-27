@@ -3019,4 +3019,46 @@ class SameBeatCoreTest {
         assertEquals(1.0f, engine.computeWrappedLineSweepFraction(0.75f, 20, 0, 10), 0.001f)
         assertEquals(0.5f, engine.computeWrappedLineSweepFraction(0.75f, 20, 10, 20), 0.001f)
     }
+
+    @Test
+    fun karaokeTrueWordTimingGating_skipsFakeSweepForLineOnlyAndUsesRealYrcAndEnhancedLrc() {
+        val engine = com.listen.samebeat.data.lyrics.KaraokeTimingEngine
+        val parser = com.listen.samebeat.data.lyrics.LyricsParser
+
+        // 1) Line-only lyric (standard YT Music timedLyricsData / plain LRC): NO fake word sweep
+        val lineOnly = com.listen.samebeat.data.lyrics.LyricLine(
+            timeMs = 10_000L,
+            text = "koee jadoo chal gaya",
+            endTimeMs = 14_000L,
+            words = emptyList()
+        )
+        assertFalse(engine.hasTrueWordTimings(lineOnly))
+        assertTrue(engine.resolveTrueWordTimings(lineOnly, nextLineStartMs = 15_000L).isEmpty())
+
+        // 2) Real NetEase YRC with uneven word durations + mid-line pause (10000..10400, pause 600ms, 11000..13000)
+        val yrcLines = parser.parseNetEaseYrc("[10000,3000](10000,400,0)Fast (11000,2000,0)Held")
+        assertEquals(1, yrcLines.size)
+        val yrcLine = yrcLines[0]
+        assertTrue(engine.hasTrueWordTimings(yrcLine))
+        val yrcWords = engine.resolveTrueWordTimings(yrcLine, nextLineStartMs = 14_000L)
+        assertEquals(2, yrcWords.size)
+        // At 10,400ms first word ("Fast ", 5 chars) finishes out of 9 total chars -> 5/9
+        val expectedAfterFirst = 5f / 9f
+        assertEquals(expectedAfterFirst, engine.computeLineSweepProgress(yrcWords, 10_400L, yrcLine.text.length), 0.01f)
+        // Mid-line pause at 10,800ms must hold steady (does NOT drift forward)
+        assertEquals(expectedAfterFirst, engine.computeLineSweepProgress(yrcWords, 10_800L, yrcLine.text.length), 0.01f)
+        // Halfway through long held word at 12,000ms -> (5 + 2) / 9 = 7/9
+        assertEquals(7f / 9f, engine.computeLineSweepProgress(yrcWords, 12_000L, yrcLine.text.length), 0.01f)
+
+        // 3) Real Enhanced LRC inline <mm:ss.xx> tags
+        val enhancedLines = parser.parseLrc("[00:05.00]<00:05.00>Night <00:06.50>glow")
+        assertEquals(1, enhancedLines.size)
+        assertTrue(engine.hasTrueWordTimings(enhancedLines[0]))
+        val enhancedWords = engine.resolveTrueWordTimings(enhancedLines[0], nextLineStartMs = 8_000L)
+        assertEquals(2, enhancedWords.size)
+        assertEquals(5_000L, enhancedWords[0].startMs)
+        assertEquals(6_500L, enhancedWords[0].endMs)
+        assertEquals(6_500L, enhancedWords[1].startMs)
+        assertEquals(8_000L, enhancedWords[1].endMs)
+    }
 }

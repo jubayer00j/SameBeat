@@ -688,7 +688,7 @@ fun SettingsScreen(
 
                     SettingsToggleRow(
                         title = "Word-by-word karaoke sweep",
-                        subtitle = "Highlight each word smoothly as the line is sung",
+                        subtitle = "Uses real word timing when available",
                         checked = preferences.karaokeSweepEnabled,
                         onCheckedChange = { enabled ->
                             onUpdatePreferences { it.copy(karaokeSweepEnabled = enabled) }
