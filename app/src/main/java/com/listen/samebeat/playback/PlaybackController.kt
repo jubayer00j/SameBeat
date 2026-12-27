@@ -911,16 +911,18 @@ class PlaybackController(
             TAG,
             "[SameBeatPlayback] Terminal failure (#$consecutiveFailedTracks) track=${track?.id} reason=$reason"
         )
-        val canAutoSkipRoom = room != null &&
-            room.queue.isNotEmpty() &&
-            consecutiveFailedTracks < MAX_CONSECUTIVE_FAILED_TRACKS
-        val canAutoSkipSolo = room == null &&
-            _soloState.value.queue.isNotEmpty() &&
-            consecutiveFailedTracks < MAX_CONSECUTIVE_FAILED_TRACKS
-        if (canAutoSkipRoom) {
+        val allowAutoSkip = AutoSkipPolicy.shouldAutoSkip(
+            inRoom = room != null,
+            roomHostSkipUnavailable = room?.hostSettings?.skipUnavailableTracks ?: true,
+            userDefaultSkipUnavailable = preferencesRepository.preferences.value.defaultSkipUnavailable,
+            hasQueuedTracks = if (room != null) room.queue.isNotEmpty() else _soloState.value.queue.isNotEmpty(),
+            consecutiveFailedTracks = consecutiveFailedTracks,
+            maxConsecutiveFailedTracks = MAX_CONSECUTIVE_FAILED_TRACKS
+        )
+        if (allowAutoSkip && room != null) {
             _statusBanner.value = "Skipped \"$trackTitle\" — $conciseReason"
             roomSyncRepository.skipToNext()
-        } else if (canAutoSkipSolo) {
+        } else if (allowAutoSkip) {
             _statusBanner.value = "Skipped \"$trackTitle\" — $conciseReason"
             _soloState.value = SoloQueueManager.skipToNext(_soloState.value, fromTrackEnd = false)
         } else {
@@ -1885,5 +1887,24 @@ object SoloAutoplayGuard {
         if (currentTrackId != seedTrackId || !queueIsEmpty) return CompletionAction.DISCARD
         if (userPausedOrSeekingBack) return CompletionAction.DISCARD
         return CompletionAction.AUTO_ADVANCE
+    }
+}
+
+/**
+ * Pure policy deciding whether a terminal track failure should auto-skip to the next queued
+ * track or stop cleanly based on room host settings / user solo preferences.
+ */
+object AutoSkipPolicy {
+    fun shouldAutoSkip(
+        inRoom: Boolean,
+        roomHostSkipUnavailable: Boolean,
+        userDefaultSkipUnavailable: Boolean,
+        hasQueuedTracks: Boolean,
+        consecutiveFailedTracks: Int,
+        maxConsecutiveFailedTracks: Int = 3
+    ): Boolean {
+        if (!hasQueuedTracks) return false
+        if (consecutiveFailedTracks >= maxConsecutiveFailedTracks) return false
+        return if (inRoom) roomHostSkipUnavailable else userDefaultSkipUnavailable
     }
 }
