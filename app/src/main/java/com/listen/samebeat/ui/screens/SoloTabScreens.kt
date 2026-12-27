@@ -1041,6 +1041,56 @@ private fun SoloHomeTab(
                 }
             }
 
+            // Inline Home Feed error state with Retry (Midnight Aurora style)
+            val feedErr = homeFeedState.errorMessage
+            if (!feedErr.isNullOrBlank()) {
+                item(key = "home_feed_error_card") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(SameBeatColors.DangerCoral.copy(alpha = 0.12f))
+                            .border(1.dp, SameBeatColors.DangerCoral.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Couldn't load Home feed",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = feedErr,
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 11.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SameBeatColors.SurfaceCard)
+                                .border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRefreshYouTubeMusic)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = SameBeatColors.AuroraCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
             // Rich Personalized YouTube Music Home Feed Sections (or smooth shimmer skeleton while loading)
             if (homeFeedState.isLoading && homeFeedState.sections.isEmpty()) {
                 item(key = "home_feed_skeleton") {

@@ -1562,7 +1562,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
-    fun loadHomeFeed(params: String? = _homeFeedState.value.selectedMoodParams, isRefresh: Boolean = false) {
+    fun loadHomeFeed(
+        params: String? = _homeFeedState.value.selectedMoodParams,
+        isRefresh: Boolean = false,
+        rollbackParamsOnFailure: String? = _homeFeedState.value.selectedMoodParams
+    ) {
         if (ytMusicStatus.value != YtMusicStatus.CONNECTED && container.secureCookieStore.getCredentials() == null) {
             _homeFeedState.value = _homeFeedState.value.copy(isLoading = false, isRefreshing = false)
             return
@@ -1589,6 +1593,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 }
                 _homeFeedState.value = latest.copy(
                     moodChips = mergedChips,
+                    selectedMoodParams = params,
                     sections = data.sections,
                     isLoading = false,
                     isRefreshing = false,
@@ -1596,27 +1601,40 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 )
             }.onFailure { err ->
                 val latest = _homeFeedState.value
+                val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't load YouTube Music feed"
+                val isMoodSwitch = params != rollbackParamsOnFailure
                 _homeFeedState.value = latest.copy(
+                    selectedMoodParams = rollbackParamsOnFailure,
                     isLoading = false,
                     isRefreshing = false,
-                    errorMessage = err.localizedMessage ?: "Couldn't refresh home feed"
+                    errorMessage = errMsg
                 )
+                _snackbarMessage.value = when {
+                    isMoodSwitch -> "Couldn't apply filter — $errMsg"
+                    isRefresh -> "Couldn't refresh Home feed — $errMsg"
+                    else -> errMsg
+                }
             }
         }
     }
 
     fun selectHomeMoodChip(chip: com.listen.samebeat.data.model.HomeMoodChip) {
-        val currentParams = _homeFeedState.value.selectedMoodParams
-        val nextParams = if (currentParams == chip.params) null else chip.params
-        _homeFeedState.value = _homeFeedState.value.copy(
-            selectedMoodParams = nextParams,
-            isLoading = true
+        val prevAppliedParams = _homeFeedState.value.selectedMoodParams
+        val nextParams = if (prevAppliedParams == chip.params) null else chip.params
+        loadHomeFeed(
+            params = nextParams,
+            isRefresh = false,
+            rollbackParamsOnFailure = prevAppliedParams
         )
-        loadHomeFeed(params = nextParams, isRefresh = false)
     }
 
     fun refreshHomeFeed() {
-        loadHomeFeed(params = _homeFeedState.value.selectedMoodParams, isRefresh = true)
+        val currentParams = _homeFeedState.value.selectedMoodParams
+        loadHomeFeed(
+            params = currentParams,
+            isRefresh = true,
+            rollbackParamsOnFailure = currentParams
+        )
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibraryInternal(alsoLoadHomeFeed = false)
         }
