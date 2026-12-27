@@ -560,13 +560,41 @@ private fun LocalPlaylistActionButton(
 fun AddToLocalPlaylistSheet(
     track: Track,
     localPlaylists: List<SameBeatViewModel.LocalPlaylistWithTracks>,
+    isYtMusicConnected: Boolean = false,
     onAddToPlaylist: (String, String) -> Unit,
-    onCreateAndAdd: (String) -> Unit,
+    onCreateAndAdd: (
+        name: String,
+        description: String,
+        syncToYouTubeMusic: Boolean,
+        privacy: com.listen.samebeat.data.model.PlaylistPrivacy,
+        onResult: (Result<Unit>) -> Unit
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateField by remember { mutableStateOf(localPlaylists.isEmpty()) }
     var newName by remember { mutableStateOf("") }
+    var newDescription by remember { mutableStateOf("") }
+    var syncToYtm by remember(isYtMusicConnected) { mutableStateOf(isYtMusicConnected) }
+    var privacy by remember { mutableStateOf(com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE) }
+    var isCreating by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf<String?>(null) }
+
+    fun submitCreate() {
+        val clean = newName.trim()
+        if (clean.isBlank() || isCreating) return
+        isCreating = true
+        createError = null
+        onCreateAndAdd(clean, newDescription.trim(), syncToYtm && isYtMusicConnected, privacy) { res ->
+            isCreating = false
+            res.onSuccess {
+                onDismiss()
+            }.onFailure { err ->
+                createError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Couldn't create playlist. Try again."
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -597,17 +625,25 @@ fun AddToLocalPlaylistSheet(
             )
 
             if (showCreateField) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SameBeatColors.ElevatedSurface)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
                         value = newName,
-                        onValueChange = { newName = it },
+                        onValueChange = {
+                            newName = it
+                            createError = null
+                        },
                         singleLine = true,
+                        enabled = !isCreating,
                         placeholder = { Text("New playlist name") },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = SameBeatColors.AuroraCyan,
                             unfocusedBorderColor = SameBeatColors.BorderSubtle,
@@ -615,16 +651,121 @@ fun AddToLocalPlaylistSheet(
                             unfocusedTextColor = SameBeatColors.PrimaryText
                         )
                     )
-                    TextButton(
-                        onClick = {
-                            val clean = newName.trim()
-                            if (clean.isNotBlank()) {
-                                onCreateAndAdd(clean)
-                                onDismiss()
+
+                    if (isYtMusicConnected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Sync to YouTube Music",
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = if (syncToYtm) "Creates on your YT Music account" else "Saves locally on this device",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = syncToYtm,
+                                onCheckedChange = { syncToYtm = it },
+                                enabled = !isCreating,
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = androidx.compose.ui.graphics.Color.Black,
+                                    checkedTrackColor = SameBeatColors.AuroraCyan
+                                )
+                            )
+                        }
+
+                        if (syncToYtm) {
+                            OutlinedTextField(
+                                value = newDescription,
+                                onValueChange = { newDescription = it },
+                                singleLine = true,
+                                enabled = !isCreating,
+                                placeholder = { Text("Description (optional)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SameBeatColors.AuroraCyan,
+                                    unfocusedBorderColor = SameBeatColors.BorderSubtle,
+                                    focusedTextColor = SameBeatColors.PrimaryText,
+                                    unfocusedTextColor = SameBeatColors.PrimaryText
+                                )
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.listen.samebeat.data.model.PlaylistPrivacy.entries.forEach { option ->
+                                    val selected = privacy == option
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(
+                                                if (selected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                                else SameBeatColors.SurfaceCard
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                                RoundedCornerShape(999.dp)
+                                            )
+                                            .clickable(enabled = !isCreating) { privacy = option }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
+                    }
+
+                    if (!createError.isNullOrBlank()) {
+                        Text(
+                            text = createError!!,
+                            color = androidx.compose.ui.graphics.Color(0xFFFB7185),
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Create", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.Bold)
+                        if (isCreating) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = SameBeatColors.AuroraCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        TextButton(
+                            onClick = { submitCreate() },
+                            enabled = newName.isNotBlank() && !isCreating
+                        ) {
+                            Text(
+                                text = if (createError != null) "Retry" else "Create & Add",
+                                color = SameBeatColors.AuroraCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             } else {
@@ -646,7 +787,7 @@ fun AddToLocalPlaylistSheet(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "New local playlist",
+                        text = if (isYtMusicConnected) "New playlist" else "New local playlist",
                         color = SameBeatColors.AuroraCyan,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold

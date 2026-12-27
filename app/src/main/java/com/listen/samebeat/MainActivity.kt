@@ -344,6 +344,7 @@ class MainActivity : ComponentActivity() {
                                     onPlayAllFromPlaylist = viewModel::playAllTracks,
                                     onQueueAllFromPlaylist = viewModel::queueAllTracks,
                                     onCreateLocalPlaylist = viewModel::createLocalPlaylist,
+                                    onCreatePlaylist = viewModel::createPlaylist,
                                     onRenameLocalPlaylist = viewModel::renameLocalPlaylist,
                                     onDeleteLocalPlaylist = viewModel::deleteLocalPlaylist,
                                     onAddTrackToLocalPlaylist = viewModel::addTrackToLocalPlaylist,

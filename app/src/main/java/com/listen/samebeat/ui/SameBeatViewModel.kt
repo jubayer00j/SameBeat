@@ -1242,6 +1242,53 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         }
     }
 
+    /**
+     * Creates a playlist either synced to YouTube Music (when connected & [syncToYouTubeMusic] is ON)
+     * or locally in Room. Invokes [onResult] so dialogs can display loading/error/retry states cleanly.
+     */
+    fun createPlaylist(
+        rawName: String,
+        description: String = "",
+        syncToYouTubeMusic: Boolean = false,
+        privacy: com.listen.samebeat.data.model.PlaylistPrivacy = com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE,
+        initialTrack: Track? = null,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        val clean = rawName.trim()
+        if (clean.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("Playlist name is required")))
+            return
+        }
+        if (!syncToYouTubeMusic || ytMusicStatus.value != YtMusicStatus.CONNECTED) {
+            createLocalPlaylist(clean, initialTrack)
+            onResult(Result.success(Unit))
+            return
+        }
+        viewModelScope.launch {
+            val videoIds = listOfNotNull(initialTrack?.id?.trim()?.takeIf { it.isNotBlank() })
+            val result = container.innerTubeClient.createPlaylist(
+                title = clean,
+                description = description.trim(),
+                privacyStatus = privacy,
+                videoIds = videoIds
+            )
+            result.onSuccess {
+                _snackbarMessage.value = if (initialTrack != null) {
+                    "Created \"$clean\" on YouTube Music & added ${initialTrack.title}"
+                } else {
+                    "Created \"$clean\" on YouTube Music"
+                }
+                refreshYouTubeMusicLibrary()
+                onResult(Result.success(Unit))
+            }.onFailure { err ->
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Couldn't create YouTube Music playlist."
+                _snackbarMessage.value = msg
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
     fun renameLocalPlaylist(playlistId: String, rawName: String) {
         val clean = rawName.trim()
         if (playlistId.isBlank() || clean.isBlank()) return

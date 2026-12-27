@@ -329,6 +329,110 @@ object LyricsParser {
             .replace(Regex("""\s+"""), " ")
             .trim()
     }
+
+    /**
+     * Parses YouTube Music `ANDROID_MUSIC` `/browse` `timedLyricsData` JSON arrays
+     * (`lyricLine` + `cueRange.startTimeMilliseconds` / `endTimeMilliseconds`) into synced [LyricLine]s.
+     */
+    fun parseTimedLyricsData(root: JsonElement): List<LyricLine> {
+        val lines = mutableListOf<LyricLine>()
+        fun walk(el: JsonElement) {
+            if (el.isJsonObject) {
+                val obj = el.asJsonObject
+                val timedArr = obj.get("timedLyricsData")?.takeIf { it.isJsonArray }?.asJsonArray
+                if (timedArr != null) {
+                    for (entry in timedArr) {
+                        if (!entry.isJsonObject) continue
+                        val item = entry.asJsonObject
+                        val text = item.get("lyricLine")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                        if (text.isBlank()) continue
+                        val cueRange = item.get("cueRange")?.takeIf { it.isJsonObject }?.asJsonObject
+                        val startMs = cueRange?.get("startTimeMilliseconds")?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive?.let { p ->
+                            if (p.isNumber) p.asLong else p.asString.toLongOrNull()
+                        } ?: continue
+                        lines.add(LyricLine(timeMs = startMs.coerceAtLeast(0L), text = text))
+                    }
+                }
+                for ((_, value) in obj.entrySet()) {
+                    walk(value)
+                }
+            } else if (el.isJsonArray) {
+                for (item in el.asJsonArray) {
+                    walk(item)
+                }
+            }
+        }
+        walk(root)
+        return lines
+            .sortedBy { it.timeMs }
+            .distinctBy { it.timeMs to it.text }
+    }
+}
+
+/**
+ * Pure strict matching guard for Auto-mode LRCLIB / NetEase fallback so wrong songs
+ * or poorly-synced duration mismatches are rejected in favor of accurate YouTube Music lyrics.
+ */
+object LyricsStrictMatcher {
+    const val STRICT_DURATION_TOLERANCE_SEC = 2L
+    private val NON_WORD_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+    fun normalizeForMatch(raw: String): String {
+        val cleaned = LyricsParser.cleanTrackQuery(raw, "").title
+        return MULTI_SPACE_REGEX.replace(
+            NON_WORD_REGEX.replace(cleaned.lowercase(), " "),
+            " "
+        ).trim()
+    }
+
+    fun isStrictMatch(
+        queryTitle: String,
+        queryArtist: String,
+        candidateTitle: String,
+        candidateArtist: String,
+        queryDurationSec: Long,
+        candidateDurationSec: Long
+    ): Boolean {
+        // 1) Duration MUST match within ±2s when query duration is known
+        if (queryDurationSec > 0L) {
+            if (candidateDurationSec <= 0L) return false
+            if (abs(candidateDurationSec - queryDurationSec) > STRICT_DURATION_TOLERANCE_SEC) {
+                return false
+            }
+        }
+
+        // 2) Normalized title match
+        val qTitle = normalizeForMatch(queryTitle)
+        val cTitle = normalizeForMatch(candidateTitle)
+        if (qTitle.isBlank() || cTitle.isBlank()) return false
+        val titleMatches = if (qTitle == cTitle) {
+            true
+        } else if (qTitle.length >= 4 && cTitle.length >= 4 && (cTitle.contains(qTitle) || qTitle.contains(cTitle))) {
+            true
+        } else {
+            val qTokens = qTitle.split(" ").filter { it.length >= 2 }.toSet()
+            val cTokens = cTitle.split(" ").filter { it.length >= 2 }.toSet()
+            if (qTokens.isEmpty() || cTokens.isEmpty()) false
+            else {
+                val overlap = qTokens.intersect(cTokens).size
+                overlap.toDouble() / qTokens.size.toDouble() >= 0.8
+            }
+        }
+        if (!titleMatches) return false
+
+        // 3) Normalized artist match (when queryArtist is known)
+        val qArtist = normalizeForMatch(queryArtist)
+        if (qArtist.isBlank()) return true
+        val cArtist = normalizeForMatch(candidateArtist)
+        if (cArtist.isBlank()) return false
+        if (qArtist == cArtist || cArtist.contains(qArtist) || qArtist.contains(cArtist)) {
+            return true
+        }
+        val qArtistTokens = qArtist.split(" ").filter { it.length >= 2 }.toSet()
+        val cArtistTokens = cArtist.split(" ").filter { it.length >= 2 }.toSet()
+        return qArtistTokens.intersect(cArtistTokens).isNotEmpty()
+    }
 }
 
 /**
@@ -503,19 +607,28 @@ class LyricsRepository(
         cleaned: CleanedTrackQuery,
         durationSec: Long
     ): TrackLyrics? {
-        // Tier 1: LRCLIB
-        val lrclib = runCatching { fetchFromLrcLib(videoId, cleaned, durationSec) }.getOrNull()
-        if (lrclib != null && lrclib.hasContent) return lrclib
+        // 1) YouTube Music synced/timed lyrics (ANDROID_MUSIC timedLyricsData)
+        val ytm = if (!videoId.startsWith("http")) {
+            runCatching { fetchFromYouTubeMusic(videoId) }.getOrNull()
+        } else null
+        if (ytm != null && ytm.isSynced) return ytm
 
-        // Tier 2: NetEase Cloud Music
-        val netease = runCatching { fetchFromNetEase(videoId, cleaned, durationSec) }.getOrNull()
-        if (netease != null && netease.hasContent) return netease
+        // 2) LRCLIB or NetEase ONLY if it passes strict matching (title + artist + duration within ±2s)
+        val strictLrcLib = runCatching {
+            fetchFromLrcLib(videoId, cleaned, durationSec, strictMode = true)
+        }.getOrNull()
+        if (strictLrcLib != null && strictLrcLib.isSynced) return strictLrcLib
 
-        // Tier 3 & 4: YouTube Music & YouTube Captions
+        val strictNetEase = runCatching {
+            fetchFromNetEase(videoId, cleaned, durationSec, strictMode = true)
+        }.getOrNull()
+        if (strictNetEase != null && strictNetEase.isSynced) return strictNetEase
+
+        // 3) YouTube Music unsynced lyrics (right lyrics beats wrong synced lyrics)
+        if (ytm != null && ytm.hasContent) return ytm
+
+        // 4) YouTube Closed Captions fallback
         if (!videoId.startsWith("http")) {
-            val ytm = runCatching { fetchFromYouTubeMusic(videoId) }.getOrNull()
-            if (ytm != null && ytm.hasContent) return ytm
-
             val captions = runCatching { fetchFromYouTubeCaptions(videoId) }.getOrNull()
             if (captions != null && captions.hasContent) return captions
         }
@@ -574,13 +687,15 @@ class LyricsRepository(
         LyricsProvider.YOUTUBE_CAPTIONS -> this == LyricsSource.YOUTUBE_CAPTIONS
     }
 
-    // --- Tier 1: LRCLIB ---
+    // --- Tier 2a: LRCLIB ---
     private fun fetchFromLrcLib(
         videoId: String,
         query: CleanedTrackQuery,
-        durationSec: Long
+        durationSec: Long,
+        strictMode: Boolean = false
     ): TrackLyrics? {
         var exactFallback: Pair<TrackLyrics, Long>? = null
+        val tolSec = if (strictMode) LyricsStrictMatcher.STRICT_DURATION_TOLERANCE_SEC else DURATION_MATCH_TOLERANCE_SEC
 
         // 1a. Exact /api/get when artist is known
         if (query.artist.isNotBlank()) {
@@ -602,11 +717,27 @@ class LyricsRepository(
                     val parsed = obj?.let { parseLrcLibObject(videoId, it) }
                     if (parsed != null && parsed.hasContent) {
                         val dur = obj.get("duration")?.takeIf { !it.isJsonNull }?.asDouble?.toLong() ?: 0L
-                        val withinTolerance = durationSec <= 0L || dur <= 0L || abs(dur - durationSec) <= DURATION_MATCH_TOLERANCE_SEC
-                        if (parsed.isSynced && withinTolerance) {
-                            return parsed
+                        val candTitle = obj.get("trackName")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                        val candArtist = obj.get("artistName")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                        val passesStrict = !strictMode || (
+                            parsed.isSynced && LyricsStrictMatcher.isStrictMatch(
+                                queryTitle = query.title,
+                                queryArtist = query.artist,
+                                candidateTitle = candTitle,
+                                candidateArtist = candArtist,
+                                queryDurationSec = durationSec,
+                                candidateDurationSec = dur
+                            )
+                        )
+                        if (passesStrict) {
+                            val withinTolerance = durationSec <= 0L || dur <= 0L || abs(dur - durationSec) <= tolSec
+                            if (parsed.isSynced && withinTolerance) {
+                                return parsed
+                            }
+                            if (!strictMode) {
+                                exactFallback = parsed to dur
+                            }
                         }
-                        exactFallback = parsed to dur
                     }
                 }
             }
@@ -616,7 +747,7 @@ class LyricsRepository(
         val searchQueries = buildList {
             val combined = listOf(query.title, query.artist).filter { it.isNotBlank() }.joinToString(" ")
             if (combined.isNotBlank()) add(combined)
-            if (query.artist.isNotBlank() && query.title.isNotBlank() && query.title != combined) {
+            if (!strictMode && query.artist.isNotBlank() && query.title.isNotBlank() && query.title != combined) {
                 add(query.title)
             }
         }
@@ -643,18 +774,34 @@ class LyricsRepository(
                     val lyrics = parseLrcLibObject(videoId, obj) ?: return@mapNotNull null
                     if (!lyrics.hasContent) return@mapNotNull null
                     val dur = obj.get("duration")?.takeIf { !it.isJsonNull }?.asDouble?.toLong() ?: 0L
+                    if (strictMode) {
+                        if (!lyrics.isSynced) return@mapNotNull null
+                        val candTitle = obj.get("trackName")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                        val candArtist = obj.get("artistName")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                        if (!LyricsStrictMatcher.isStrictMatch(
+                                queryTitle = query.title,
+                                queryArtist = query.artist,
+                                candidateTitle = candTitle,
+                                candidateArtist = candArtist,
+                                queryDurationSec = durationSec,
+                                candidateDurationSec = dur
+                            )
+                        ) {
+                            return@mapNotNull null
+                        }
+                    }
                     lyrics to dur
                 }
                 collected.addAll(candidates)
-                val bestSoFar = pickBestLyricsCandidate(collected, durationSec)
+                val bestSoFar = pickBestLyricsCandidate(collected, durationSec, toleranceSec = tolSec)
                 if (bestSoFar != null && bestSoFar.first.isSynced &&
-                    (durationSec <= 0L || (bestSoFar.second > 0L && abs(bestSoFar.second - durationSec) <= DURATION_MATCH_TOLERANCE_SEC))
+                    (durationSec <= 0L || (bestSoFar.second > 0L && abs(bestSoFar.second - durationSec) <= tolSec))
                 ) {
                     return bestSoFar.first
                 }
             }
         }
-        return pickBestLyricsCandidate(collected, durationSec)?.first
+        return pickBestLyricsCandidate(collected, durationSec, toleranceSec = tolSec)?.first
     }
 
     private fun parseLrcLibObject(videoId: String, obj: JsonObject): TrackLyrics? {
@@ -670,14 +817,16 @@ class LyricsRepository(
         )
     }
 
-    // --- Tier 2: NetEase Cloud Music (Public Search -> Lyric API, No Key) ---
+    // --- Tier 2b: NetEase Cloud Music (Public Search -> Lyric API, No Key) ---
     private fun fetchFromNetEase(
         videoId: String,
         query: CleanedTrackQuery,
-        durationSec: Long
+        durationSec: Long,
+        strictMode: Boolean = false
     ): TrackLyrics? {
         val searchTerm = listOf(query.title, query.artist).filter { it.isNotBlank() }.joinToString(" ")
         if (searchTerm.isBlank()) return null
+        val tolSec = if (strictMode) LyricsStrictMatcher.STRICT_DURATION_TOLERANCE_SEC else DURATION_MATCH_TOLERANCE_SEC
 
         val form = FormBody.Builder()
             .add("s", searchTerm)
@@ -702,10 +851,26 @@ class LyricsRepository(
                 val obj = el.asJsonObject
                 val id = obj.get("id")?.asLong ?: return@mapNotNull null
                 val durSec = (obj.get("duration")?.asLong ?: 0L) / 1000L
+                val candTitle = obj.get("name")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val candArtist = obj.getAsJsonArray("artists")
+                    ?.mapNotNull { a -> a.asJsonObject.get("name")?.takeIf { !it.isJsonNull }?.asString }
+                    ?.joinToString(" ")
+                    .orEmpty()
+                if (strictMode && !LyricsStrictMatcher.isStrictMatch(
+                        queryTitle = query.title,
+                        queryArtist = query.artist,
+                        candidateTitle = candTitle,
+                        candidateArtist = candArtist,
+                        queryDurationSec = durationSec,
+                        candidateDurationSec = durSec
+                    )
+                ) {
+                    return@mapNotNull null
+                }
                 id to durSec
             }.sortedWith(
                 compareBy<Pair<Long, Long>> { (_, durSec) ->
-                    if (durationSec > 0L && durSec > 0L && abs(durSec - durationSec) <= DURATION_MATCH_TOLERANCE_SEC) 0 else 1
+                    if (durationSec > 0L && durSec > 0L && abs(durSec - durationSec) <= tolSec) 0 else 1
                 }.thenBy { (_, durSec) ->
                     if (durationSec > 0L && durSec > 0L) abs(durSec - durationSec) else Long.MAX_VALUE / 2
                 }
@@ -728,6 +893,7 @@ class LyricsRepository(
                 val rawLrc = root.getAsJsonObject("lrc")?.get("lyric")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
                 if (rawLrc.isBlank()) return@use
                 val synced = LyricsParser.parseLrc(rawLrc)
+                if (strictMode && synced.isEmpty()) return@use
                 val lyrics = if (synced.isNotEmpty()) {
                     TrackLyrics(
                         videoId = videoId,
@@ -743,49 +909,71 @@ class LyricsRepository(
                         source = LyricsSource.NETEASE
                     )
                 }
-                if (lyrics.isSynced && (durationSec <= 0L || (durSec > 0L && abs(durSec - durationSec) <= DURATION_MATCH_TOLERANCE_SEC))) {
+                if (lyrics.isSynced && (durationSec <= 0L || (durSec > 0L && abs(durSec - durationSec) <= tolSec))) {
                     return lyrics
                 }
                 candidates.add(lyrics to durSec)
             }
         }
-        return pickBestLyricsCandidate(candidates, durationSec)?.first
+        return pickBestLyricsCandidate(candidates, durationSec, toleranceSec = tolSec)?.first
     }
 
-    // --- Tier 3: YouTube Music InnerTube Lyrics (/next -> /browse WEB_REMIX) ---
+    // --- Tier 1 (Default): YouTube Music InnerTube Synced & Plain Lyrics (/next -> /browse ANDROID_MUSIC + WEB_REMIX) ---
     private fun fetchFromYouTubeMusic(videoId: String): TrackLyrics? {
-        val nextPayload = JsonObject().apply {
-            add("context", buildWebRemixContext())
-            addProperty("videoId", videoId)
-            addProperty("isAudioOnly", true)
-        }
+        val lyricsBrowseId = fetchYouTubeMusicLyricsBrowseId(videoId, useAndroidMusic = true)
+            ?: fetchYouTubeMusicLyricsBrowseId(videoId, useAndroidMusic = false)
+            ?: return null
 
-        val nextReq = Request.Builder()
-            .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
-            .post(nextPayload.toString().toRequestBody(jsonMediaType))
+        // 1) Request timed/synced lyrics via ANDROID_MUSIC client (timedLyricsData + cueRange)
+        val androidBrowsePayload = JsonObject().apply {
+            add("context", buildAndroidMusicContext())
+            addProperty("browseId", lyricsBrowseId)
+        }
+        val androidBrowseReq = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .post(androidBrowsePayload.toString().toRequestBody(jsonMediaType))
             .header("Content-Type", "application/json")
-            .header("Origin", "https://music.youtube.com")
-            .header("Referer", "https://music.youtube.com/")
-            .header("X-YouTube-Client-Name", "67")
-            .header("X-YouTube-Client-Version", YTM_CLIENT_VERSION)
-            .header("User-Agent", WEB_USER_AGENT)
+            .header("X-YouTube-Client-Name", "21")
+            .header("X-YouTube-Client-Version", ANDROID_MUSIC_CLIENT_VERSION)
+            .header("User-Agent", ANDROID_MUSIC_USER_AGENT)
             .build()
 
-        val lyricsBrowseId = httpClient.newCall(nextReq).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string().orEmpty()
-            val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return null
-            findLyricsBrowseId(root)
-        } ?: return null
+        var plainFromAndroid: String? = null
+        runCatching {
+            httpClient.newCall(androidBrowseReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string().orEmpty()
+                val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return@use
+                val timedLines = LyricsParser.parseTimedLyricsData(root)
+                if (timedLines.isNotEmpty()) {
+                    return TrackLyrics(
+                        videoId = videoId,
+                        syncedLines = timedLines,
+                        plainText = timedLines.joinToString("\n") { it.text },
+                        source = LyricsSource.YOUTUBE_MUSIC
+                    )
+                }
+                plainFromAndroid = extractYouTubeMusicLyricsText(root)?.trim()?.takeIf { it.isNotBlank() }
+            }
+        }
 
-        val browsePayload = JsonObject().apply {
+        if (!plainFromAndroid.isNullOrBlank()) {
+            return TrackLyrics(
+                videoId = videoId,
+                syncedLines = emptyList(),
+                plainText = plainFromAndroid!!,
+                source = LyricsSource.YOUTUBE_MUSIC
+            )
+        }
+
+        // 2) Fallback to WEB_REMIX /browse for plain lyrics
+        val webBrowsePayload = JsonObject().apply {
             add("context", buildWebRemixContext())
             addProperty("browseId", lyricsBrowseId)
         }
-
-        val browseReq = Request.Builder()
+        val webBrowseReq = Request.Builder()
             .url("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
-            .post(browsePayload.toString().toRequestBody(jsonMediaType))
+            .post(webBrowsePayload.toString().toRequestBody(jsonMediaType))
             .header("Content-Type", "application/json")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
@@ -794,10 +982,19 @@ class LyricsRepository(
             .header("User-Agent", WEB_USER_AGENT)
             .build()
 
-        httpClient.newCall(browseReq).execute().use { resp ->
+        httpClient.newCall(webBrowseReq).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val body = resp.body?.string().orEmpty()
             val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return null
+            val timedLines = LyricsParser.parseTimedLyricsData(root)
+            if (timedLines.isNotEmpty()) {
+                return TrackLyrics(
+                    videoId = videoId,
+                    syncedLines = timedLines,
+                    plainText = timedLines.joinToString("\n") { it.text },
+                    source = LyricsSource.YOUTUBE_MUSIC
+                )
+            }
             val plain = extractYouTubeMusicLyricsText(root)?.trim().orEmpty()
             if (plain.isBlank()) return null
             return TrackLyrics(
@@ -807,6 +1004,39 @@ class LyricsRepository(
                 source = LyricsSource.YOUTUBE_MUSIC
             )
         }
+    }
+
+    private fun fetchYouTubeMusicLyricsBrowseId(videoId: String, useAndroidMusic: Boolean): String? {
+        val nextPayload = JsonObject().apply {
+            add("context", if (useAndroidMusic) buildAndroidMusicContext() else buildWebRemixContext())
+            addProperty("videoId", videoId)
+            addProperty("isAudioOnly", true)
+        }
+        val reqBuilder = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .post(nextPayload.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
+        if (useAndroidMusic) {
+            reqBuilder
+                .header("X-YouTube-Client-Name", "21")
+                .header("X-YouTube-Client-Version", ANDROID_MUSIC_CLIENT_VERSION)
+                .header("User-Agent", ANDROID_MUSIC_USER_AGENT)
+        } else {
+            reqBuilder
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", YTM_CLIENT_VERSION)
+                .header("User-Agent", WEB_USER_AGENT)
+        }
+        return runCatching {
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return@use null
+                findLyricsBrowseId(root)
+            }
+        }.getOrNull()
     }
 
     // --- Tier 4: YouTube Closed Captions / Subtitles via NewPipeExtractor ---
@@ -900,6 +1130,16 @@ class LyricsRepository(
         })
     }
 
+    private fun buildAndroidMusicContext(): JsonObject = JsonObject().apply {
+        add("client", JsonObject().apply {
+            addProperty("clientName", "ANDROID_MUSIC")
+            addProperty("clientVersion", ANDROID_MUSIC_CLIENT_VERSION)
+            addProperty("androidSdkVersion", 34)
+            addProperty("hl", "en")
+            addProperty("gl", "US")
+        })
+    }
+
     private fun findLyricsBrowseId(el: JsonElement): String? {
         if (el.isJsonObject) {
             val obj = el.asJsonObject
@@ -964,6 +1204,9 @@ class LyricsRepository(
         private const val TAG = "SameBeatLyrics"
         private const val LRCLIB_USER_AGENT = "SameBeat/1.0 (https://github.com/jubayer00j/SameBeat)"
         private const val YTM_CLIENT_VERSION = "1.20250310.01.00"
+        private const val ANDROID_MUSIC_CLIENT_VERSION = "7.16.53"
+        private const val ANDROID_MUSIC_USER_AGENT =
+            "com.google.android.apps.youtube.music/7.16.53 (Linux; U; Android 14) gzip"
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
         const val DURATION_MATCH_TOLERANCE_SEC = 3L

@@ -61,6 +61,12 @@ data class SearchResults(
     val tracks: List<Track> = emptyList()
 )
 
+enum class PlaylistPrivacy(val apiValue: String, val label: String) {
+    PRIVATE("PRIVATE", "Private"),
+    UNLISTED("UNLISTED", "Unlisted"),
+    PUBLIC("PUBLIC", "Public")
+}
+
 data class ArtistChannelDetails(
     val channelId: String,
     val name: String,

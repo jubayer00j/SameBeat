@@ -195,6 +195,17 @@ fun SoloMainShellScreen(
     onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     onCreateLocalPlaylist: (String, Track?) -> Unit = { _, _ -> },
+    onCreatePlaylist: (
+        name: String,
+        description: String,
+        syncToYouTubeMusic: Boolean,
+        privacy: com.listen.samebeat.data.model.PlaylistPrivacy,
+        initialTrack: Track?,
+        onResult: (Result<Unit>) -> Unit
+    ) -> Unit = { name, _, _, _, track, onRes ->
+        onCreateLocalPlaylist(name, track)
+        onRes(Result.success(Unit))
+    },
     onRenameLocalPlaylist: (String, String) -> Unit = { _, _ -> },
     onDeleteLocalPlaylist: (String) -> Unit = {},
     onAddTrackToLocalPlaylist: (String, String, Track) -> Unit = { _, _, _ -> },
@@ -400,6 +411,9 @@ fun SoloMainShellScreen(
                     onOpenArtist = onOpenArtist,
                     onOpenPlaylist = onOpenPlaylist,
                     onCreateLocalPlaylist = { name -> onCreateLocalPlaylist(name, null) },
+                    onCreatePlaylist = { name, desc, sync, privacy, onRes ->
+                        onCreatePlaylist(name, desc, sync, privacy, null, onRes)
+                    },
                     onOpenLocalPlaylist = onOpenLocalPlaylist,
                     onRenameLocalPlaylist = onRenameLocalPlaylist,
                     onDeleteLocalPlaylist = onDeleteLocalPlaylist,
@@ -473,6 +487,9 @@ fun SoloMainShellScreen(
                 selectedTab = selectedTab,
                 hasActiveRoom = !liveRoomCode.isNullOrBlank(),
                 onSelectTab = { nextTab ->
+                    if (selectedTab == MainTab.SEARCH && nextTab != MainTab.SEARCH) {
+                        onSearchQueryChange("")
+                    }
                     if (playlistDetailState != null) onClosePlaylist()
                     if (openLocalPlaylist != null) onCloseLocalPlaylist()
                     selectedTab = nextTab
@@ -707,11 +724,12 @@ fun SoloMainShellScreen(
             com.listen.samebeat.ui.components.AddToLocalPlaylistSheet(
                 track = targetTrack,
                 localPlaylists = localPlaylists,
+                isYtMusicConnected = ytMusicStatus == YtMusicStatus.CONNECTED,
                 onAddToPlaylist = { playlistId, playlistName ->
                     onAddTrackToLocalPlaylist(playlistId, playlistName, targetTrack)
                 },
-                onCreateAndAdd = { newName ->
-                    onCreateLocalPlaylist(newName, targetTrack)
+                onCreateAndAdd = { newName, description, syncToYtm, privacy, onResult ->
+                    onCreatePlaylist(newName, description, syncToYtm, privacy, targetTrack, onResult)
                 },
                 onDismiss = { addToPlaylistTrack = null }
             )
@@ -1755,6 +1773,16 @@ private fun SoloLibraryTab(
     onOpenArtist: (Track) -> Unit = {},
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onCreateLocalPlaylist: (String) -> Unit,
+    onCreatePlaylist: (
+        name: String,
+        description: String,
+        syncToYouTubeMusic: Boolean,
+        privacy: com.listen.samebeat.data.model.PlaylistPrivacy,
+        onResult: (Result<Unit>) -> Unit
+    ) -> Unit = { name, _, _, _, onRes ->
+        onCreateLocalPlaylist(name)
+        onRes(Result.success(Unit))
+    },
     onOpenLocalPlaylist: (String) -> Unit,
     onRenameLocalPlaylist: (String, String) -> Unit,
     onDeleteLocalPlaylist: (String) -> Unit,
@@ -2283,40 +2311,179 @@ private fun SoloLibraryTab(
     }
 
     if (showCreatePlaylistDialog) {
+        val isYtmConnected = ytMusicStatus == YtMusicStatus.CONNECTED
+        var newPlaylistDesc by remember { mutableStateOf("") }
+        var syncToYtm by remember(isYtmConnected) { mutableStateOf(isYtmConnected) }
+        var privacy by remember { mutableStateOf(com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE) }
+        var isCreating by remember { mutableStateOf(false) }
+        var createError by remember { mutableStateOf<String?>(null) }
+
+        fun submitCreate() {
+            val clean = newPlaylistName.trim()
+            if (clean.isBlank() || isCreating) return
+            isCreating = true
+            createError = null
+            onCreatePlaylist(clean, newPlaylistDesc.trim(), syncToYtm && isYtmConnected, privacy) { res ->
+                isCreating = false
+                res.onSuccess {
+                    newPlaylistName = ""
+                    showCreatePlaylistDialog = false
+                }.onFailure { err ->
+                    createError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Couldn't create playlist. Try again."
+                }
+            }
+        }
+
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showCreatePlaylistDialog = false },
+            onDismissRequest = { if (!isCreating) showCreatePlaylistDialog = false },
             containerColor = SameBeatColors.SurfaceCard,
             titleContentColor = SameBeatColors.PrimaryText,
-            title = { Text("New local playlist", fontWeight = FontWeight.Bold) },
-            text = {
-                androidx.compose.material3.OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    singleLine = true,
-                    placeholder = { Text("Late Night Vibes") },
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SameBeatColors.AuroraCyan,
-                        unfocusedBorderColor = SameBeatColors.BorderSubtle,
-                        focusedTextColor = SameBeatColors.PrimaryText,
-                        unfocusedTextColor = SameBeatColors.PrimaryText
-                    )
+            title = {
+                Text(
+                    text = if (isYtmConnected) "New playlist" else "New local playlist",
+                    fontWeight = FontWeight.Bold
                 )
             },
-            confirmButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = {
-                        val clean = newPlaylistName.trim()
-                        if (clean.isNotBlank()) {
-                            onCreateLocalPlaylist(clean)
-                            showCreatePlaylistDialog = false
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = {
+                            newPlaylistName = it
+                            createError = null
+                        },
+                        singleLine = true,
+                        enabled = !isCreating,
+                        placeholder = { Text("Late Night Vibes") },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SameBeatColors.AuroraCyan,
+                            unfocusedBorderColor = SameBeatColors.BorderSubtle,
+                            focusedTextColor = SameBeatColors.PrimaryText,
+                            unfocusedTextColor = SameBeatColors.PrimaryText
+                        )
+                    )
+
+                    if (isYtmConnected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Sync to YouTube Music",
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = if (syncToYtm) "Appears in your YT Music library" else "Saves locally on this device",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = syncToYtm,
+                                onCheckedChange = { syncToYtm = it },
+                                enabled = !isCreating,
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = Color.Black,
+                                    checkedTrackColor = SameBeatColors.AuroraCyan
+                                )
+                            )
+                        }
+
+                        if (syncToYtm) {
+                            androidx.compose.material3.OutlinedTextField(
+                                value = newPlaylistDesc,
+                                onValueChange = { newPlaylistDesc = it },
+                                singleLine = true,
+                                enabled = !isCreating,
+                                placeholder = { Text("Description (optional)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SameBeatColors.AuroraCyan,
+                                    unfocusedBorderColor = SameBeatColors.BorderSubtle,
+                                    focusedTextColor = SameBeatColors.PrimaryText,
+                                    unfocusedTextColor = SameBeatColors.PrimaryText
+                                )
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.listen.samebeat.data.model.PlaylistPrivacy.entries.forEach { option ->
+                                    val selected = privacy == option
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(
+                                                if (selected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                                else SameBeatColors.ElevatedSurface
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                                RoundedCornerShape(999.dp)
+                                            )
+                                            .clickable(enabled = !isCreating) { privacy = option }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                ) {
-                    Text("Create", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.Bold)
+
+                    if (!createError.isNullOrBlank()) {
+                        Text(
+                            text = createError!!,
+                            color = Color(0xFFFB7185),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isCreating) {
+                        CircularProgressIndicator(
+                            color = SameBeatColors.AuroraCyan,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = { submitCreate() },
+                        enabled = newPlaylistName.isNotBlank() && !isCreating
+                    ) {
+                        Text(
+                            text = if (createError != null) "Retry" else "Create",
+                            color = SameBeatColors.AuroraCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { showCreatePlaylistDialog = false }) {
+                androidx.compose.material3.TextButton(
+                    onClick = { showCreatePlaylistDialog = false },
+                    enabled = !isCreating
+                ) {
                     Text("Cancel", color = SameBeatColors.SecondaryText)
                 }
             }

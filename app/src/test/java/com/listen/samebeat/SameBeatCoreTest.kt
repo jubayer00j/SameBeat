@@ -2153,4 +2153,144 @@ class SameBeatCoreTest {
         assertFalse(stripped.contains("range="))
         assertTrue(stripped.contains("c=VISIONOS"))
     }
+
+    @Test
+    fun lyricsParser_parsesAndroidMusicTimedLyricsDataAndStrictMatcherRejectsBadFallbacks() {
+        // 1) Parse ANDROID_MUSIC timedLyricsData with string & numeric cueRange timestamps
+        val timedJson = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "contents": {
+                "elementRenderer": {
+                  "newElement": {
+                    "type": {
+                      "componentType": {
+                        "model": {
+                          "timedLyricsModel": {
+                            "lyricsData": {
+                              "timedLyricsData": [
+                                {
+                                  "lyricLine": "Second line",
+                                  "cueRange": {
+                                    "startTimeMilliseconds": "18500",
+                                    "endTimeMilliseconds": "23000"
+                                  }
+                                },
+                                {
+                                  "lyricLine": "First line",
+                                  "cueRange": {
+                                    "startTimeMilliseconds": "12340",
+                                    "endTimeMilliseconds": "18000"
+                                  }
+                                },
+                                {
+                                  "lyricLine": "   ",
+                                  "cueRange": { "startTimeMilliseconds": "25000" }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val lines = com.listen.samebeat.data.lyrics.LyricsParser.parseTimedLyricsData(timedJson)
+        assertEquals(2, lines.size)
+        assertEquals(12_340L, lines[0].timeMs)
+        assertEquals("First line", lines[0].text)
+        assertEquals(18_500L, lines[1].timeMs)
+        assertEquals("Second line", lines[1].text)
+
+        // 2) Strict Auto fallback matcher: accepts exact match within ±2s
+        val matcher = com.listen.samebeat.data.lyrics.LyricsStrictMatcher
+        assertTrue(
+            matcher.isStrictMatch(
+                queryTitle = "Tum Hi Ho",
+                queryArtist = "Arijit Singh",
+                candidateTitle = "Tum Hi Ho (From \"Aashiqui 2\")",
+                candidateArtist = "Arijit Singh",
+                queryDurationSec = 262L,
+                candidateDurationSec = 264L
+            )
+        )
+        // Rejects duration mismatch > 2s (e.g. music video vs audio-only off by 5s)
+        assertFalse(
+            matcher.isStrictMatch(
+                queryTitle = "Tum Hi Ho",
+                queryArtist = "Arijit Singh",
+                candidateTitle = "Tum Hi Ho",
+                candidateArtist = "Arijit Singh",
+                queryDurationSec = 262L,
+                candidateDurationSec = 267L
+            )
+        )
+        // Rejects wrong artist even when title & duration match
+        assertFalse(
+            matcher.isStrictMatch(
+                queryTitle = "Perfect",
+                queryArtist = "Ed Sheeran",
+                candidateTitle = "Perfect",
+                candidateArtist = "One Direction",
+                queryDurationSec = 263L,
+                candidateDurationSec = 263L
+            )
+        )
+        // Rejects wrong song title
+        assertFalse(
+            matcher.isStrictMatch(
+                queryTitle = "Kesariya",
+                queryArtist = "Arijit Singh",
+                candidateTitle = "Channa Mereya",
+                candidateArtist = "Arijit Singh",
+                queryDurationSec = 268L,
+                candidateDurationSec = 268L
+            )
+        )
+    }
+
+    @Test
+    fun innerTubeCreatePlaylist_buildsPayloadAndParsesPlaylistIdResponse() {
+        val ctx = com.google.gson.JsonObject().apply {
+            add("client", com.google.gson.JsonObject().apply {
+                addProperty("clientName", "WEB_REMIX")
+            })
+        }
+        val payload = com.listen.samebeat.data.remote.InnerTubeClient.buildCreatePlaylistPayload(
+            context = ctx,
+            title = " Late Night Aurora ",
+            description = " Chill vibes ",
+            privacyStatus = com.listen.samebeat.data.model.PlaylistPrivacy.UNLISTED,
+            videoIds = listOf("vid1", "vid2", "vid1")
+        )
+        assertEquals("Late Night Aurora", payload.get("title").asString)
+        assertEquals("Chill vibes", payload.get("description").asString)
+        assertEquals("UNLISTED", payload.get("privacyStatus").asString)
+        assertEquals(2, payload.getAsJsonArray("videoIds").size())
+        assertEquals("vid1", payload.getAsJsonArray("videoIds").get(0).asString)
+        assertEquals("vid2", payload.getAsJsonArray("videoIds").get(1).asString)
+
+        // Direct playlistId response
+        val directResp = com.google.gson.JsonParser.parseString(
+            """{ "playlistId": "PLabc123XYZ" }"""
+        ).asJsonObject
+        assertEquals(
+            "PLabc123XYZ",
+            com.listen.samebeat.data.remote.InnerTubeClient.parseCreatePlaylistResponse(directResp)
+        )
+
+        // Nested browseEndpoint response (VLPL...)
+        val nestedResp = com.google.gson.JsonParser.parseString(
+            """{ "actions": [ { "navigateAction": { "endpoint": { "browseEndpoint": { "browseId": "VLPLnested999" } } } } ] }"""
+        ).asJsonObject
+        assertEquals(
+            "PLnested999",
+            com.listen.samebeat.data.remote.InnerTubeClient.parseCreatePlaylistResponse(nestedResp)
+        )
+    }
 }

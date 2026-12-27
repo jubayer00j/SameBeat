@@ -322,6 +322,52 @@ class InnerTubeClient(
     }
 
     /**
+     * Creates a new YouTube Music playlist via InnerTube `WEB_REMIX` `playlist/create`
+     * using the user's private on-device cookies + `SAPISIDHASH`.
+     */
+    suspend fun createPlaylist(
+        title: String,
+        description: String = "",
+        privacyStatus: com.listen.samebeat.data.model.PlaylistPrivacy = com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE,
+        videoIds: List<String> = emptyList()
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Playlist title cannot be empty"))
+        }
+        val creds = cookieStore.getCredentials()
+            ?: return@withContext Result.failure(AuthExpiredException("Connect YouTube Music in Settings first."))
+        ensureWebRemixBootstrap(creds.rawCookieHeader)
+        try {
+            val payload = buildCreatePlaylistPayload(
+                context = buildInnerTubeContext(),
+                title = cleanTitle,
+                description = description.trim(),
+                privacyStatus = privacyStatus,
+                videoIds = videoIds
+            )
+            val responseJson = postInnerTube(
+                endpoint = "https://music.youtube.com/youtubei/v1/playlist/create?prettyPrint=false",
+                operationLabel = "playlist/create($cleanTitle)",
+                payload = payload,
+                cookieHeader = creds.rawCookieHeader,
+                sapisid = creds.sapisid,
+                requireAuthenticated = true
+            )
+            val playlistId = parseCreatePlaylistResponse(responseJson)
+                ?: return@withContext Result.failure(
+                    IllegalStateException("YouTube Music did not return a playlist ID.")
+                )
+            Result.success(playlistId)
+        } catch (e: AuthExpiredException) {
+            cookieStore.markExpired()
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Removes a like on the signed-in user's YouTube Music account (`POST youtubei/v1/like/removelike`).
      */
     suspend fun unlikeTrack(videoId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1153,6 +1199,47 @@ class InnerTubeClient(
                     ?.get("browseId")?.asString.orEmpty()
                 if (browseId.startsWith("UC")) {
                     found = browseId
+                }
+            }
+            return found
+        }
+
+        fun buildCreatePlaylistPayload(
+            context: JsonObject,
+            title: String,
+            description: String = "",
+            privacyStatus: com.listen.samebeat.data.model.PlaylistPrivacy = com.listen.samebeat.data.model.PlaylistPrivacy.PRIVATE,
+            videoIds: List<String> = emptyList()
+        ): JsonObject = JsonObject().apply {
+            add("context", context)
+            addProperty("title", title.trim())
+            addProperty("privacyStatus", privacyStatus.apiValue)
+            if (description.isNotBlank()) {
+                addProperty("description", description.trim())
+            }
+            val cleanIds = videoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleanIds.isNotEmpty()) {
+                add("videoIds", com.google.gson.JsonArray().apply {
+                    cleanIds.forEach { add(it) }
+                })
+            }
+        }
+
+        fun parseCreatePlaylistResponse(root: JsonObject): String? {
+            val direct = root.get("playlistId")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            if (!direct.isNullOrBlank()) return direct
+            var found: String? = null
+            walkJson(root) { obj ->
+                if (found != null) return@walkJson
+                val pid = obj.get("playlistId")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                if (!pid.isNullOrBlank()) {
+                    found = pid
+                    return@walkJson
+                }
+                val browseId = obj.getAsJsonObject("browseEndpoint")?.get("browseId")
+                    ?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                if (!browseId.isNullOrBlank() && (browseId.startsWith("VLPL") || browseId.startsWith("PL"))) {
+                    found = browseId.removePrefix("VL")
                 }
             }
             return found
