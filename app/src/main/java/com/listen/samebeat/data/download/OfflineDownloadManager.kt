@@ -18,6 +18,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -341,6 +346,84 @@ object DownloadOriginPolicy {
 }
 
 /**
+ * Snapshot of verified offline-download badge IDs computed strictly off the main thread.
+ */
+data class DownloadBadgeState(
+    val completedIds: Set<String> = emptySet(),
+    val downloadingIds: Set<String> = emptySet()
+)
+
+/**
+ * Caches file-readability checks keyed by (videoId, localPath, sizeBytes, downloadedAt) so
+ * frequent download progress ticks never re-stat unchanged completed files on SD/internal storage.
+ */
+class DownloadBadgeStateCache {
+    private data class CacheKey(
+        val localPath: String,
+        val sizeBytes: Long,
+        val downloadedAt: Long
+    )
+
+    private val readabilityByTrack = ConcurrentHashMap<String, Pair<CacheKey, Boolean>>()
+
+    fun computeBadgeState(
+        downloads: List<DownloadedTrackEntity>,
+        checkFileReadable: (String) -> Boolean
+    ): DownloadBadgeState {
+        val activeTrackIds = HashSet<String>(downloads.size)
+        val completed = HashSet<String>()
+        val downloading = HashSet<String>()
+
+        downloads.forEach { entity ->
+            activeTrackIds.add(entity.videoId)
+            when (entity.status) {
+                DownloadStatus.DOWNLOADING -> {
+                    readabilityByTrack.remove(entity.videoId)
+                    downloading.add(entity.videoId)
+                }
+                DownloadStatus.COMPLETED -> {
+                    val key = CacheKey(
+                        localPath = entity.localPath,
+                        sizeBytes = entity.sizeBytes,
+                        downloadedAt = entity.downloadedAt
+                    )
+                    val cached = readabilityByTrack[entity.videoId]
+                    val isReadable = if (cached != null && cached.first == key) {
+                        cached.second
+                    } else {
+                        val verified = entity.localPath.isNotBlank() && checkFileReadable(entity.localPath)
+                        readabilityByTrack[entity.videoId] = key to verified
+                        verified
+                    }
+                    if (isReadable) {
+                        completed.add(entity.videoId)
+                    }
+                }
+                else -> {
+                    readabilityByTrack.remove(entity.videoId)
+                }
+            }
+        }
+
+        // Drop cache entries for deleted/pruned tracks
+        readabilityByTrack.keys.retainAll(activeTrackIds)
+
+        return DownloadBadgeState(
+            completedIds = completed,
+            downloadingIds = downloading
+        )
+    }
+
+    fun invalidate(videoId: String) {
+        readabilityByTrack.remove(videoId)
+    }
+
+    fun clear() {
+        readabilityByTrack.clear()
+    }
+}
+
+/**
  * Manages offline audio downloads to either Internal app storage or External SD Card
  * via `ContextCompat.getExternalFilesDirs(context, null)` — zero extra runtime permissions
  * required on Android 8.1+ (API 26) through Android 15+.
@@ -379,7 +462,18 @@ class OfflineDownloadManager(
         .followSslRedirects(true)
         .build()
 
+    private val badgeStateCache = DownloadBadgeStateCache()
+
     val downloadsFlow: Flow<List<DownloadedTrackEntity>> = downloadedTrackDao.observeAll()
+
+    /**
+     * Live badge state computed strictly on [Dispatchers.IO] with cached file readability checks
+     * so recomposition and download progress ticks never perform disk I/O on the main thread.
+     */
+    val badgeStateFlow: StateFlow<DownloadBadgeState> = downloadsFlow
+        .map { list -> badgeStateCache.computeBadgeState(list, ::isLocalFileReadable) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(scope, SharingStarted.Eagerly, DownloadBadgeState())
 
     init {
         scope.launch {

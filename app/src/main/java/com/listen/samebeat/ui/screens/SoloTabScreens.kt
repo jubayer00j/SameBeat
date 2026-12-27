@@ -2204,7 +2204,7 @@ private fun SoloLibraryTab(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         downloadedTracks.forEach { dl ->
                             androidx.compose.runtime.key(dl.videoId) {
-                                val readable = isLocalFileReadable(dl.localPath)
+                                val readable = dl.videoId in completedDownloadIds
                                 val sdUnavailable = com.listen.samebeat.data.download.DownloadStorageHelper
                                     .isSdCardTrackUnavailable(dl, readable)
                                 val dismissState = rememberSwipeToDismissBoxState(
