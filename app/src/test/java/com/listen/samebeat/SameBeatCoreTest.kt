@@ -3768,4 +3768,177 @@ class SameBeatCoreTest {
         assertFalse(ownMsg.isEdited)
         assertTrue(ownMsg.copy(editedAtMs = 1_700_000_123_000L).isEdited)
     }
+
+    @Test
+    fun hiddenWebView_classifiesAudioAndMuxedFallback_extractsDiagnosticParamsAndNormalizes() {
+        val resolver = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver
+        val kind = com.listen.samebeat.data.stream.GoogleVideoKind.values()
+        assertTrue(kind.isNotEmpty())
+
+        // High-bitrate audio -> immediate capture
+        val itag140 = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&c=MWEB&sig=SECRET_SIG&range=0-65535&rn=1&rbuf=0&ump=1&srfvp=1&alr=yes&pot=POT1&n=N1"
+        assertEquals(com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_HIGH, resolver.classifyGoogleVideoUrl(itag140))
+        assertTrue(resolver.isAudioGoogleVideoUrl(itag140))
+        assertTrue(resolver.isPlayableGoogleVideoUrl(itag140))
+        val params140 = resolver.extractDiagnosticParams(itag140)
+        assertEquals("140", params140.itag)
+        assertEquals("audio/mp4", params140.mime)
+        assertEquals("MWEB", params140.clientParam)
+        assertTrue(params140.hasSig)
+        assertTrue(params140.isUmp)
+        assertFalse(params140.isSabr)
+        val summary140 = params140.toConciseSummary()
+        assertEquals("itag=140,mime=audio/mp4,c=MWEB,hasSig=true,ump=1", summary140)
+        assertFalse("Must never leak signature value", summary140.contains("SECRET_SIG"))
+
+        // Cleaned URL strips transient range/rn/rbuf/ump/srfvp/alr while preserving sig/pot/n/itag/mime/c
+        assertEquals(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&c=MWEB&sig=SECRET_SIG&pot=POT1&n=N1",
+            resolver.cleanInterceptedGoogleVideoUrl(itag140)
+        )
+
+        // Low-bitrate audio itags -> AUDIO_LOW (short grace window to prefer 140/251 if arriving)
+        for (lowItag in listOf("250", "249", "139")) {
+            val url = "https://rr2---sn-xyz.googlevideo.com/videoplayback?itag=$lowItag&mime=audio%2Fwebm&c=WEB"
+            assertEquals(
+                "Expected AUDIO_LOW for itag=$lowItag",
+                com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_LOW,
+                resolver.classifyGoogleVideoUrl(url)
+            )
+            assertTrue(resolver.isAudioGoogleVideoUrl(url))
+            assertTrue(resolver.isPlayableGoogleVideoUrl(url))
+        }
+
+        // Opus 251 -> AUDIO_HIGH
+        val itag251 = "https://rr2---sn-xyz.googlevideo.com/videoplayback?itag=251&c=WEB_REMIX&lsig=LSIGVAL"
+        assertEquals(com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_HIGH, resolver.classifyGoogleVideoUrl(itag251))
+        assertTrue(resolver.extractDiagnosticParams(itag251).hasSig)
+
+        // Muxed MP4 (itag 18/22 used by m.youtube.com) -> MUXED_FALLBACK (playable, not pure audio)
+        val itag18 = "https://rr3---sn-abc.googlevideo.com/videoplayback?itag=18&mime=video%2Fmp4&c=MWEB&sig=S"
+        assertEquals(com.listen.samebeat.data.stream.GoogleVideoKind.MUXED_FALLBACK, resolver.classifyGoogleVideoUrl(itag18))
+        assertFalse(resolver.isAudioGoogleVideoUrl(itag18))
+        assertTrue(resolver.isPlayableGoogleVideoUrl(itag18))
+
+        // Video-only (137/248) and SABR without itag/mime -> ignored for capture
+        val itag137 = "https://rr3---sn-abc.googlevideo.com/videoplayback?itag=137&mime=video%2Fmp4&c=MWEB"
+        assertEquals(com.listen.samebeat.data.stream.GoogleVideoKind.VIDEO_ONLY, resolver.classifyGoogleVideoUrl(itag137))
+        assertFalse(resolver.isPlayableGoogleVideoUrl(itag137))
+
+        val sabrOnly = "https://rr3---sn-abc.googlevideo.com/videoplayback?c=MWEB&sabr=1&sig=X"
+        assertEquals(com.listen.samebeat.data.stream.GoogleVideoKind.OTHER, resolver.classifyGoogleVideoUrl(sabrOnly))
+        assertTrue(resolver.extractDiagnosticParams(sabrOnly).isSabr)
+
+        // Path-style googlevideo URL & stray '%' resilience
+        val pathStyle = "https://rr4---sn-abc.googlevideo.com/videoplayback/id/xyz/itag/140/mime/audio%2Fmp4/c/MWEB/lsig/ABC100%ZZ"
+        assertEquals(com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_HIGH, resolver.classifyGoogleVideoUrl(pathStyle))
+        assertEquals("audio/mp4", resolver.extractDiagnosticParams(pathStyle).mime)
+        assertEquals("MWEB", resolver.extractDiagnosticParams(pathStyle).clientParam)
+        assertTrue(resolver.extractDiagnosticParams(pathStyle).hasSig)
+
+        // Grace-window candidate priority: AUDIO_HIGH > AUDIO_LOW > MUXED_FALLBACK
+        assertTrue(resolver.shouldReplaceCandidate(null, com.listen.samebeat.data.stream.GoogleVideoKind.MUXED_FALLBACK))
+        assertTrue(
+            resolver.shouldReplaceCandidate(
+                com.listen.samebeat.data.stream.GoogleVideoKind.MUXED_FALLBACK,
+                com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_LOW
+            )
+        )
+        assertTrue(
+            resolver.shouldReplaceCandidate(
+                com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_LOW,
+                com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_HIGH
+            )
+        )
+        assertFalse(
+            resolver.shouldReplaceCandidate(
+                com.listen.samebeat.data.stream.GoogleVideoKind.AUDIO_LOW,
+                com.listen.samebeat.data.stream.GoogleVideoKind.MUXED_FALLBACK
+            )
+        )
+
+        // Timeout diagnostics include captured gv param summaries
+        val diag = resolver.formatTimeoutDiagnostics(
+            pageLoaded = true,
+            totalGoogleVideoSeen = 2,
+            mediaElementFound = true,
+            currentUrl = "https://m.youtube.com/watch?v=abc",
+            pageTitle = "Heat Waves - YouTube",
+            gvParams = listOf(summary140, resolver.extractDiagnosticParams(sabrOnly).toConciseSummary())
+        )
+        assertTrue(diag.contains("gv=2[itag=140,mime=audio/mp4,c=MWEB,hasSig=true,ump=1; itag=-,mime=-,c=MWEB,hasSig=true,sabr=1]"))
+    }
+
+    @Test
+    fun streamExtractor_botCheckDetectionAndAuthenticatedFallbackOrdering() {
+        // Bot-block / LOGIN_REQUIRED classification
+        assertTrue(
+            YouTubeStreamExtractor.isBotCheckOrLoginRequired(
+                "LOGIN_REQUIRED \"Sign in to confirm that you're not a bot\""
+            )
+        )
+        assertTrue(
+            YouTubeStreamExtractor.isBotCheckOrLoginRequired("Sign in to confirm you're not a bot")
+        )
+        assertFalse(YouTubeStreamExtractor.isBotCheckOrLoginRequired("ciphered (4)"))
+        assertFalse(YouTubeStreamExtractor.isBotCheckOrLoginRequired("HTTP 404"))
+
+        // Authenticated fallback clients include ANDROID_MUSIC and WEB_REMIX only
+        assertEquals(
+            setOf(StreamClientId.ANDROID_MUSIC, StreamClientId.WEB_REMIX),
+            YouTubeStreamExtractor.AUTHENTICATED_FALLBACK_CLIENTS
+        )
+        assertEquals(5_000L, YouTubeStreamExtractor.BOT_BLOCK_COOLDOWN_MS)
+
+        // With local cookies (no bot-block yet): ANDROID_MUSIC inserted before WEB_REMIX
+        assertEquals(
+            listOf(
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = null,
+                hasAuthCookies = true,
+                preferAuthenticatedFallback = false
+            )
+        )
+
+        // On LOGIN_REQUIRED / bot-block with local cookies: authenticated fallbacks jump to front
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = null,
+                hasAuthCookies = true,
+                preferAuthenticatedFallback = true
+            )
+        )
+
+        // Dynamic promotion after NEWPIPE_WEB fails mid-plan leaves ANDROID_VR behind auth clients
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.promoteAuthenticatedClients(
+                listOf(
+                    StreamClientId.ANDROID_VR,
+                    StreamClientId.ANDROID_MUSIC,
+                    StreamClientId.WEB_REMIX,
+                    StreamClientId.WEBVIEW_INTERCEPT
+                )
+            )
+        )
+    }
 }
+
