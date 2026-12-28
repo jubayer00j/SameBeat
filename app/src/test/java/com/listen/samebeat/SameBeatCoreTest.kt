@@ -3586,5 +3586,186 @@ class SameBeatCoreTest {
         assertEquals("", m1.replyToText)
         assertNull(m1.sharedTrack)
     }
-}
 
+    @Test
+    fun roomAutoplayPolicy_onlyHostFetchesWhenQueueEmptyAndAutoplayOn() {
+        assertTrue(
+            com.listen.samebeat.playback.RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = true,
+                autoplayEnabled = true,
+                queueIsEmpty = true,
+                repeatMode = com.listen.samebeat.data.model.RepeatMode.OFF,
+                currentTrackId = "trackA",
+                lastSeedTrackId = null
+            )
+        )
+        // Non-host member NEVER fetches related tracks
+        assertFalse(
+            com.listen.samebeat.playback.RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = false,
+                autoplayEnabled = true,
+                queueIsEmpty = true,
+                currentTrackId = "trackA"
+            )
+        )
+        // Autoplay OFF -> never fetch
+        assertFalse(
+            com.listen.samebeat.playback.RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = true,
+                autoplayEnabled = false,
+                queueIsEmpty = true,
+                currentTrackId = "trackA"
+            )
+        )
+        // Queue not empty -> never fetch
+        assertFalse(
+            com.listen.samebeat.playback.RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = true,
+                autoplayEnabled = true,
+                queueIsEmpty = false,
+                currentTrackId = "trackA"
+            )
+        )
+        // Repeat ON -> never fetch
+        assertFalse(
+            com.listen.samebeat.playback.RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = true,
+                autoplayEnabled = true,
+                queueIsEmpty = true,
+                repeatMode = com.listen.samebeat.data.model.RepeatMode.TRACK,
+                currentTrackId = "trackA"
+            )
+        )
+        // Same seed already attempted -> prevent duplicate loop
+        assertFalse(
+            com.listen.samebeat.playback.RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = true,
+                autoplayEnabled = true,
+                queueIsEmpty = true,
+                currentTrackId = "trackA",
+                lastSeedTrackId = "trackA"
+            )
+        )
+    }
+
+    @Test
+    fun notificationUnreadPolicy_persistedTopIdControlsDot() {
+        val ids = listOf("n3", "n2", "n1")
+        // First-ever load before opening panel -> unread
+        assertTrue(com.listen.samebeat.data.local.NotificationUnreadPolicy.computeHasUnread(ids, null))
+        assertEquals(setOf("n3", "n2", "n1"), com.listen.samebeat.data.local.NotificationUnreadPolicy.newItemIds(ids, null))
+
+        // After opening panel, persisted top ID is "n3" -> restart with same list has NO dot
+        assertFalse(com.listen.samebeat.data.local.NotificationUnreadPolicy.computeHasUnread(ids, "n3"))
+        assertTrue(com.listen.samebeat.data.local.NotificationUnreadPolicy.newItemIds(ids, "n3").isEmpty())
+
+        // New notification "n4" arrives -> dot shows and only "n4" is marked new
+        val updated = listOf("n4", "n3", "n2", "n1")
+        assertTrue(com.listen.samebeat.data.local.NotificationUnreadPolicy.computeHasUnread(updated, "n3"))
+        assertEquals(setOf("n4"), com.listen.samebeat.data.local.NotificationUnreadPolicy.newItemIds(updated, "n3"))
+
+        // Empty list -> never unread
+        assertFalse(com.listen.samebeat.data.local.NotificationUnreadPolicy.computeHasUnread(emptyList(), null))
+    }
+
+    @Test
+    fun searchNoiseFilter_usesWordBoundariesNotSubstrings() {
+        // Substring false positives must NOT match "cover"
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.containsNoiseToken("Discovery", "cover"))
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.containsNoiseToken("Recover", "cover"))
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.containsNoiseToken("Uncovered Secrets", "cover"))
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.hasNoiseKeyword("Discovery"))
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.hasNoiseKeyword("Recover"))
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.hasNoiseKeyword("Uncovered"))
+
+        // Real noise tokens & multi-word phrases MUST match
+        assertTrue(com.listen.samebeat.data.remote.SearchRankingEngine.hasNoiseKeyword("Blinding Lights (Cover)"))
+        assertTrue(com.listen.samebeat.data.remote.SearchRankingEngine.hasNoiseKeyword("Kesariya - Slowed + Reverb"))
+        assertTrue(com.listen.samebeat.data.remote.SearchRankingEngine.hasNoiseKeyword("Night Dancer Sped Up"))
+        assertTrue(com.listen.samebeat.data.remote.SearchRankingEngine.containsNoiseToken("Song 8D Audio Mix", "8d audio"))
+        assertFalse(com.listen.samebeat.data.remote.SearchRankingEngine.containsNoiseToken("Song Up Sped", "sped up"))
+
+        // Ranking check: "Discovery" must NOT be demoted below a real "(Cover)" version
+        val discoveryTrack = com.listen.samebeat.data.model.Track("t1", "Discovery", "Daft Punk", "", 200_000L)
+        val coverTrack = com.listen.samebeat.data.model.Track("t2", "Discovery (Cover)", "Random Singer", "", 200_000L)
+        val ranked = com.listen.samebeat.data.remote.SearchRankingEngine.rankTracksForQuery(
+            tracks = listOf(coverTrack, discoveryTrack),
+            query = "Discovery"
+        )
+        assertEquals("t1", ranked.first().id)
+
+        // Explicit "cover" query boosts the cover version
+        val explicitCoverRanked = com.listen.samebeat.data.remote.SearchRankingEngine.rankTracksForQuery(
+            tracks = listOf(discoveryTrack, coverTrack),
+            query = "Discovery cover"
+        )
+        assertEquals("t2", explicitCoverRanked.first().id)
+
+        // "Recover" stays above "Recover (Slowed + Reverb)" for plain query
+        val recoverTrack = com.listen.samebeat.data.model.Track("r1", "Recover", "Natasha", "", 190_000L)
+        val recoverSlowed = com.listen.samebeat.data.model.Track("r2", "Recover - Slowed + Reverb", "Editz", "", 190_000L)
+        val recoverRanked = com.listen.samebeat.data.remote.SearchRankingEngine.rankTracksForQuery(
+            tracks = listOf(recoverSlowed, recoverTrack),
+            query = "Recover"
+        )
+        assertEquals("r1", recoverRanked.first().id)
+    }
+
+    @Test
+    fun chatValidation_enforces1000CharacterLimit() {
+        assertTrue(com.listen.samebeat.data.model.ChatValidation.validate("   ") is com.listen.samebeat.data.model.ChatValidation.Result.Empty)
+        assertTrue(
+            com.listen.samebeat.data.model.ChatValidation.validate("", hasSharedTrack = true)
+                is com.listen.samebeat.data.model.ChatValidation.Result.Valid
+        )
+        val exact1000 = "a".repeat(1000)
+        assertTrue(
+            com.listen.samebeat.data.model.ChatValidation.validate(exact1000)
+                is com.listen.samebeat.data.model.ChatValidation.Result.Valid
+        )
+        val tooLong = "a".repeat(1001)
+        val res = com.listen.samebeat.data.model.ChatValidation.validate(tooLong)
+        assertTrue(res is com.listen.samebeat.data.model.ChatValidation.Result.TooLong)
+        assertEquals(1001, (res as com.listen.samebeat.data.model.ChatValidation.Result.TooLong).length)
+    }
+
+    @Test
+    fun chatPermissions_senderOnlyEditAndDeleteForEveryone_deleteForMeLocalFilter() {
+        val ownMsg = com.listen.samebeat.data.model.ChatMessage(
+            id = "m_own", senderUid = "user1", senderName = "maya", text = "Hello"
+        )
+        val otherMsg = com.listen.samebeat.data.model.ChatMessage(
+            id = "m_other", senderUid = "user2", senderName = "rafi", text = "Hi there"
+        )
+        val failedOwn = ownMsg.copy(id = "m_fail", sendStatus = com.listen.samebeat.data.model.ChatSendStatus.FAILED)
+        val sysMsg = com.listen.samebeat.data.model.ChatMessage(
+            id = "m_sys", senderUid = "system", text = "@rafi joined", isSystemEvent = true
+        )
+
+        // Sender CAN edit and delete-for-everyone own sent message
+        assertTrue(com.listen.samebeat.data.model.ChatPermissions.canEdit(ownMsg, "user1"))
+        assertTrue(com.listen.samebeat.data.model.ChatPermissions.canDeleteForEveryone(ownMsg, "user1"))
+        assertTrue(com.listen.samebeat.data.model.ChatPermissions.canDeleteForMe(ownMsg))
+
+        // Nobody else (including host) can edit or delete-for-everyone another user's message
+        assertFalse(com.listen.samebeat.data.model.ChatPermissions.canEdit(otherMsg, "user1"))
+        assertFalse(com.listen.samebeat.data.model.ChatPermissions.canDeleteForEveryone(otherMsg, "user1"))
+        // Anyone CAN delete-for-me another user's message
+        assertTrue(com.listen.samebeat.data.model.ChatPermissions.canDeleteForMe(otherMsg))
+
+        // Failed / system messages cannot be edited or deleted-for-everyone remotely
+        assertFalse(com.listen.samebeat.data.model.ChatPermissions.canEdit(failedOwn, "user1"))
+        assertFalse(com.listen.samebeat.data.model.ChatPermissions.canDeleteForEveryone(failedOwn, "user1"))
+        assertFalse(com.listen.samebeat.data.model.ChatPermissions.canDeleteForMe(sysMsg))
+
+        // Local delete-for-me filtering removes only hidden IDs
+        val visible = com.listen.samebeat.data.model.ChatHelpers.filterHidden(
+            messages = listOf(ownMsg, otherMsg, sysMsg),
+            hiddenIds = setOf("m_other")
+        )
+        assertEquals(listOf("m_own", "m_sys"), visible.map { it.id })
+        // Edited indicator check
+        assertFalse(ownMsg.isEdited)
+        assertTrue(ownMsg.copy(editedAtMs = 1_700_000_123_000L).isEdited)
+    }
+}
