@@ -106,6 +106,8 @@ import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.ChatPermissions
 import com.listen.samebeat.data.model.ChatSendStatus
 import com.listen.samebeat.data.model.ChatValidation
+import com.listen.samebeat.data.model.EmojiMessageSize
+import com.listen.samebeat.data.model.EmojiSizingHelper
 import com.listen.samebeat.data.model.GroupedChatMessage
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
@@ -1068,87 +1070,140 @@ private fun GroupedChatBubbleItem(
                         onQueue = { onQueueSharedTrack(sharedTrack) }
                     )
                 } else {
-                    val bubbleBgModifier = if (isOwn) {
-                        Modifier
-                            .clip(bubbleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF0A242B), Color(0xFF0E2F36))
-                                )
-                            )
-                            .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.35f), bubbleShape)
-                    } else {
-                        Modifier
-                            .clip(bubbleShape)
-                            .background(SameBeatColors.SurfaceCard)
-                            .border(1.dp, SameBeatColors.BorderSubtle, bubbleShape)
+                    val hasQuotedReply = msg.replyToText.isNotBlank()
+                    val emojiSize = remember(msg.text, hasQuotedReply) {
+                        if (hasQuotedReply) EmojiMessageSize.NORMAL
+                        else EmojiSizingHelper.classify(msg.text)
                     }
+                    val showMetaFooter = grouped.isLastInGroup || isOwn || msg.isEdited || msg.sendStatus != ChatSendStatus.SENT
 
-                    Column(
-                        modifier = bubbleBgModifier
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = onLongPress,
-                                onDoubleClick = onDoubleTap
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (!msg.replyToText.isNullOrBlank()) {
-                            InlineQuotedReplyBlock(
-                                author = msg.replyToAuthor.orEmpty(),
-                                text = msg.replyToText,
-                                onClick = { msg.replyToId?.let(onQuoteClick) }
-                            )
-                        }
-
-                        Text(
-                            text = msg.text,
-                            color = SameBeatColors.PrimaryText,
-                            fontSize = 14.5.sp,
-                            lineHeight = 20.sp
-                        )
-
-                        if (grouped.isLastInGroup || isOwn || msg.isEdited || msg.sendStatus != ChatSendStatus.SENT) {
-                            Row(
-                                modifier = Modifier.align(Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (msg.isEdited) {
-                                    Text(
-                                        text = "edited",
-                                        color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.65f)
-                                        else SameBeatColors.SecondaryText.copy(alpha = 0.7f),
-                                        fontSize = 10.sp
-                                    )
-                                }
+                    @Composable
+                    fun MessageMetaRow() {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (msg.isEdited) {
                                 Text(
-                                    text = formatChatTime(msg.timestampMs),
-                                    color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.72f)
-                                    else SameBeatColors.SecondaryText.copy(alpha = 0.75f),
+                                    text = "edited",
+                                    color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.65f)
+                                    else SameBeatColors.SecondaryText.copy(alpha = 0.7f),
                                     fontSize = 10.sp
                                 )
-                                if (isOwn) {
-                                    when (msg.sendStatus) {
-                                        ChatSendStatus.SENT -> Icon(
-                                            imageVector = Icons.Rounded.DoneAll,
-                                            contentDescription = null,
-                                            tint = SameBeatColors.AuroraCyan,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        ChatSendStatus.SENDING -> Text(
-                                            text = "sending…",
-                                            color = SameBeatColors.SecondaryText,
-                                            fontSize = 9.5.sp
-                                        )
-                                        ChatSendStatus.FAILED -> Icon(
-                                            imageVector = Icons.Rounded.ErrorOutline,
-                                            contentDescription = "Failed to send",
-                                            tint = SameBeatColors.DangerCoral,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
+                            }
+                            Text(
+                                text = formatChatTime(msg.timestampMs),
+                                color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.72f)
+                                else SameBeatColors.SecondaryText.copy(alpha = 0.75f),
+                                fontSize = 10.sp
+                            )
+                            if (isOwn) {
+                                when (msg.sendStatus) {
+                                    ChatSendStatus.SENT -> Icon(
+                                        imageVector = Icons.Rounded.DoneAll,
+                                        contentDescription = null,
+                                        tint = SameBeatColors.AuroraCyan,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    ChatSendStatus.SENDING -> Text(
+                                        text = "sending…",
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 9.5.sp
+                                    )
+                                    ChatSendStatus.FAILED -> Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = "Failed to send",
+                                        tint = SameBeatColors.DangerCoral,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (emojiSize == EmojiMessageSize.JUMBO) {
+                        // 1 emoji only: floating transparent (NO bubble background) + frosted meta pill underneath
+                        Column(
+                            horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = onLongPress,
+                                    onDoubleClick = onDoubleTap
+                                )
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = msg.text.trim(),
+                                fontSize = EmojiSizingHelper.JUMBO_FONT_SP.sp,
+                                lineHeight = 56.sp,
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
+                            if (showMetaFooter) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(SameBeatColors.SurfaceCard.copy(alpha = 0.86f))
+                                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    MessageMetaRow()
+                                }
+                            }
+                        }
+                    } else {
+                        val bubbleBgModifier = if (isOwn) {
+                            Modifier
+                                .clip(bubbleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0A242B), Color(0xFF0E2F36))
+                                    )
+                                )
+                                .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.35f), bubbleShape)
+                        } else {
+                            Modifier
+                                .clip(bubbleShape)
+                                .background(SameBeatColors.SurfaceCard)
+                                .border(1.dp, SameBeatColors.BorderSubtle, bubbleShape)
+                        }
+
+                        val (fontSizeSp, lineHeightSp, padH, padV) = when (emojiSize) {
+                            EmojiMessageSize.LARGE -> arrayOf(EmojiSizingHelper.LARGE_FONT_SP, 44f, 14f, 10f)
+                            EmojiMessageSize.MEDIUM -> arrayOf(EmojiSizingHelper.MEDIUM_FONT_SP, 36f, 12f, 9f)
+                            else -> arrayOf(14.5f, 20f, 12f, 8f)
+                        }
+
+                        Column(
+                            modifier = bubbleBgModifier
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = onLongPress,
+                                    onDoubleClick = onDoubleTap
+                                )
+                                .padding(horizontal = padH.dp, vertical = padV.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (hasQuotedReply) {
+                                InlineQuotedReplyBlock(
+                                    author = msg.replyToAuthor,
+                                    text = msg.replyToText,
+                                    onClick = { onQuoteClick(msg.replyToId) }
+                                )
+                            }
+
+                            Text(
+                                text = if (emojiSize != EmojiMessageSize.NORMAL) msg.text.trim() else msg.text,
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = fontSizeSp.sp,
+                                lineHeight = lineHeightSp.sp
+                            )
+
+                            if (showMetaFooter) {
+                                Box(modifier = Modifier.align(Alignment.End)) {
+                                    MessageMetaRow()
                                 }
                             }
                         }

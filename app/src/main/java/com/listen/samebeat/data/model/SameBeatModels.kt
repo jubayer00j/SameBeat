@@ -257,6 +257,163 @@ object ChatPermissions {
     fun canDeleteForMe(message: ChatMessage): Boolean = !message.isSystemEvent
 }
 
+enum class EmojiMessageSize {
+    JUMBO,  // 1 emoji only -> 46.sp, floating transparent (no bubble)
+    LARGE,  // 2 emojis only -> 34.sp inside normal bubble
+    MEDIUM, // 3 emojis only -> 28.sp inside normal bubble
+    NORMAL  // 4+ emojis or mixed/text -> standard chat text size
+}
+
+/**
+ * Lightweight pure helper (API 26+ built-in `java.text.BreakIterator`, zero extra deps)
+ * for WhatsApp-style dynamic sizing of emoji-only Room Chat messages.
+ */
+object EmojiSizingHelper {
+    const val JUMBO_FONT_SP = 46f
+    const val LARGE_FONT_SP = 34f
+    const val MEDIUM_FONT_SP = 28f
+
+    private const val ZWJ = 0x200D
+    private const val VS15 = 0xFE0E
+    private const val VS16 = 0xFE0F
+    private const val KEYCAP = 0x20E3
+
+    private val EXTRA_EMOJI_CODE_POINTS = setOf(
+        0x203C, 0x2049, 0x2139,
+        0x2194, 0x2195, 0x2196, 0x2197, 0x2198, 0x2199,
+        0x21A9, 0x21AA,
+        0x231A, 0x231B, 0x2328, 0x23CF,
+        0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23ED, 0x23EE, 0x23EF,
+        0x23F0, 0x23F1, 0x23F2, 0x23F3, 0x23F8, 0x23F9, 0x23FA,
+        0x24C2,
+        0x25AA, 0x25AB, 0x25B6, 0x25C0,
+        0x25FB, 0x25FC, 0x25FD, 0x25FE,
+        0x2934, 0x2935,
+        0x2B05, 0x2B06, 0x2B07, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55,
+        0x3030, 0x303D, 0x3297, 0x3299
+    )
+
+    fun classify(text: String): EmojiMessageSize {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return EmojiMessageSize.NORMAL
+        val clusters = splitGraphemeClusters(trimmed)
+            .filter { cluster -> !cluster.all { it.isWhitespace() } }
+        if (clusters.isEmpty() || clusters.size > 3) return EmojiMessageSize.NORMAL
+        if (clusters.any { !isEmojiCluster(it) }) return EmojiMessageSize.NORMAL
+        return when (clusters.size) {
+            1 -> EmojiMessageSize.JUMBO
+            2 -> EmojiMessageSize.LARGE
+            3 -> EmojiMessageSize.MEDIUM
+            else -> EmojiMessageSize.NORMAL
+        }
+    }
+
+    /**
+     * Counts grapheme clusters using `BreakIterator.getCharacterInstance()` and merges
+     * ZWJ sequences, variation selectors, skin tones, keycaps, tag sequences, and regional
+     * indicator flag pairs so Android 8.1 ICU behaves identically to newer Android releases.
+     */
+    fun splitGraphemeClusters(input: String): List<String> {
+        if (input.isEmpty()) return emptyList()
+        val iterator = java.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
+        iterator.setText(input)
+        val rawSegments = mutableListOf<String>()
+        var start = iterator.first()
+        var end = iterator.next()
+        while (end != java.text.BreakIterator.DONE) {
+            rawSegments.add(input.substring(start, end))
+            start = end
+            end = iterator.next()
+        }
+        if (rawSegments.isEmpty()) return emptyList()
+
+        val merged = mutableListOf<String>()
+        for (seg in rawSegments) {
+            if (merged.isEmpty()) {
+                merged.add(seg)
+                continue
+            }
+            val prev = merged.last()
+            val prevLastCp = lastCodePoint(prev)
+            val segFirstCp = firstCodePoint(seg)
+            val segCodePoints = codePointsOf(seg)
+            val shouldMerge = prevLastCp == ZWJ ||
+                segFirstCp == ZWJ ||
+                segFirstCp == VS15 ||
+                segFirstCp == VS16 ||
+                segFirstCp == KEYCAP ||
+                isSkinToneModifier(segFirstCp) ||
+                isTagChar(segFirstCp) ||
+                (isRegionalIndicator(segFirstCp) && isSingleRegionalIndicator(prev) && segCodePoints.size == 1)
+            if (shouldMerge) {
+                merged[merged.lastIndex] = prev + seg
+            } else {
+                merged.add(seg)
+            }
+        }
+        return merged
+    }
+
+    fun isEmojiCluster(cluster: String): Boolean {
+        if (cluster.isEmpty()) return false
+        val cps = codePointsOf(cluster)
+        if (cps.isEmpty()) return false
+
+        val hasKeycap = KEYCAP in cps
+        val hasVs16 = VS16 in cps
+        var hasBaseEmoji = false
+
+        // Reject standalone regional indicator (single half of a flag)
+        if (cps.size == 1 && isRegionalIndicator(cps[0])) return false
+        // Accept valid 2-code-point regional indicator flag pair (e.g. 🇧🇩)
+        if (cps.size == 2 && isRegionalIndicator(cps[0]) && isRegionalIndicator(cps[1])) {
+            return true
+        }
+
+        for (cp in cps) {
+            when {
+                cp == ZWJ || cp == VS15 || cp == VS16 || cp == KEYCAP -> Unit
+                isSkinToneModifier(cp) || isTagChar(cp) -> Unit
+                hasKeycap && isKeycapBase(cp) -> hasBaseEmoji = true
+                (cp == 0x00A9 || cp == 0x00AE || cp == 0x2122) && hasVs16 -> hasBaseEmoji = true
+                isCoreEmojiCodePoint(cp) -> hasBaseEmoji = true
+                else -> return false
+            }
+        }
+        return hasBaseEmoji
+    }
+
+    private fun isCoreEmojiCodePoint(cp: Int): Boolean {
+        return cp in 0x1F000..0x1FAFF ||
+            cp in 0x2600..0x27BF ||
+            cp in EXTRA_EMOJI_CODE_POINTS
+    }
+
+    private fun isSkinToneModifier(cp: Int): Boolean = cp in 0x1F3FB..0x1F3FF
+    private fun isTagChar(cp: Int): Boolean = cp in 0xE0020..0xE007F
+    private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
+    private fun isKeycapBase(cp: Int): Boolean = cp in '0'.code..'9'.code || cp == '#'.code || cp == '*'.code
+
+    private fun isSingleRegionalIndicator(segment: String): Boolean {
+        val cps = codePointsOf(segment)
+        return cps.size == 1 && isRegionalIndicator(cps[0])
+    }
+
+    private fun firstCodePoint(s: String): Int = s.codePointAt(0)
+    private fun lastCodePoint(s: String): Int = s.codePointBefore(s.length)
+
+    private fun codePointsOf(s: String): List<Int> {
+        val result = mutableListOf<Int>()
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            result.add(cp)
+            i += Character.charCount(cp)
+        }
+        return result
+    }
+}
+
 data class GroupedChatMessage(
     val message: ChatMessage,
     val isFirstInGroup: Boolean,

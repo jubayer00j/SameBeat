@@ -392,7 +392,8 @@ class MainActivity : ComponentActivity() {
                                         if (ytMusicStatus == com.listen.samebeat.data.model.YtMusicStatus.CONNECTED && notificationsState.items.isEmpty()) {
                                             viewModel.loadMusicNotifications(isRefresh = false, silent = false)
                                         }
-                                    }
+                                    },
+                                    onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null
                                 )
                             }
 
@@ -433,6 +434,7 @@ class MainActivity : ComponentActivity() {
                                             navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
                                         },
                                         onShareInvite = ::shareRoomInvite,
+                                        onCopyRoomCode = { code -> viewModel.showMessage("Copied $code") },
                                         onTogglePlayPause = viewModel::togglePlayPause,
                                         onSeek = viewModel::seekTo,
                                         onSkipNext = viewModel::skipNext,
@@ -750,6 +752,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenSimilarArtist = { channelId, name ->
                                     viewModel.openArtistByChannelId(channelId, name)
                                 },
+                                onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null,
                                 completedDownloadIds = completedDownloadIds,
                                 downloadingIds = downloadingIds,
                                 hasMiniPlayer = showArtistMiniPlayer,
@@ -859,7 +862,8 @@ class MainActivity : ComponentActivity() {
                                 viewModel.openArtistForTrack(track)
                             },
                             completedDownloadIds = completedDownloadIds,
-                            downloadingIds = downloadingIds
+                            downloadingIds = downloadingIds,
+                            onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null
                         )
                     }
 

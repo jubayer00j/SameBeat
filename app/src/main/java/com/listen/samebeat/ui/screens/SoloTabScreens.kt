@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -259,8 +260,10 @@ fun SoloMainShellScreen(
     onSelectTab: (MainTab) -> Unit = {},
     onExpandNowPlaying: () -> Unit = {},
     hasUnreadNotifications: Boolean = false,
-    onOpenNotifications: () -> Unit = {}
+    onOpenNotifications: () -> Unit = {},
+    onShareToChat: ((Track) -> Unit)? = null
 ) {
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -647,6 +650,17 @@ fun SoloMainShellScreen(
                             onDeleteDownload(selectedTrack.id)
                         } else {
                             onDownloadTrack(selectedTrack)
+                        }
+                    }
+                    if (onShareToChat != null) {
+                        SoloTrackOptionRow(
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            label = "Share to chat",
+                            tint = SameBeatColors.AuroraCyan
+                        ) {
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            optionsTrack = null
+                            onShareToChat(selectedTrack)
                         }
                     }
                     SoloTrackOptionRow(

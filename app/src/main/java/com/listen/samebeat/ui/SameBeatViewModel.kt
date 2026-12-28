@@ -1686,7 +1686,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             onError = { msg -> _snackbarMessage.value = msg }
         )
         if (ok) {
-            _snackbarMessage.value = "Shared \"${track.title}\" to room chat"
+            _snackbarMessage.value = "Shared to room chat"
         }
     }
 

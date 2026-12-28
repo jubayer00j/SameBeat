@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Groups
@@ -118,7 +119,8 @@ fun FullNowPlayingScreen(
     karaokeSweepEnabled: Boolean = true,
     onRequestLyricsPreload: () -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
-    downloadingIds: Set<String> = emptySet()
+    downloadingIds: Set<String> = emptySet(),
+    onShareToChat: ((Track) -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -230,7 +232,8 @@ fun FullNowPlayingScreen(
                 onOpenEqualizer = onOpenEqualizer,
                 onAddToPlaylist = onAddToPlaylist,
                 onDownloadTrack = onDownloadTrack,
-                onRemoveDownload = onRemoveDownload
+                onRemoveDownload = onRemoveDownload,
+                onShareToChat = onShareToChat
             )
         }
 
@@ -704,6 +707,7 @@ fun NowPlayingOverflowMenuButton(
     onShareToChat: ((Track) -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     Box(modifier = modifier) {
         IconButton(
             onClick = { expanded = true },
@@ -753,8 +757,17 @@ fun NowPlayingOverflowMenuButton(
             if (currentTrack != null) {
                 if (onShareToChat != null) {
                     DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         text = { Text("Share to chat", color = SameBeatColors.AuroraCyan) },
                         onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             expanded = false
                             onShareToChat(currentTrack)
                         }

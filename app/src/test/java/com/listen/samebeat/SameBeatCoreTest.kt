@@ -3940,5 +3940,53 @@ class SameBeatCoreTest {
             )
         )
     }
+
+    @Test
+    fun emojiSizingHelper_handlesSimpleCompoundZwjCountsAndRejectsNonEmojiText() {
+        val helper = com.listen.samebeat.data.model.EmojiSizingHelper
+        val size = com.listen.samebeat.data.model.EmojiMessageSize.values()
+        assertEquals(4, size.size)
+
+        // Single simple emojis -> JUMBO
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("🔥"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("  🥰  "))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("🫶"))
+
+        // Single compound / ZWJ / variation-selector / skin-tone / flag / keycap emojis -> JUMBO (count = 1)
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("❤️"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("👍🏽"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("👨‍👩‍👧‍👦"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("👩‍❤️‍👨"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("🇧🇩"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.JUMBO, helper.classify("1️⃣"))
+        assertEquals(1, helper.splitGraphemeClusters("👨‍👩‍👧‍👦").size)
+        assertEquals(1, helper.splitGraphemeClusters("👍🏽").size)
+        assertEquals(1, helper.splitGraphemeClusters("❤️").size)
+
+        // 2 emojis -> LARGE (including whitespace between & compound emojis)
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.LARGE, helper.classify("🔥❤️"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.LARGE, helper.classify("👍🏽 👨‍👩‍👧‍👦"))
+
+        // 3 emojis -> MEDIUM
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.MEDIUM, helper.classify("❤️🔥🎶"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.MEDIUM, helper.classify("🫶 🥰 👍🏽"))
+
+        // 4+ emojis -> NORMAL
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("❤️❤️❤️❤️"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("😀🔥🎶👍🏽✨"))
+
+        // Mixed text, digits, punctuation, URLs -> NORMAL
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("hi 🔥"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("123"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("🔥!"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("❤️."))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("https://example.com 🔥"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("?"))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("©"))
+
+        // Blank / whitespace -> NORMAL
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify(""))
+        assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("   \n\t  "))
+    }
 }
 

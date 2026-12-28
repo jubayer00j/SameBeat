@@ -1,5 +1,6 @@
 package com.listen.samebeat.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,29 +26,44 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +77,7 @@ import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.SimilarArtistItem
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.SameBeatViewModel
+import com.listen.samebeat.ui.components.ForceDarkDialogSystemBars
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatTimeMs
 import com.listen.samebeat.ui.theme.SameBeatColors
@@ -70,6 +87,7 @@ import com.listen.samebeat.ui.theme.SameBeatColors
  * with hero scrim, circular avatar, glowing Subscribe/Subscribed pill, Play/Shuffle,
  * Top Songs, Albums & Singles carousels, and tappable Similar Artists.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtistChannelScreen(
     uiState: SameBeatViewModel.ArtistChannelUiState,
@@ -84,6 +102,7 @@ fun ArtistChannelScreen(
     onAddTrackToQueue: (Track, Boolean) -> Unit,
     onOpenAlbum: (PlaylistSummary) -> Unit,
     onOpenSimilarArtist: (String, String) -> Unit,
+    onShareToChat: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     hasMiniPlayer: Boolean = false,
@@ -91,6 +110,8 @@ fun ArtistChannelScreen(
 ) {
     BackHandler(enabled = backEnabled, onBack = onBack)
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
     Box(
         modifier = Modifier
@@ -508,12 +529,12 @@ fun ArtistChannelScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onAddTrackToQueue(song, false) },
+                                    onClick = { optionsTrack = song },
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Add to queue",
+                                        contentDescription = "Track options",
                                         tint = SameBeatColors.SecondaryText,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -573,6 +594,155 @@ fun ArtistChannelScreen(
                 }
             }
         }
+
+        optionsTrack?.let { selected ->
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val isLikedSelected = likedTrackIds.contains(selected.id)
+            ModalBottomSheet(
+                onDismissRequest = { optionsTrack = null },
+                sheetState = sheetState,
+                containerColor = SameBeatColors.SurfaceCard,
+                contentColor = SameBeatColors.PrimaryText
+            ) {
+                ForceDarkDialogSystemBars()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SameBeatArtwork(
+                            url = selected.thumbUrl,
+                            contentDescription = selected.title,
+                            imageLoader = imageLoader,
+                            cornerRadius = 10.dp,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selected.title,
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = selected.displayArtist(),
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = SameBeatColors.BorderSubtle, thickness = 1.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ArtistOptionActionRow(
+                        icon = Icons.Rounded.PlayArrow,
+                        label = "Play now",
+                        accent = SameBeatColors.AuroraCyan,
+                        onClick = {
+                            optionsTrack = null
+                            onPlayTrackNow(selected)
+                        }
+                    )
+                    ArtistOptionActionRow(
+                        icon = Icons.Rounded.QueuePlayNext,
+                        label = "Play next",
+                        accent = SameBeatColors.AuroraEmerald,
+                        onClick = {
+                            optionsTrack = null
+                            onAddTrackToQueue(selected, true)
+                        }
+                    )
+                    ArtistOptionActionRow(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        label = "Add to queue",
+                        accent = SameBeatColors.AuroraLavender,
+                        onClick = {
+                            optionsTrack = null
+                            onAddTrackToQueue(selected, false)
+                        }
+                    )
+                    ArtistOptionActionRow(
+                        icon = if (isLikedSelected) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        label = if (isLikedSelected) "Remove from Liked Music" else "Like song",
+                        accent = if (isLikedSelected) SameBeatColors.DangerCoral else SameBeatColors.PrimaryText,
+                        onClick = {
+                            optionsTrack = null
+                            onToggleSongLike(selected)
+                        }
+                    )
+                    if (onShareToChat != null) {
+                        ArtistOptionActionRow(
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            label = "Share to chat",
+                            accent = SameBeatColors.AuroraCyan,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                optionsTrack = null
+                                onShareToChat(selected)
+                            }
+                        )
+                    }
+                    ArtistOptionActionRow(
+                        icon = Icons.Rounded.Share,
+                        label = "Share song link",
+                        accent = SameBeatColors.SecondaryText,
+                        onClick = {
+                            optionsTrack = null
+                            val url = "https://music.youtube.com/watch?v=${selected.id}"
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "${selected.title} — ${selected.displayArtist()}\n$url")
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(intent, "Share song")) }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistOptionActionRow(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(21.dp)
+        )
+        Text(
+            text = label,
+            color = SameBeatColors.PrimaryText,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

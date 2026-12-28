@@ -1,5 +1,19 @@
 package com.listen.samebeat.ui.components
 
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
+import android.graphics.drawable.BitmapDrawable
+import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,20 +43,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
 import coil.ImageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
@@ -140,24 +170,151 @@ fun PersistentMiniPlayerBar(
     isDownloading: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val effectiveDuration = durationMs.takeIf { it > 0L } ?: track.durationMs
     val progress = if (effectiveDuration > 0L) {
         (positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+
+    var rawAccent by remember(track.thumbUrl) { mutableStateOf(SameBeatColors.AuroraCyan) }
+    LaunchedEffect(track.thumbUrl) {
+        val url = track.thumbUrl.takeIf { it.isNotBlank() } ?: run {
+            rawAccent = SameBeatColors.AuroraCyan
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(64, 64)
+                    .allowHardware(false)
+                    .build()
+                val res = imageLoader.execute(req) as? SuccessResult
+                val bmp = (res?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                val palette = Palette.from(bmp).maximumColorCount(10).generate()
+                val rgb = palette.vibrantSwatch?.rgb
+                    ?: palette.lightVibrantSwatch?.rgb
+                    ?: palette.dominantSwatch?.rgb
+                    ?: return@runCatching null
+                val hsl = FloatArray(3)
+                ColorUtils.colorToHSL(rgb, hsl)
+                hsl[1] = hsl[1].coerceIn(0.50f, 0.92f)
+                hsl[2] = hsl[2].coerceIn(0.58f, 0.76f)
+                Color(ColorUtils.HSLToColor(hsl))
+            }.getOrNull()
+        }
+        rawAccent = extracted ?: SameBeatColors.AuroraCyan
+    }
+    val paletteAccent by animateColorAsState(
+        targetValue = rawAccent,
+        animationSpec = tween(durationMillis = 500),
+        label = "miniPlayerBorderAccent"
+    )
+
+    val shouldAnimateBorder = isPlaying && !isBuffering && !reducedMotion
+    val beamAngleState = if (shouldAnimateBorder) {
+        val transition = rememberInfiniteTransition(label = "miniPlayerBorderBeam")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "beamAngle"
+        )
+    } else null
+
+    val cornerShape = RoundedCornerShape(20.dp)
+    val baseBorderArgb = SameBeatColors.BorderSubtle.toArgb()
+    val staticHighlightArgb = if (!activeRoomCode.isNullOrBlank()) {
+        SameBeatColors.AuroraEmerald.copy(alpha = 0.42f).toArgb()
+    } else {
+        paletteAccent.copy(alpha = 0.28f).toArgb()
+    }
+    val shaderMatrix = remember { Matrix() }
+    val strokeRect = remember { RectF() }
+    val basePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+    val beamPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+    val cachedShaderRef = remember { arrayOfNulls<Shader>(1) }
+    val cachedSizeRef = remember { FloatArray(2) { -1f } }
+    val cachedAccentRef = remember { intArrayOf(0) }
+    val accentArgb = paletteAccent.toArgb()
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .shadow(16.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .shadow(16.dp, cornerShape)
+            .clip(cornerShape)
             .background(SameBeatColors.SurfaceCard.copy(alpha = 0.97f))
-            .border(
-                1.dp,
-                if (!activeRoomCode.isNullOrBlank()) SameBeatColors.AuroraEmerald.copy(alpha = 0.55f)
-                else SameBeatColors.CyanBorder,
-                RoundedCornerShape(20.dp)
-            )
+            .drawWithContent {
+                drawContent()
+                val strokePx = if (shouldAnimateBorder) 1.75.dp.toPx() else 1.15.dp.toPx()
+                val halfStroke = strokePx / 2f
+                val cornerPx = 20.dp.toPx()
+                strokeRect.set(halfStroke, halfStroke, size.width - halfStroke, size.height - halfStroke)
+
+                drawIntoCanvas { canvas ->
+                    val nc = canvas.nativeCanvas
+                    basePaint.strokeWidth = strokePx
+                    basePaint.shader = null
+                    basePaint.color = baseBorderArgb
+                    nc.drawRoundRect(strokeRect, cornerPx, cornerPx, basePaint)
+
+                    if (shouldAnimateBorder && beamAngleState != null) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        if (cachedShaderRef[0] == null ||
+                            cachedSizeRef[0] != size.width ||
+                            cachedSizeRef[1] != size.height ||
+                            cachedAccentRef[0] != accentArgb
+                        ) {
+                            cachedSizeRef[0] = size.width
+                            cachedSizeRef[1] = size.height
+                            cachedAccentRef[0] = accentArgb
+                            val blendedAccent = ColorUtils.setAlphaComponent(accentArgb, 235)
+                            cachedShaderRef[0] = SweepGradient(
+                                cx,
+                                cy,
+                                intArrayOf(
+                                    0x001F242E,
+                                    0x001F242E,
+                                    ColorUtils.setAlphaComponent(accentArgb, 85),
+                                    blendedAccent,
+                                    0xFF22D3EE.toInt(),
+                                    0xFF10B981.toInt(),
+                                    0xFFA78BFA.toInt(),
+                                    0x001F242E
+                                ),
+                                floatArrayOf(0f, 0.42f, 0.54f, 0.65f, 0.76f, 0.85f, 0.93f, 1f)
+                            )
+                        }
+                        val shader = cachedShaderRef[0]
+                        if (shader != null) {
+                            shaderMatrix.setRotate(beamAngleState.value, cx, cy)
+                            shader.setLocalMatrix(shaderMatrix)
+                            beamPaint.strokeWidth = strokePx
+                            beamPaint.shader = shader
+                            nc.drawRoundRect(strokeRect, cornerPx, cornerPx, beamPaint)
+                        }
+                    } else {
+                        basePaint.strokeWidth = 1.dp.toPx()
+                        basePaint.color = staticHighlightArgb
+                        nc.drawRoundRect(strokeRect, cornerPx, cornerPx, basePaint)
+                    }
+                }
+            }
             .clickable(onClick = onExpand)
     ) {
         // Thin Aurora gradient progress bar across the top edge

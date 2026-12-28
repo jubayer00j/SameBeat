@@ -1,5 +1,8 @@
 package com.listen.samebeat.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
@@ -160,6 +164,7 @@ fun ActiveRoomScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onShareInvite: (String) -> Unit,
+    onCopyRoomCode: (String) -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onSkipNext: () -> Unit,
@@ -289,6 +294,7 @@ fun ActiveRoomScreen(
                 sleepTimerLabel = sleepTimerLabel,
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
+                onCopyRoomCode = { onCopyRoomCode(room.code) },
                 onOpenEqualizer = onOpenEqualizer,
                 onOpenSleepTimer = { showSleepTimerSheet = true },
                 onShareToChat = { track ->
@@ -335,6 +341,7 @@ fun ActiveRoomScreen(
                         likedTrackIds = likedTrackIds,
                         onToggleSongLike = onToggleSongLike,
                         onOpenArtist = onOpenArtist,
+                        onShareToChat = onShareTrackToChat,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds
                     )
@@ -375,6 +382,7 @@ fun ActiveRoomScreen(
                         onToggleSongLike = onToggleSongLike,
                         onOpenArtist = onOpenArtist,
                         onOpenArtistChannel = onOpenArtistChannel,
+                        onShareToChat = onShareTrackToChat,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds,
                         extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
@@ -396,6 +404,7 @@ fun ActiveRoomScreen(
                         onPlayAllFromPlaylist = onPlayAllFromPlaylist,
                         onQueueAllFromPlaylist = onQueueAllFromPlaylist,
                         onOpenArtistChannel = onOpenArtistChannel,
+                        onShareToChat = onShareTrackToChat,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds,
                         extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
@@ -532,6 +541,7 @@ private fun RoomTopBar(
     sleepTimerLabel: String?,
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
+    onCopyRoomCode: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onShareToChat: (Track) -> Unit,
@@ -540,6 +550,8 @@ private fun RoomTopBar(
     onRemoveDownload: (Track) -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -555,7 +567,7 @@ private fun RoomTopBar(
             )
         }
 
-        // Centered Live Room Pill: ◎ [🔒] SB-7K2M9 • LIVE • 04:12 (tap to share invite)
+        // Centered Live Room Pill: ◎ [🔒] SB-7K2M9 • LIVE • 04:12 (tap to copy exact room code only)
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.Center
@@ -565,7 +577,12 @@ private fun RoomTopBar(
                     .clip(RoundedCornerShape(999.dp))
                     .background(SameBeatColors.SurfaceCard)
                     .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
-                    .clickable(onClick = onShareInvite)
+                    .clickable {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Room code", roomCode))
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCopyRoomCode()
+                    }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -656,6 +673,7 @@ private fun QueueTabContent(
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
+    onShareToChat: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet()
 ) {
@@ -943,6 +961,7 @@ private fun QueueTabContent(
                     onMoveUp = { onMoveTrackInQueue(index, index - 1) },
                     onMoveDown = { onMoveTrackInQueue(index, index + 1) },
                     onRemove = { onRemoveTrackFromQueue(index) },
+                    onShareToChat = onShareToChat?.let { cb -> { cb(entry.track) } },
                     isDownloaded = entry.track.id in completedDownloadIds,
                     isDownloading = entry.track.id in downloadingIds
                 )
@@ -996,10 +1015,12 @@ private fun QueueTrackRow(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
+    onShareToChat: (() -> Unit)? = null,
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
 
     Row(
         modifier = Modifier
@@ -1088,6 +1109,24 @@ private fun QueueTrackRow(
                         onPlayNext()
                     }
                 )
+                if (onShareToChat != null) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = { Text("Share to chat", color = SameBeatColors.AuroraCyan) },
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            menuExpanded = false
+                            onShareToChat()
+                        }
+                    )
+                }
                 if (index > 0) {
                     DropdownMenuItem(
                         text = { Text("Move up", color = SameBeatColors.PrimaryText) },
@@ -1156,11 +1195,13 @@ private fun DiscoverTabContent(
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
     onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
+    onShareToChat: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     var showAllLiked by remember { mutableStateOf(false) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
@@ -1981,6 +2022,18 @@ private fun DiscoverTabContent(
                         optionsTrack = null
                     }
                 )
+                if (onShareToChat != null) {
+                    SongOptionActionRow(
+                        icon = Icons.Rounded.ChatBubbleOutline,
+                        label = "Share to chat",
+                        accent = SameBeatColors.AuroraCyan,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onShareToChat(selected)
+                            optionsTrack = null
+                        }
+                    )
+                }
                 SongOptionActionRow(
                     icon = Icons.Rounded.Share,
                     label = "Share song link",
@@ -2130,10 +2183,12 @@ private fun RoomLibraryTabContent(
     onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     onOpenArtistChannel: (String, String) -> Unit,
+    onShareToChat: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String>,
     downloadingIds: Set<String>,
     extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
+    val haptics = LocalHapticFeedback.current
     var filter by remember { mutableStateOf("All") }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -2428,6 +2483,30 @@ private fun RoomLibraryTabContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Add to queue", color = SameBeatColors.PrimaryText, fontWeight = FontWeight.Medium)
+                }
+                if (onShareToChat != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SameBeatColors.ElevatedSurface)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onShareToChat(track)
+                                optionsTrack = null
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text("Share to chat", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
