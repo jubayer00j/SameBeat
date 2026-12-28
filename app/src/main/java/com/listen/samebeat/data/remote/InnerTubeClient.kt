@@ -2043,6 +2043,29 @@ object SearchRankingEngine {
     }
 
     /**
+     * Word-boundary noise matcher: [keyword] (single word or multi-word phrase such as
+     * "sped up" / "8d audio") must appear as whole token(s), contiguous and in order.
+     * Prevents "Discovery", "Recover", "Uncovered" from matching "cover".
+     * Inputs may be raw or normalized; both are normalized before tokenizing.
+     */
+    fun containsNoiseToken(text: String, keyword: String): Boolean {
+        val textTokens = normalizeQuery(text).split(' ').filter { it.isNotEmpty() }
+        val kwTokens = normalizeQuery(keyword).split(' ').filter { it.isNotEmpty() }
+        if (kwTokens.isEmpty() || textTokens.size < kwTokens.size) return false
+        for (start in 0..(textTokens.size - kwTokens.size)) {
+            var allMatch = true
+            for (k in kwTokens.indices) {
+                if (textTokens[start + k] != kwTokens[k]) { allMatch = false; break }
+            }
+            if (allMatch) return true
+        }
+        return false
+    }
+
+    /** True when [title] contains any noise keyword as a whole word / phrase. */
+    fun hasNoiseKeyword(title: String): Boolean = NOISE_KEYWORDS.any { containsNoiseToken(title, it) }
+
+    /**
      * Parses human-readable play/view counts such as "1.2B plays", "45M views",
      * "800K plays", or "250,000 views".
      */
@@ -2192,13 +2215,13 @@ object SearchRankingEngine {
             // Demote non-official noise UNLESS the user explicitly asked for that keyword;
             // if the user DID explicitly ask for a variant (e.g. "slowed", "cover", "lofi"), boost matching tracks!
             val requestedVariantMatched = NOISE_KEYWORDS.any { kw ->
-                normQuery.contains(kw) && normTitle.contains(kw)
+                containsNoiseToken(normQuery, kw) && containsNoiseToken(normTitle, kw)
             }
             if (requestedVariantMatched) {
                 score += 36
             }
             val hasUnrequestedNoise = !requestedVariantMatched && NOISE_KEYWORDS.any { kw ->
-                normTitle.contains(kw) && !normQuery.contains(kw)
+                containsNoiseToken(normTitle, kw) && !containsNoiseToken(normQuery, kw)
             }
             if (hasUnrequestedNoise) {
                 score -= 26
