@@ -8,162 +8,99 @@
 
 <p align="center">
 <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-8.1%2B%20(API%2026%E2%80%9335)-10B981?style=flat-square&logo=android&logoColor=white" alt="Android 8.1+"></a>
-<a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin"></a>
+<a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-Native-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin"></a>
 <a href="https://developer.android.com/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-22D3EE?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose"></a>
-<a href="https://developer.android.com/media/media3"><img src="https://img.shields.io/badge/Media3-ExoPlayer%201.5-A78BFA?style=flat-square" alt="Media3 ExoPlayer"></a>
+<a href="https://developer.android.com/media/media3"><img src="https://img.shields.io/badge/Media3-ExoPlayer-A78BFA?style=flat-square" alt="Media3 ExoPlayer"></a>
 <a href="https://firebase.google.com"><img src="https://img.shields.io/badge/Firebase-Realtime%20DB%20(Spark)-FFCA28?style=flat-square&logo=firebase&logoColor=black" alt="Firebase Spark"></a>
-<a href="https://github.com/jubayer00j/SameBeat/actions/workflows/build-apk.yml"><img src="https://img.shields.io/badge/CI-Signed%20R8%20Release%20APK-22D3EE?style=flat-square&logo=githubactions&logoColor=white" alt="Release APK"></a>
+<a href="https://github.com/jubayer00j/SameBeat/releases/latest"><img src="https://img.shields.io/github/v/release/jubayer00j/SameBeat?style=flat-square&color=10B981" alt="Latest release"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-22D3EE?style=flat-square" alt="GPL-3.0"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/jubayer00j/SameBeat/releases/latest"><b>⬇ Download the latest release</b></a>
 </p>
 
-**SameBeat** (`com.listen.samebeat`) is a lightweight, native Android collaborative music-listening app designed for private listening sessions with friends. Start a room, share a 7-character code, and enjoy real-time synchronized audio playback, live time-synced lyrics, and room chat — engineered to run smoothly even on 3 GB RAM Android 8.1+ devices.
+**SameBeat** (`com.listen.samebeat`) is a native Android music player with listening together built in. Use it solo every day — personalized Home, song-first search, artist pages, playlists, offline downloads and word-by-word karaoke lyrics — then hand off to a room in one tap and keep listening with friends, perfectly in sync, with a shared queue and live chat. Engineered to run smoothly even on 3 GB RAM Android 8.1+ devices, in a true-black Midnight Aurora OLED theme.
 
 ---
 
 ## Screenshots
 
-### Rooms & Queue
+### Solo player
 
-| **Start a room** | **Jump back in** | **Room privacy** |
+| **Home** | **Now Playing** | **Karaoke lyrics** |
 | :---: | :---: | :---: |
-| <img src="docs/showcase/samebeat-01.png" width="220" alt="Start a room"> | <img src="docs/showcase/samebeat-13.png" width="220" alt="Jump back in"> | <img src="docs/showcase/samebeat-02.png" width="220" alt="Room privacy"> |
+| <img src="docs/showcase/samebeat-01.png" width="220" alt="Personalized Home"> | <img src="docs/showcase/samebeat-02.png" width="220" alt="Now Playing with lyrics strip"> | <img src="docs/showcase/samebeat-03.png" width="220" alt="Word-by-word karaoke lyrics"> |
 
-| **Discover your music** | **Queue it your way** | **Shared queue** |
+| **Library** | **Settings & privacy** |
+| :---: | :---: |
+| <img src="docs/showcase/samebeat-04.png" width="220" alt="Library with artists, playlists and downloads"> | <img src="docs/showcase/samebeat-05.png" width="220" alt="Settings, equalizer and sleep timer"> |
+
+### Listen Together rooms
+
+| **Start a room** | **Shared queue** | **Room chat** |
 | :---: | :---: | :---: |
-| <img src="docs/showcase/samebeat-03.png" width="220" alt="Discover your music"> | <img src="docs/showcase/samebeat-04.png" width="220" alt="Queue it your way"> | <img src="docs/showcase/samebeat-05.png" width="220" alt="Shared queue"> |
+| <img src="docs/showcase/samebeat-06.png" width="220" alt="Start a room"> | <img src="docs/showcase/samebeat-07.png" width="220" alt="Shared queue in sync"> | <img src="docs/showcase/samebeat-08.png" width="220" alt="Live room chat"> |
 
-### Lyrics & Chat
-
-| **Synced lyrics** | **Romanized lyrics** | **Room chat** |
+| **Discover & share** | **Queue it your way** | **Jump back in** |
 | :---: | :---: | :---: |
-| <img src="docs/showcase/samebeat-06.png" width="220" alt="Synced lyrics"> | <img src="docs/showcase/samebeat-07.png" width="220" alt="Romanized lyrics"> | <img src="docs/showcase/samebeat-08.png" width="220" alt="Room chat"> |
-
-### Settings & Reliability
-
-| **Private by design** | **Automatic resync** | **Background audio** |
-| :---: | :---: | :---: |
-| <img src="docs/showcase/samebeat-09.png" width="220" alt="Private by design"> | <img src="docs/showcase/samebeat-10.png" width="220" alt="Automatic resync"> | <img src="docs/showcase/samebeat-11.png" width="220" alt="Background audio"> |
-
-| **Playback diagnostics** |
-| :---: |
-| <img src="docs/showcase/samebeat-12.png" width="220" alt="Playback diagnostics"> |
+| <img src="docs/showcase/samebeat-09.png" width="220" alt="Liked songs and playlists in the room"> | <img src="docs/showcase/samebeat-10.png" width="220" alt="Play now, play next, add to queue"> | <img src="docs/showcase/samebeat-11.png" width="220" alt="Recent rooms"> |
 
 ---
 
-## Midnight Aurora Design (OLED Theme)
+## Features
 
-Crafted for late-night listening with true battery-saving OLED blacks and crisp legibility:
+### 🎧 Solo-First player
+- **Home / Search / Library / Rooms** tabs with a persistent mini-player everywhere — including Artist and Settings pages.
+- **Personalized Home** — mood chips, quick picks, song mixes and Recently Played from your connected music account.
+- **One-tap Listen Together handoff** — your current song, position and queue move into a room; leave the room and keep listening solo.
+- Wave seekbar in your artwork's accent color, likes, autoplay, repeat, shuffle, drag-to-reorder queue with undo.
 
-- **True OLED Pitch Black (`#000000`)** canvas paired with frosted glass surfaces (`#0E1015`) and subtle `1px` borders (`#1F242E`).
-- **Aurora Accent Palette:** Cyan (`#22D3EE`), Emerald (`#10B981`), and Lavender (`#A78BFA`) highlights with high-contrast scrims over blurred album artwork.
-- **Animated Opening Splash:** Native Android 12+ `SplashScreen` plus a fast Compose aurora pulse & wordmark transition across Android 8.1 through Android 15+.
-- **Colorized `MediaStyle` Notification:** Dynamic album-art Palette tinting on the lock screen and notification shade with focused **Previous · Play/Pause · Next · Leave Room** controls.
+### 🔍 Song-first search
+- The most relevant **song is always first** — search by title, artist, or even a line of lyrics you remember.
+- Only **established artists** appear (no random channels); an exact artist-name search pins their hero card with top songs below.
+- **Artist pages** with top songs, albums, singles, similar artists and subscribe/unsubscribe.
 
----
+### ❤️ Likes & playlists
+- **Two-way likes** synced with your music account — including the Like button in the playback notification.
+- **Local playlists** (create, rename, reorder, play, shuffle, queue, download all) and **synced playlists** (private / unlisted / public) in your music library.
 
-## Key Features
+### ⬇️ Offline downloads
+- Download to internal storage or SD card; downloaded songs play offline-first, with a downloaded badge on every screen.
+- **Smart / Recent auto-downloads** with a storage budget, Wi-Fi-only option, and manual downloads that are never auto-pruned.
 
-### Real-Time Synced Audio-Only Rooms
-- **7-Character Room Codes (`SB-XXXXX`):** Unambiguous uppercase alphanumeric codes (excluding `0`, `O`, `1`, `I`) with one-tap invite link sharing.
-- **Single Active Room Guard & Auto-Cleanup:** Tracks each user's active room at `/users/{uid}/activeRoomCode` and automatically removes `/rooms/{code}` when the last listener leaves or disconnects (`onDisconnect`).
-- **Optional Password Protection:** Client-side salted **SHA-256** room passwords (plaintext is never stored or transmitted).
-- **Live Room Timer & Join Alerts:** Server-synced elapsed room timer (`SB-7K2M9 • LIVE • MM:SS`) via `.info/serverTimeOffset`, plus real-time **"User joined"** Android notifications, in-app banners, and chat system lines — all on Firebase's free Spark plan without Cloud Functions.
+### 🎤 Word-by-word karaoke lyrics
+- Real word timings are **hunted first** across every source (NetEase YRC, LRCLIB Enhanced LRC, caption word offsets) — strict title + artist + duration matching, so you never get another song's timing.
+- No word timing? Clean synced line-by-line highlight instead of a fake sweep.
+- Fog-blend 3-line lyrics strip, provider switcher, per-track timing offset, **romanization** for non-Latin scripts, adjustable text size, tap-a-line-to-seek, and manual lyrics that are never overwritten.
 
-### True Screen-Off Background Audio
-- **Foreground Media3 `MediaSessionService`** (`foregroundServiceType="mediaPlayback"`) with partial `WAKE_LOCK`, `AudioFocus`, and a one-tap battery-optimization helper in Settings.
-- **Pooled HTTP/2 Streaming & Local Disk Cache:** Media3 `OkHttpDataSource` (persistent HTTP/2 + TLS keep-alive pool) with bounded Range chunking (512 KB initial chunk for fast start + 2 MB chunks) wrapped in a **150 MB LRU `SimpleCache`** for instant seeks and zero-rebuffer replays.
-- **Resilient Multi-Client Resolver:** Adaptive `ANDROID_VR` → `NewPipeExtractor` → `TVHTML5_SIMPLY_EMBEDDED_PLAYER` fallback chain with stereo AAC priority, byte-range probing, per-stream header matching, preferred-client caching, and instant `(videoId, client)` session blacklisting on HTTP 403/410.
-- **Host-Source-of-Truth Sync:** The host's `ExoPlayer` position drives the room with a lightweight 5-second heartbeat; guests auto-resync cleanly when drift exceeds their configured **Tolerated gap** (`0.5s – 5.0s`, default `2.5s`) without buffer thrashing.
+### 🎚️ Sound & comfort
+- **Equalizer** with presets (Bass Boost, Vocal, Pop, Rock, Jazz, Classical, Night), custom bands and bass boost.
+- **Sleep timer** (timed or end-of-track), search history, background/lock-screen playback, and a Midnight Aurora OLED theme that sips battery.
 
-### 4-Tier Time-Synced Lyrics + Optional Offline Romanization
-- **4-Tier Free Engine (No API Keys) + Room DB Cache:**
-  1. **LRCLIB** (`/api/get` → `/api/search` closest-duration match)
-  2. **NetEase Cloud Music** (Hindi, Punjabi, and regional synced `.lrc`)
-  3. **YouTube Music InnerTube** (`/youtubei/v1/next` → `/youtubei/v1/browse`)
-  4. **YouTube Closed Captions** via `NewPipeExtractor` (catches Bengali & indie YouTube tracks with exact timestamps)
-  5. **Manual Paste Fallback:** Paste plain text or `.lrc` timestamps locally per `videoId` if no source matches.
-- **Synced Reader UI:** Active line highlighted in Aurora cyan/emerald, **tap any line to seek**, manual-scroll pause with a floating **"Sync"** snap-back pill.
-- **Offline Romanization (`Aa` Toggle, OFF by Default):** Always renders the original native script first. When non-Latin text is present, tap **`Aa`** to transliterate **all non-Latin scripts** — including **Bengali (`\u0980`–`\u09FF`), Hindi/Devanagari, Urdu/Arabic, Punjabi/Gurmukhi, Tamil, Telugu, Japanese, Korean, and Cyrillic** — into readable Latin pronunciation offline (Android 10+ `android.icu.text.Transliterator` + pure-Kotlin phonetic Bengali/Devanagari fallback for Android 8.1–9) while keeping exact `.lrc` timestamps and leaving Room cache untouched.
+### 👥 Rooms, sync & chat
+- Room codes (`SB-XXXXX`), optional password rooms, one active room per user, empty rooms auto-delete.
+- Host-position sync with automatic drift correction; shared queue with play now / play next / add to queue / share.
+- Real-time room chat with join/leave alerts; unique editable usernames.
 
-### Social, Private Library & Diagnostics
-- **Globally Unique Editable Usernames:** Atomic Firebase transaction reservations at `/usernames/{normalized}` editable anytime from Settings.
-- **Real-Time Room Chat:** Warm translucent bubbles, reactions, and grapheme-safe native Android system emojis.
-- **Strictly Private YouTube Music Connector:** In-app WebView captures `music.youtube.com` auth cookies strictly on-device in Android Keystore **`EncryptedSharedPreferences`** (never uploaded to Firebase) to load your Liked songs, Playlists, and Listen again into your Discover tab.
-- **Built-In Playback Diagnostics:** Live card in Settings showing `ExoPlayer` state, `isPlaying`, volume, Remote Mode, `Exo vs Room Sync` position, active client, MIME type, last probe HTTP code, and last playback error with one-tap copy.
+### 🔒 Private by design
+- Your music account connector is **strictly on-device**: sign-in happens in an in-app WebView and the session stays encrypted locally — it is never uploaded.
+- Guest, Google, or email/password accounts; no ads, no trackers.
 
 ---
 
-## Tech Stack & Architecture
+## Install & updates
 
-| Layer | Technologies |
-| :--- | :--- |
-| **Language & UI** | Kotlin 2.0, Jetpack Compose (Material 3), Navigation Compose, Coil |
-| **Architecture** | MVVM, Kotlin Coroutines & `StateFlow`, Room SQLite (with migrations) |
-| **Audio & Streaming** | AndroidX Media3 (`ExoPlayer`, `MediaSessionService`, `OkHttpDataSource`, `SimpleCache`), OkHttp 4 (HTTP/2), `NewPipeExtractor` |
-| **Backend & Auth** | Firebase Realtime Database (Spark free plan), Firebase Auth (Anonymous, Google Sign-In via Credential Manager, Email/Password with account linking) |
-| **Security & Build** | AndroidX Security `EncryptedSharedPreferences`, R8 minification + resource shrinking, GitHub Actions CI |
+1. Download the latest APK from [**Releases**](https://github.com/jubayer00j/SameBeat/releases/latest).
+2. Allow "install unknown apps" for your browser/file manager when Android asks, then install.
+3. Updates install over the top — your library, downloads and settings stay. SameBeat also checks for new versions in-app and asks before downloading; it never downgrades.
 
----
+Requires **Android 8.1 (API 26)** or newer.
 
-## Setup & GitHub Actions Secrets
+## Tech
 
-### 1. Versioning (`version.properties`)
-[`version.properties`](./version.properties) is the single source of truth for app versioning:
+Native **Kotlin + Jetpack Compose** (Material 3), MVVM with Coroutines/StateFlow, **Room**, a single **Media3 ExoPlayer** owned by a foreground `MediaSessionService`, and **Firebase Realtime Database** (Spark plan) for rooms, sync and chat. Signed R8 release APKs are built by GitHub Actions.
 
-```properties
-VERSION_NAME=1.0.0
-VERSION_CODE=10
-```
+## License
 
-Bump `VERSION_CODE` (and `VERSION_NAME` as needed) before pushing a release.
-
-### 2. Firebase Realtime Database Rules
-Copy [`database.rules.json`](./database.rules.json) into **Firebase Console → Realtime Database → Rules** and click **Publish**. These rules protect:
-- `/usernames/$username` (globally unique lowercase reservations owned by `auth.uid`)
-- `/users/$uid` (private active room pointer & username)
-- `/rooms/$roomCode` (`SB-XXXXX` rooms, playback state, queue, members, chat, and auto-cleanup)
-
-### 3. GitHub Actions Secrets
-Configure these 5 repository secrets under **Settings → Secrets and variables → Actions** for fixed-keystore signed release builds (ensuring `SHA-1` / `SHA-256` never change and APK updates install in-place):
-
-| Secret | Description |
-| :--- | :--- |
-| `GOOGLE_SERVICES_JSON` | Contents of your Firebase `app/google-services.json` |
-| `KEYSTORE_BASE64` | Base64-encoded release `.jks` keystore file |
-| `KEYSTORE_PASSWORD` | Release keystore password |
-| `KEY_ALIAS` | Signing key alias inside the keystore |
-| `KEY_PASSWORD` | Signing key password |
-
----
-
-## Build Outputs (Release APK Only)
-
-Every push to `main` (or manual `workflow_dispatch`) runs [`.github/workflows/build-apk.yml`](./.github/workflows/build-apk.yml), which executes unit tests, runs `./gradlew assembleRelease` with R8 minification + resource shrinking, prints the keystore `SHA-1` / `SHA-256`, and uploads a single signed APK artifact:
-
-```text
-SameBeat-v<VERSION_NAME>-b<VERSION_CODE>.apk
-```
-
-*(Example: `SameBeat-v1.0.0-b10.apk`)*
-
-**How to download:**
-1. Open the **Actions** tab in GitHub and select the latest green **Build SameBeat Release APK** run.
-2. Scroll to **Artifacts** and download `SameBeat-v<VERSION_NAME>-b<VERSION_CODE>.apk`.
-3. Install directly on any Android 8.1+ device (no `.aab` bundle required).
-
----
-
-## Troubleshooting
-
-- **Playback stalls or shows `HTTP 403` in Playback Diagnostics:** Shared VPN or proxy IP addresses are frequently rate-limited or blocked by YouTube's media CDN (`googlevideo.com`), causing `HTTP 403` errors even when the initial probe succeeds. **Disabling your VPN** restores instant, bufferless playback.
-- **Audio pauses when the screen turns off:** Open **Settings → Battery Optimization** inside SameBeat and exempt the app from battery restrictions (especially on Samsung, Xiaomi, OnePlus, and Oppo devices).
-- **YouTube Music library shows "Reconnect":** Cookies expire periodically — tap **Reconnect** in Settings to refresh your private on-device session.
-
----
-
-## Disclaimer
-
-SameBeat is an independent open-source project built strictly for **personal and private use with friends**. It is not affiliated with, endorsed by, or sponsored by YouTube, YouTube Music, Google, LRCLIB, or NetEase. All audio streams and lyrics remain the property of their respective copyright holders.
+SameBeat is free software under the [**GNU General Public License v3.0**](LICENSE).
