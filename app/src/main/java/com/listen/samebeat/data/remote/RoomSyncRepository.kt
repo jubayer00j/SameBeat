@@ -10,6 +10,9 @@ import com.listen.samebeat.data.local.RecentRoomDao
 import com.listen.samebeat.data.local.RecentRoomEntity
 import com.listen.samebeat.data.model.ChatHelpers
 import com.listen.samebeat.data.model.ChatMessage
+import com.listen.samebeat.data.model.ChatPermissions
+import com.listen.samebeat.data.model.ChatSendStatus
+import com.listen.samebeat.data.model.ChatValidation
 import com.listen.samebeat.data.model.HostSettings
 import com.listen.samebeat.data.model.RoomActivityEvent
 import com.listen.samebeat.data.model.RoomActivityType
@@ -85,6 +88,7 @@ class RoomSyncRepository(
         mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
     )
     private val localSystemMessages = Collections.synchronizedList(mutableListOf<ChatMessage>())
+    private val pendingLocalMessages = Collections.synchronizedMap(LinkedHashMap<String, ChatMessage>())
 
     init {
         attachServerTimeOffsetListener()
@@ -129,6 +133,9 @@ class RoomSyncRepository(
                     } else {
                         // Room is missing, empty, or contains only our stale leftover after an app kill
                         if (roomSnap != null && roomSnap.exists() && (memberCount == 0L || isSoleStaleMember)) {
+                            if (isSoleStaleMember) {
+                                runCatching { roomRef.child("members").child(safeUid).removeValue().await() }
+                            }
                             runCatching { roomRef.removeValue().await() }
                         }
                         runCatching { ref.removeValue().await() }
@@ -172,6 +179,9 @@ class RoomSyncRepository(
 
             if (!roomSnap.exists() || memberCount == 0L || isSoleStaleMember) {
                 if (roomSnap.exists()) {
+                    if (isSoleStaleMember) {
+                        runCatching { roomRef.child("members").child(safeUid).removeValue().await() }
+                    }
                     runCatching { roomRef.removeValue().await() }
                 }
                 runCatching { userRoomRef.removeValue().await() }
@@ -329,6 +339,7 @@ class RoomSyncRepository(
 
         detachRoomListener()
         localSystemMessages.clear()
+        pendingLocalMessages.clear()
 
         val code = generateRoomCode()
         val now = System.currentTimeMillis()
@@ -414,6 +425,7 @@ class RoomSyncRepository(
 
         detachRoomListener()
         localSystemMessages.clear()
+        pendingLocalMessages.clear()
         currentMemberUid = safeUid
 
         val db = firebaseManager.database
@@ -503,6 +515,7 @@ class RoomSyncRepository(
         val refToClean = activeRoomRef
         detachRoomListener()
         localSystemMessages.clear()
+        pendingLocalMessages.clear()
 
         _activeRoom.value = null
         _userActiveRoomCode.value = null
@@ -562,6 +575,7 @@ class RoomSyncRepository(
         if (_activeRoom.value?.code == cleanCode) {
             detachRoomListener()
             localSystemMessages.clear()
+        pendingLocalMessages.clear()
             _activeRoom.value = null
             currentMemberUid = null
         }
@@ -781,18 +795,32 @@ class RoomSyncRepository(
         text: String,
         user: UserProfile,
         replyTo: ChatMessage? = null,
-        sharedTrack: Track? = null
-    ) {
-        val rawClean = text.trim()
-        val effectiveText = when {
-            rawClean.isNotEmpty() -> rawClean
-            sharedTrack != null -> "Shared ${sharedTrack.title}"
-            else -> return
+        sharedTrack: Track? = null,
+        onError: ((String) -> Unit)? = null
+    ): Boolean {
+        val validation = ChatValidation.validate(text, hasSharedTrack = sharedTrack != null)
+        val effectiveText = when (validation) {
+            is ChatValidation.Result.Empty -> return false
+            is ChatValidation.Result.TooLong -> {
+                onError?.invoke("Message exceeds ${validation.max} characters (${validation.length}/${validation.max}).")
+                return false
+            }
+            is ChatValidation.Result.Valid -> {
+                if (validation.text.isNotEmpty()) validation.text
+                else "Shared ${sharedTrack?.title.orEmpty()}".take(ChatValidation.MAX_CHAT_CHARS)
+            }
         }
-        val room = _activeRoom.value ?: return
+        val room = _activeRoom.value ?: return false
         val safeUid = sanitizeKey(user.uid)
         val effectiveName = user.username.ifBlank { user.displayName }.ifBlank { "Listener" }
         val msgId = "msg_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
+        val hasRemote = firebaseManager.database != null
+        val ref = activeRoomRef
+        val initialStatus = when {
+            !hasRemote -> ChatSendStatus.SENT
+            ref == null -> ChatSendStatus.FAILED
+            else -> ChatSendStatus.SENDING
+        }
         val message = ChatMessage(
             id = msgId,
             senderUid = safeUid,
@@ -810,23 +838,142 @@ class RoomSyncRepository(
                 }
                 preview.trim().take(120)
             }.orEmpty(),
-            sharedTrack = sharedTrack
+            sharedTrack = sharedTrack,
+            sendStatus = initialStatus,
+            sendError = if (initialStatus == ChatSendStatus.FAILED) "Not connected to room" else ""
         )
-        val updatedMessages = (room.chatMessages + message).takeLast(120)
+        if (initialStatus != ChatSendStatus.SENT) {
+            pendingLocalMessages[msgId] = message
+        }
+        val updatedMessages = (room.chatMessages + message).takeLast(140)
         _activeRoom.value = room.copy(chatMessages = updatedMessages)
-        activeRoomRef?.child("chatMessages")?.child(msgId)?.setValue(message.toFirebaseMap())
+        if (initialStatus == ChatSendStatus.FAILED) {
+            onError?.invoke("Message failed to send. Tap retry.")
+            return false
+        }
+        if (ref != null) {
+            ref.child("chatMessages").child(msgId).setValue(message.toFirebaseMap())
+                .addOnSuccessListener {
+                    pendingLocalMessages.remove(msgId)
+                    updateLocalMessage(msgId) { it.copy(sendStatus = ChatSendStatus.SENT, sendError = "") }
+                }
+                .addOnFailureListener { err ->
+                    val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't send message"
+                    val failed = message.copy(sendStatus = ChatSendStatus.FAILED, sendError = reason)
+                    pendingLocalMessages[msgId] = failed
+                    updateLocalMessage(msgId) { failed }
+                    onError?.invoke("Message failed to send. Tap retry.")
+                }
+        }
+        return true
     }
 
-    fun deleteChatMessage(messageId: String, requesterUid: String): Boolean {
+    fun retryChatMessage(messageId: String, onError: ((String) -> Unit)? = null) {
+        val pending = pendingLocalMessages[messageId]
+            ?: _activeRoom.value?.chatMessages?.firstOrNull { it.id == messageId && it.sendStatus == ChatSendStatus.FAILED }
+            ?: return
+        val ref = activeRoomRef
+        if (ref == null) {
+            val failed = pending.copy(sendStatus = ChatSendStatus.FAILED, sendError = "Not connected to room")
+            pendingLocalMessages[messageId] = failed
+            updateLocalMessage(messageId) { failed }
+            onError?.invoke("Not connected to room. Try again.")
+            return
+        }
+        val sending = pending.copy(sendStatus = ChatSendStatus.SENDING, sendError = "")
+        pendingLocalMessages[messageId] = sending
+        updateLocalMessage(messageId) { sending }
+        ref.child("chatMessages").child(messageId).setValue(sending.toFirebaseMap())
+            .addOnSuccessListener {
+                pendingLocalMessages.remove(messageId)
+                updateLocalMessage(messageId) { it.copy(sendStatus = ChatSendStatus.SENT, sendError = "") }
+            }
+            .addOnFailureListener { err ->
+                val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't send message"
+                val failed = sending.copy(sendStatus = ChatSendStatus.FAILED, sendError = reason)
+                pendingLocalMessages[messageId] = failed
+                updateLocalMessage(messageId) { failed }
+                onError?.invoke("Message still failed to send.")
+            }
+    }
+
+    fun dismissFailedChatMessage(messageId: String) {
+        pendingLocalMessages.remove(messageId)
+        val room = _activeRoom.value ?: return
+        _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
+    }
+
+    fun editChatMessage(
+        messageId: String,
+        newText: String,
+        requesterUid: String,
+        onError: ((String) -> Unit)? = null
+    ): Boolean {
         val room = _activeRoom.value ?: return false
         val safeUid = sanitizeKey(requesterUid)
         val target = room.chatMessages.firstOrNull { it.id == messageId } ?: return false
-        if (target.isSystemEvent) return false
-        val canDelete = target.senderUid == safeUid || room.hostUid == safeUid
-        if (!canDelete) return false
-        _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
-        activeRoomRef?.child("chatMessages")?.child(messageId)?.removeValue()
+        if (!ChatPermissions.canEdit(target, safeUid)) return false
+        val validation = ChatValidation.validate(newText, hasSharedTrack = target.sharedTrack != null)
+        val cleanText = when (validation) {
+            is ChatValidation.Result.Empty -> {
+                onError?.invoke("Message cannot be empty.")
+                return false
+            }
+            is ChatValidation.Result.TooLong -> {
+                onError?.invoke("Message exceeds ${validation.max} characters (${validation.length}/${validation.max}).")
+                return false
+            }
+            is ChatValidation.Result.Valid -> {
+                if (validation.text.isNotEmpty()) validation.text
+                else "Shared ${target.sharedTrack?.title.orEmpty()}".take(ChatValidation.MAX_CHAT_CHARS)
+            }
+        }
+        val editedAt = System.currentTimeMillis()
+        updateLocalMessage(messageId) { it.copy(text = cleanText, editedAtMs = editedAt) }
+        val ref = activeRoomRef
+        if (ref != null) {
+            ref.child("chatMessages").child(messageId).updateChildren(
+                mapOf("text" to cleanText, "editedAtMs" to editedAt)
+            ).addOnFailureListener {
+                updateLocalMessage(messageId) {
+                    it.copy(text = target.text, editedAtMs = target.editedAtMs)
+                }
+                onError?.invoke("Couldn't save edit.")
+            }
+        }
         return true
+    }
+
+    fun deleteChatMessage(
+        messageId: String,
+        requesterUid: String,
+        onError: ((String) -> Unit)? = null
+    ): Boolean {
+        val room = _activeRoom.value ?: return false
+        val safeUid = sanitizeKey(requesterUid)
+        val target = room.chatMessages.firstOrNull { it.id == messageId } ?: return false
+        if (!ChatPermissions.canDeleteForEveryone(target, safeUid)) return false
+        _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
+        val ref = activeRoomRef
+        if (ref != null) {
+            ref.child("chatMessages").child(messageId).removeValue()
+                .addOnFailureListener {
+                    val cur = _activeRoom.value
+                    if (cur != null && cur.chatMessages.none { it.id == target.id }) {
+                        _activeRoom.value = cur.copy(
+                            chatMessages = (cur.chatMessages + target).sortedBy { it.timestampMs }
+                        )
+                    }
+                    onError?.invoke("Couldn't delete message.")
+                }
+        }
+        return true
+    }
+
+    private fun updateLocalMessage(messageId: String, transform: (ChatMessage) -> ChatMessage) {
+        val room = _activeRoom.value ?: return
+        val updated = room.chatMessages.map { if (it.id == messageId) transform(it) else it }
+        _activeRoom.value = room.copy(chatMessages = updated)
     }
 
     fun setTypingStatus(user: UserProfile, isTyping: Boolean) {
@@ -852,14 +999,25 @@ class RoomSyncRepository(
     fun toggleMessageReaction(messageId: String, emoji: String, userUid: String) {
         val room = _activeRoom.value ?: return
         val safeUid = sanitizeKey(userUid)
+        val target = room.chatMessages.firstOrNull { it.id == messageId } ?: return
+        if (target.isSystemEvent || target.sendStatus != ChatSendStatus.SENT || emoji.isBlank()) return
+        val wasReacted = target.reactions[emoji]?.contains(safeUid) == true
         val updatedMessages = room.chatMessages.map { msg ->
             if (msg.id != messageId) msg
             else msg.copy(reactions = ChatHelpers.toggleReaction(msg.reactions, emoji, safeUid))
         }
         _activeRoom.value = room.copy(chatMessages = updatedMessages)
-        val targetMsg = updatedMessages.firstOrNull { it.id == messageId } ?: return
-        activeRoomRef?.child("chatMessages")?.child(messageId)?.child("reactions")
-            ?.setValue(targetMsg.reactions)
+        val reactionLeafRef = activeRoomRef
+            ?.child("chatMessages")
+            ?.child(messageId)
+            ?.child("reactions")
+            ?.child(emoji)
+            ?.child(safeUid)
+        if (wasReacted) {
+            reactionLeafRef?.removeValue()
+        } else {
+            reactionLeafRef?.setValue(true)
+        }
     }
 
     private fun updateQueue(newQueue: List<Track>) {
@@ -973,8 +1131,13 @@ class RoomSyncRepository(
 
     private fun mergeWithLocalSystemEvents(remoteMessages: List<ChatMessage>): List<ChatMessage> {
         val sysSnapshot = synchronized(localSystemMessages) { localSystemMessages.toList() }
-        if (sysSnapshot.isEmpty()) return remoteMessages
-        return (remoteMessages.filterNot { it.isSystemEvent } + sysSnapshot)
+        val remoteIds = remoteMessages.map { it.id }.toSet()
+        val pendingSnapshot = synchronized(pendingLocalMessages) {
+            pendingLocalMessages.entries.removeAll { it.key in remoteIds }
+            pendingLocalMessages.values.toList()
+        }
+        if (sysSnapshot.isEmpty() && pendingSnapshot.isEmpty()) return remoteMessages
+        return (remoteMessages.filterNot { it.isSystemEvent } + sysSnapshot + pendingSnapshot)
             .distinctBy { it.id }
             .sortedBy { it.timestampMs }
             .takeLast(140)
@@ -1069,7 +1232,14 @@ class RoomSyncRepository(
             val reactions = mutableMapOf<String, List<String>>()
             c.child("reactions").children.forEach { r ->
                 val emoji = r.key ?: return@forEach
-                val uids = r.children.mapNotNull { it.safeString().takeIf { s -> s.isNotBlank() } }
+                val uids = r.children.mapNotNull { child ->
+                    val rawVal = child.value
+                    when {
+                        rawVal is Boolean && rawVal -> child.key?.takeIf { it.isNotBlank() }
+                        rawVal is String && rawVal.isNotBlank() -> rawVal
+                        else -> null
+                    }
+                }.distinct()
                 if (uids.isNotEmpty()) reactions[emoji] = uids
             }
             ChatMessage(
@@ -1083,7 +1253,8 @@ class RoomSyncRepository(
                 replyToId = c.child("replyToId").safeString(),
                 replyToAuthor = c.child("replyToAuthor").safeString(),
                 replyToText = c.child("replyToText").safeString(),
-                sharedTrack = sharedTrack
+                sharedTrack = sharedTrack,
+                editedAtMs = c.child("editedAtMs").safeLong(0L)
             )
         }.sortedBy { it.timestampMs }
 
@@ -1196,10 +1367,16 @@ class RoomSyncRepository(
         put("senderAvatar", senderAvatar)
         put("text", text)
         put("timestampMs", timestampMs)
-        put("reactions", reactions)
-        replyToId?.takeIf { it.isNotBlank() }?.let { put("replyToId", it) }
-        replyToAuthor?.takeIf { it.isNotBlank() }?.let { put("replyToAuthor", it) }
-        replyToText?.takeIf { it.isNotBlank() }?.let { put("replyToText", it) }
+        if (reactions.isNotEmpty()) {
+            put(
+                "reactions",
+                reactions.mapValues { (_, uids) -> uids.distinct().associateWith { true } }
+            )
+        }
+        if (editedAtMs > 0L) put("editedAtMs", editedAtMs)
+        replyToId.takeIf { it.isNotBlank() }?.let { put("replyToId", it) }
+        replyToAuthor.takeIf { it.isNotBlank() }?.let { put("replyToAuthor", it) }
+        replyToText.takeIf { it.isNotBlank() }?.let { put("replyToText", it) }
         sharedTrack?.let { put("sharedTrack", it.toFirebaseMap()) }
     }
 

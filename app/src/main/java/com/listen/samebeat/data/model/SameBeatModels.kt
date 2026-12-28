@@ -195,6 +195,12 @@ data class TypingMember(
     val updatedAtMs: Long = 0L
 )
 
+enum class ChatSendStatus {
+    SENT,
+    SENDING,
+    FAILED
+}
+
 data class ChatMessage(
     val id: String = "",
     val senderUid: String = "",
@@ -207,8 +213,49 @@ data class ChatMessage(
     val replyToId: String = "",
     val replyToAuthor: String = "",
     val replyToText: String = "",
-    val sharedTrack: Track? = null
-)
+    val sharedTrack: Track? = null,
+    val editedAtMs: Long = 0L,
+    val sendStatus: ChatSendStatus = ChatSendStatus.SENT,
+    val sendError: String = ""
+) {
+    val isEdited: Boolean get() = editedAtMs > 0L
+}
+
+object ChatValidation {
+    const val MAX_CHAT_CHARS = 1000
+    const val COUNTER_SHOW_THRESHOLD = 900
+
+    sealed class Result {
+        data class Valid(val text: String) : Result()
+        data object Empty : Result()
+        data class TooLong(val length: Int, val max: Int = MAX_CHAT_CHARS) : Result()
+    }
+
+    fun validate(rawText: String, hasSharedTrack: Boolean = false): Result {
+        val trimmed = rawText.trim()
+        return when {
+            trimmed.isEmpty() && !hasSharedTrack -> Result.Empty
+            trimmed.length > MAX_CHAT_CHARS -> Result.TooLong(trimmed.length)
+            else -> Result.Valid(trimmed)
+        }
+    }
+}
+
+object ChatPermissions {
+    fun canEdit(message: ChatMessage, currentUid: String): Boolean {
+        if (message.isSystemEvent || currentUid.isBlank()) return false
+        if (message.sendStatus != ChatSendStatus.SENT) return false
+        return message.senderUid == currentUid
+    }
+
+    fun canDeleteForEveryone(message: ChatMessage, currentUid: String): Boolean {
+        if (message.isSystemEvent || currentUid.isBlank()) return false
+        if (message.sendStatus != ChatSendStatus.SENT) return false
+        return message.senderUid == currentUid
+    }
+
+    fun canDeleteForMe(message: ChatMessage): Boolean = !message.isSystemEvent
+}
 
 data class GroupedChatMessage(
     val message: ChatMessage,
@@ -226,6 +273,14 @@ object ChatHelpers {
     const val GROUP_WINDOW_MS = 120_000L
     const val TYPING_STALE_MS = 6_000L
     const val RECENT_EMOJI_MAX = 24
+
+    fun filterHidden(
+        messages: List<ChatMessage>,
+        hiddenIds: Set<String>
+    ): List<ChatMessage> {
+        if (hiddenIds.isEmpty()) return messages
+        return messages.filterNot { it.id in hiddenIds }
+    }
 
     fun groupMessages(
         messages: List<ChatMessage>,

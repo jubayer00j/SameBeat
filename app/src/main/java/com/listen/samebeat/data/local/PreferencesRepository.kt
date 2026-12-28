@@ -194,6 +194,32 @@ class PreferencesRepository(context: Context) {
             else putString(KEY_LAST_SEEN_NOTIFICATION_TOP_ID, id)
         }.apply()
     }
+
+    private fun hiddenChatKey(uid: String, roomCode: String): String {
+        val safeUid = uid.trim().ifBlank { "guest" }
+        val safeRoom = roomCode.trim().uppercase().ifBlank { "GLOBAL" }
+        return "hidden_chat_msgs_${safeUid}_$safeRoom"
+    }
+
+    fun getHiddenChatMessageIds(uid: String, roomCode: String): Set<String> {
+        return prefs.getStringSet(hiddenChatKey(uid, roomCode), emptySet())?.toSet().orEmpty()
+    }
+
+    fun hideChatMessageForMe(uid: String, roomCode: String, messageId: String): Set<String> {
+        val cleanId = messageId.trim()
+        if (cleanId.isBlank()) return getHiddenChatMessageIds(uid, roomCode)
+        val key = hiddenChatKey(uid, roomCode)
+        val updated = LinkedHashSet(prefs.getStringSet(key, emptySet()).orEmpty()).apply {
+            add(cleanId)
+        }
+        val capped = if (updated.size > 500) {
+            updated.toList().takeLast(500).toSet()
+        } else {
+            updated.toSet()
+        }
+        prefs.edit().putStringSet(key, capped).apply()
+        return capped
+    }
 }
 
 /**

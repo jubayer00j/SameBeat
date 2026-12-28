@@ -211,6 +211,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val romanizedTrackIds: StateFlow<Set<String>> = container.preferencesRepository.romanizedTrackIds
     val ytmBannerDismissedAtMs: StateFlow<Long> = container.preferencesRepository.ytmBannerDismissedAtMs
 
+    private val _hiddenChatMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenChatMessageIds: StateFlow<Set<String>> = _hiddenChatMessageIds.asStateFlow()
+
     fun toggleLyricsRomanization(videoId: String) {
         container.preferencesRepository.toggleTrackRomanized(videoId)
     }
@@ -316,6 +319,20 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         observeRoomActivityEvents()
         observeTrackChangesForLyrics()
         observeAutoDownloadTriggers()
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                activeRoom.map { it?.code.orEmpty() },
+                userProfile.map { it.uid }
+            ) { code, uid -> code to uid }
+                .distinctUntilChanged()
+                .collect { (code, uid) ->
+                    _hiddenChatMessageIds.value = if (code.isBlank()) {
+                        emptySet()
+                    } else {
+                        container.preferencesRepository.getHiddenChatMessageIds(uid, code)
+                    }
+                }
+        }
         if (ytMusicStatus.value == YtMusicStatus.CONNECTED) {
             refreshYouTubeMusicLibrary()
         }
@@ -1624,28 +1641,63 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             text = text,
             user = effectiveChatUser(),
             replyTo = replyTo,
-            sharedTrack = sharedTrack
+            sharedTrack = sharedTrack,
+            onError = { msg -> _snackbarMessage.value = msg }
+        )
+    }
+
+    fun retryChatMessage(messageId: String) {
+        container.roomSyncRepository.retryChatMessage(
+            messageId = messageId,
+            onError = { msg -> _snackbarMessage.value = msg }
+        )
+    }
+
+    fun dismissFailedChatMessage(messageId: String) {
+        container.roomSyncRepository.dismissFailedChatMessage(messageId)
+    }
+
+    fun editChatMessage(messageId: String, newText: String): Boolean {
+        return container.roomSyncRepository.editChatMessage(
+            messageId = messageId,
+            newText = newText,
+            requesterUid = userProfile.value.uid,
+            onError = { msg -> _snackbarMessage.value = msg }
+        )
+    }
+
+    fun hideChatMessageForMe(messageId: String) {
+        val code = activeRoom.value?.code ?: return
+        val uid = userProfile.value.uid
+        _hiddenChatMessageIds.value = container.preferencesRepository.hideChatMessageForMe(
+            uid = uid,
+            roomCode = code,
+            messageId = messageId
         )
     }
 
     fun shareTrackToChat(track: Track) {
         if (activeRoom.value == null) return
         onChatTypingChanged(false)
-        container.roomSyncRepository.sendChatMessage(
-            text = "Shared ${track.title}",
+        val ok = container.roomSyncRepository.sendChatMessage(
+            text = "Shared ${track.title}".take(com.listen.samebeat.data.model.ChatValidation.MAX_CHAT_CHARS),
             user = effectiveChatUser(),
-            sharedTrack = track
+            sharedTrack = track,
+            onError = { msg -> _snackbarMessage.value = msg }
         )
-        _snackbarMessage.value = "Shared \"${track.title}\" to room chat"
+        if (ok) {
+            _snackbarMessage.value = "Shared \"${track.title}\" to room chat"
+        }
     }
 
     fun deleteChatMessage(messageId: String) {
         val deleted = container.roomSyncRepository.deleteChatMessage(
             messageId = messageId,
-            requesterUid = userProfile.value.uid
+            requesterUid = userProfile.value.uid,
+            onError = { msg -> _snackbarMessage.value = msg }
         )
         if (!deleted) {
-            _snackbarMessage.value = "Couldn't delete message"
+            _snackbarMessage.value = "Only the sender can delete this message for everyone"
         }
     }
 

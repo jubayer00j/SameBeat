@@ -52,11 +52,17 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,6 +103,9 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.listen.samebeat.data.model.ChatHelpers
 import com.listen.samebeat.data.model.ChatMessage
+import com.listen.samebeat.data.model.ChatPermissions
+import com.listen.samebeat.data.model.ChatSendStatus
+import com.listen.samebeat.data.model.ChatValidation
 import com.listen.samebeat.data.model.GroupedChatMessage
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
@@ -128,7 +137,15 @@ fun RoomChatView(
     onTogglePlayPause: () -> Unit,
     onOpenPlayerTab: () -> Unit,
     onPlayTrackNow: (Track) -> Unit,
-    onQueueTrack: (Track) -> Unit
+    onQueueTrack: (Track) -> Unit,
+    hiddenMessageIds: Set<String> = emptySet(),
+    onEditMessage: (messageId: String, newText: String) -> Boolean = { _, _ -> false },
+    onHideMessageForMe: (messageId: String) -> Unit = {},
+    onRetryMessage: (messageId: String) -> Unit = {},
+    onDismissFailedMessage: (messageId: String) -> Unit = {},
+    onSkipPrevious: () -> Unit = {},
+    onSkipNext: () -> Unit = {},
+    canControlPlayback: Boolean = true
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -148,14 +165,18 @@ fun RoomChatView(
 
     var draft by remember { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var reactionPickerTargetMsgId by remember { mutableStateOf<String?>(null) }
     var showComposerEmojiPicker by remember { mutableStateOf(false) }
     var showShareTrackSheet by remember { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
 
-    val groupedMessages = remember(room.chatMessages) {
-        ChatHelpers.groupMessages(room.chatMessages)
+    val visibleMessages = remember(room.chatMessages, hiddenMessageIds) {
+        ChatHelpers.filterHidden(room.chatMessages, hiddenMessageIds)
+    }
+    val groupedMessages = remember(visibleMessages) {
+        ChatHelpers.groupMessages(visibleMessages)
     }
     val typingOthers = remember(room.typingMembers, currentUid) {
         ChatHelpers.pruneStaleTypingMembers(
@@ -221,15 +242,18 @@ fun RoomChatView(
             .imePadding()
             .padding(bottom = bottomDockPadding)
     ) {
-        // Compact Now Playing mini-bar at top of Chat (matches mockup)
+        // Compact Now Playing mini-bar at top of Chat (with Prev / Play-Pause / Next)
         room.currentTrack?.let { currentTrack ->
             ChatNowPlayingMiniBar(
                 track = currentTrack,
                 isPlaying = isPlaying,
                 reducedMotion = reducedMotion,
+                canControlPlayback = canControlPlayback,
                 imageLoader = imageLoader,
                 onClick = onOpenPlayerTab,
-                onTogglePlayPause = onTogglePlayPause
+                onSkipPrevious = onSkipPrevious,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext
             )
             Spacer(modifier = Modifier.height(6.dp))
         }
@@ -292,16 +316,21 @@ fun RoomChatView(
                                 isHighlighted = isHighlighted,
                                 imageLoader = imageLoader,
                                 onSwipeToReply = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    replyingTo = grouped.message
+                                    if (grouped.message.sendStatus == ChatSendStatus.SENT) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        editingMessage = null
+                                        replyingTo = grouped.message
+                                    }
                                 },
                                 onLongPress = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     actionTargetMessage = grouped.message
                                 },
                                 onDoubleTap = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleReaction(grouped.message.id, "❤️")
+                                    if (grouped.message.sendStatus == ChatSendStatus.SENT) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleReaction(grouped.message.id, "❤️")
+                                    }
                                 },
                                 onToggleReaction = { emoji ->
                                     onToggleReaction(grouped.message.id, emoji)
@@ -316,7 +345,9 @@ fun RoomChatView(
                                     }
                                 },
                                 onPlaySharedTrack = onPlayTrackNow,
-                                onQueueSharedTrack = onQueueTrack
+                                onQueueSharedTrack = onQueueTrack,
+                                onRetry = { onRetryMessage(grouped.message.id) },
+                                onDismissFailed = { onDismissFailedMessage(grouped.message.id) }
                             )
                         }
                     }
@@ -393,9 +424,27 @@ fun RoomChatView(
             )
         }
 
+        // Dismissible Edit Mode Bar above composer
+        AnimatedVisibility(
+            visible = editingMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            editingMessage?.let { target ->
+                ComposerEditPreviewBar(
+                    target = target,
+                    onDismiss = {
+                        editingMessage = null
+                        draft = ""
+                    },
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+            }
+        }
+
         // Dismissible Reply Quote Preview Bar above composer
         AnimatedVisibility(
-            visible = replyingTo != null,
+            visible = replyingTo != null && editingMessage == null,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -408,19 +457,53 @@ fun RoomChatView(
             }
         }
 
-        // Pill-shaped multi-line composer
+        // Pill-shaped multi-line composer with 1000-character limit & counter near limit
+        if (draft.length >= ChatValidation.COUNTER_SHOW_THRESHOLD) {
+            val atLimit = draft.length >= ChatValidation.MAX_CHAT_CHARS
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = if (atLimit) {
+                        "${draft.length}/${ChatValidation.MAX_CHAT_CHARS} limit reached"
+                    } else {
+                        "${draft.length}/${ChatValidation.MAX_CHAT_CHARS}"
+                    },
+                    color = if (atLimit) SameBeatColors.DangerCoral else SameBeatColors.SecondaryText,
+                    fontSize = 11.sp,
+                    fontWeight = if (atLimit) FontWeight.SemiBold else FontWeight.Medium
+                )
+            }
+        }
+
         ChatComposerPill(
             draft = draft,
+            isEditing = editingMessage != null,
             onDraftChange = { next ->
-                draft = next
-                onTypingChanged(next.isNotBlank())
+                val capped = next.take(ChatValidation.MAX_CHAT_CHARS)
+                draft = capped
+                if (editingMessage == null) {
+                    onTypingChanged(capped.isNotBlank())
+                }
             },
             onSend = {
-                val clean = draft.trim()
-                if (clean.isNotEmpty()) {
-                    onSendChat(clean, replyingTo, null)
-                    draft = ""
-                    replyingTo = null
+                val validation = ChatValidation.validate(draft)
+                if (validation is ChatValidation.Result.Valid) {
+                    val activeEdit = editingMessage
+                    if (activeEdit != null) {
+                        val ok = onEditMessage(activeEdit.id, validation.text)
+                        if (ok) {
+                            editingMessage = null
+                            draft = ""
+                        }
+                    } else {
+                        onSendChat(validation.text, replyingTo, null)
+                        draft = ""
+                        replyingTo = null
+                    }
                 }
             },
             onOpenShareTrack = { showShareTrackSheet = true },
@@ -431,9 +514,13 @@ fun RoomChatView(
         )
     }
 
-    // Long-press Message Action Sheet (Quick-React bar + "+" full picker + Reply / Copy / Delete)
+    // Long-press Message Action Sheet (Quick-React bar + ownership-gated Edit / Delete / Hide / Reply / Copy)
     actionTargetMessage?.let { target ->
-        val canDelete = !target.isSystemEvent && (target.senderUid == currentUid || room.hostUid == currentUid)
+        val isFailed = target.sendStatus == ChatSendStatus.FAILED
+        val isSent = target.sendStatus == ChatSendStatus.SENT
+        val canEdit = ChatPermissions.canEdit(target, currentUid)
+        val canDeleteForEveryone = ChatPermissions.canDeleteForEveryone(target, currentUid)
+        val canDeleteForMe = ChatPermissions.canDeleteForMe(target)
         ModalBottomSheet(
             onDismissRequest = { actionTargetMessage = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -447,91 +534,140 @@ fun RoomChatView(
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Quick-React Emoji Row + "+" button
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(SameBeatColors.ElevatedSurface)
-                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    QuickReactEmojis.forEach { emoji ->
-                        val reacted = target.reactions[emoji]?.contains(currentUid) == true
+                if (isSent) {
+                    // Quick-React Emoji Row + "+" button
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(SameBeatColors.ElevatedSurface)
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        QuickReactEmojis.forEach { emoji ->
+                            val reacted = target.reactions[emoji]?.contains(currentUid) == true
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (reacted) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                        else Color.Transparent
+                                    )
+                                    .border(
+                                        width = if (reacted) 1.dp else 0.dp,
+                                        color = if (reacted) SameBeatColors.AuroraCyan else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        onToggleReaction(target.id, emoji)
+                                        actionTargetMessage = null
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 22.sp)
+                            }
+                        }
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (reacted) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
-                                    else Color.Transparent
-                                )
-                                .border(
-                                    width = if (reacted) 1.dp else 0.dp,
-                                    color = if (reacted) SameBeatColors.AuroraCyan else Color.Transparent,
-                                    shape = CircleShape
-                                )
+                                .background(SameBeatColors.SurfaceCard)
+                                .border(1.dp, SameBeatColors.BorderSubtle, CircleShape)
                                 .clickable {
-                                    onToggleReaction(target.id, emoji)
+                                    reactionPickerTargetMsgId = target.id
                                     actionTargetMessage = null
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(text = emoji, fontSize = 22.sp)
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "More reactions",
+                                tint = SameBeatColors.PrimaryText,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(SameBeatColors.SurfaceCard)
-                            .border(1.dp, SameBeatColors.BorderSubtle, CircleShape)
-                            .clickable {
-                                reactionPickerTargetMsgId = target.id
-                                actionTargetMessage = null
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "More reactions",
-                            tint = SameBeatColors.PrimaryText,
-                            modifier = Modifier.size(20.dp)
-                        )
                     }
                 }
 
-                // Actions: Reply, Copy, Delete
-                MessageActionRow(
-                    icon = Icons.AutoMirrored.Rounded.Reply,
-                    label = "Reply",
-                    tint = SameBeatColors.AuroraCyan,
-                    onClick = {
-                        replyingTo = target
-                        actionTargetMessage = null
-                    }
-                )
-                MessageActionRow(
-                    icon = Icons.Rounded.ContentCopy,
-                    label = "Copy text",
-                    tint = SameBeatColors.PrimaryText,
-                    onClick = {
-                        clipboard.setText(AnnotatedString(target.text))
-                        actionTargetMessage = null
-                    }
-                )
-                if (canDelete) {
+                if (isFailed) {
                     MessageActionRow(
-                        icon = Icons.Rounded.DeleteOutline,
-                        label = "Delete message",
-                        tint = SameBeatColors.DangerCoral,
+                        icon = Icons.Rounded.Refresh,
+                        label = "Retry sending",
+                        tint = SameBeatColors.AuroraCyan,
                         onClick = {
-                            onDeleteMessage(target.id)
+                            onRetryMessage(target.id)
                             actionTargetMessage = null
                         }
                     )
+                    MessageActionRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Remove unsent message",
+                        tint = SameBeatColors.DangerCoral,
+                        onClick = {
+                            onDismissFailedMessage(target.id)
+                            actionTargetMessage = null
+                        }
+                    )
+                } else {
+                    if (isSent) {
+                        MessageActionRow(
+                            icon = Icons.AutoMirrored.Rounded.Reply,
+                            label = "Reply",
+                            tint = SameBeatColors.AuroraCyan,
+                            onClick = {
+                                editingMessage = null
+                                replyingTo = target
+                                actionTargetMessage = null
+                            }
+                        )
+                    }
+                    MessageActionRow(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = "Copy text",
+                        tint = SameBeatColors.PrimaryText,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(target.text))
+                            actionTargetMessage = null
+                        }
+                    )
+                    if (canEdit) {
+                        MessageActionRow(
+                            icon = Icons.Rounded.Edit,
+                            label = "Edit message",
+                            tint = SameBeatColors.AuroraCyan,
+                            onClick = {
+                                replyingTo = null
+                                editingMessage = target
+                                draft = target.text.take(ChatValidation.MAX_CHAT_CHARS)
+                                actionTargetMessage = null
+                            }
+                        )
+                    }
+                    if (canDeleteForMe) {
+                        MessageActionRow(
+                            icon = Icons.Rounded.VisibilityOff,
+                            label = "Delete for me",
+                            tint = SameBeatColors.SecondaryText,
+                            onClick = {
+                                onHideMessageForMe(target.id)
+                                actionTargetMessage = null
+                            }
+                        )
+                    }
+                    if (canDeleteForEveryone) {
+                        MessageActionRow(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = "Delete for everyone",
+                            tint = SameBeatColors.DangerCoral,
+                            onClick = {
+                                onDeleteMessage(target.id)
+                                actionTargetMessage = null
+                            }
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
             }
@@ -557,9 +693,12 @@ fun RoomChatView(
             title = "Emoji",
             recentEmojis = recentEmojis,
             onSelectEmoji = { emoji ->
-                draft += emoji
-                onRecordRecentEmoji(emoji)
-                onTypingChanged(true)
+                val next = draft + emoji
+                if (next.length <= ChatValidation.MAX_CHAT_CHARS) {
+                    draft = next
+                    onRecordRecentEmoji(emoji)
+                    if (editingMessage == null) onTypingChanged(true)
+                }
             },
             onDismiss = { showComposerEmojiPicker = false }
         )
@@ -572,7 +711,7 @@ fun RoomChatView(
             queue = room.queue,
             imageLoader = imageLoader,
             onShareTrack = { track ->
-                onSendChat("Shared ${track.title}", replyingTo, track)
+                onSendChat("Shared ${track.title}".take(ChatValidation.MAX_CHAT_CHARS), replyingTo, track)
                 replyingTo = null
                 showShareTrackSheet = false
             },
@@ -586,9 +725,12 @@ private fun ChatNowPlayingMiniBar(
     track: Track,
     isPlaying: Boolean,
     reducedMotion: Boolean,
+    canControlPlayback: Boolean,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
-    onTogglePlayPause: () -> Unit
+    onSkipPrevious: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -598,16 +740,16 @@ private fun ChatNowPlayingMiniBar(
             .background(SameBeatColors.SurfaceCard)
             .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         SameBeatArtwork(
             url = track.thumbUrl,
             contentDescription = track.title,
             imageLoader = imageLoader,
             cornerRadius = 10.dp,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(38.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -619,7 +761,7 @@ private fun ChatNowPlayingMiniBar(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = track.artist.ifBlank { "Now Playing" },
+                text = track.displayArtist(),
                 color = SameBeatColors.SecondaryText,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -627,24 +769,59 @@ private fun ChatNowPlayingMiniBar(
             )
         }
         MiniWaveformBars(isPlaying = isPlaying, reducedMotion = reducedMotion)
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald)
-                    )
-                )
-                .clickable(onClick = onTogglePlayPause),
-            contentAlignment = Alignment.Center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color(0xFF001317),
-                modifier = Modifier.size(19.dp)
-            )
+            IconButton(
+                onClick = onSkipPrevious,
+                enabled = canControlPlayback,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous track",
+                    tint = if (canControlPlayback) SameBeatColors.PrimaryText
+                    else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                if (canControlPlayback) SameBeatColors.AuroraCyan else SameBeatColors.ElevatedSurface,
+                                if (canControlPlayback) SameBeatColors.AuroraEmerald else SameBeatColors.ElevatedSurface
+                            )
+                        )
+                    )
+                    .clickable(enabled = canControlPlayback, onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = if (canControlPlayback) Color(0xFF001317)
+                    else SameBeatColors.SecondaryText.copy(alpha = 0.5f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(
+                onClick = onSkipNext,
+                enabled = canControlPlayback,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Next track",
+                    tint = if (canControlPlayback) SameBeatColors.PrimaryText
+                    else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -755,7 +932,9 @@ private fun GroupedChatBubbleItem(
     onToggleReaction: (String) -> Unit,
     onQuoteClick: (String) -> Unit,
     onPlaySharedTrack: (Track) -> Unit,
-    onQueueSharedTrack: (Track) -> Unit
+    onQueueSharedTrack: (Track) -> Unit,
+    onRetry: () -> Unit = {},
+    onDismissFailed: () -> Unit = {}
 ) {
     val msg = grouped.message
     var dragOffsetPx by remember(msg.id) { mutableFloatStateOf(0f) }
@@ -930,12 +1109,20 @@ private fun GroupedChatBubbleItem(
                             lineHeight = 20.sp
                         )
 
-                        if (grouped.isLastInGroup || isOwn) {
+                        if (grouped.isLastInGroup || isOwn || msg.isEdited || msg.sendStatus != ChatSendStatus.SENT) {
                             Row(
                                 modifier = Modifier.align(Alignment.End),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (msg.isEdited) {
+                                    Text(
+                                        text = "edited",
+                                        color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.65f)
+                                        else SameBeatColors.SecondaryText.copy(alpha = 0.7f),
+                                        fontSize = 10.sp
+                                    )
+                                }
                                 Text(
                                     text = formatChatTime(msg.timestampMs),
                                     color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.72f)
@@ -943,15 +1130,69 @@ private fun GroupedChatBubbleItem(
                                     fontSize = 10.sp
                                 )
                                 if (isOwn) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DoneAll,
-                                        contentDescription = null,
-                                        tint = SameBeatColors.AuroraCyan,
-                                        modifier = Modifier.size(13.dp)
-                                    )
+                                    when (msg.sendStatus) {
+                                        ChatSendStatus.SENT -> Icon(
+                                            imageVector = Icons.Rounded.DoneAll,
+                                            contentDescription = null,
+                                            tint = SameBeatColors.AuroraCyan,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        ChatSendStatus.SENDING -> Text(
+                                            text = "sending…",
+                                            color = SameBeatColors.SecondaryText,
+                                            fontSize = 9.5.sp
+                                        )
+                                        ChatSendStatus.FAILED -> Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = "Failed to send",
+                                            tint = SameBeatColors.DangerCoral,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+
+                // Failed send retry / remove pill (never let messages silently vanish)
+                if (isOwn && msg.sendStatus == ChatSendStatus.FAILED) {
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(SameBeatColors.DangerCoral.copy(alpha = 0.14f))
+                                .border(1.dp, SameBeatColors.DangerCoral.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRetry)
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry",
+                                tint = SameBeatColors.DangerCoral,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Not sent • Tap to retry",
+                                color = SameBeatColors.DangerCoral,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = "Remove",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier
+                                .clickable(onClick = onDismissFailed)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
                     }
                 }
 
@@ -1342,15 +1583,67 @@ private fun ComposerReplyPreviewBar(
 }
 
 @Composable
+private fun ComposerEditPreviewBar(
+    target: ChatMessage,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SameBeatColors.SurfaceCard)
+            .border(1.dp, SameBeatColors.AuroraEmerald.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(SameBeatColors.AuroraEmerald)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Editing message",
+                color = SameBeatColors.AuroraEmerald,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = target.text,
+                color = SameBeatColors.SecondaryText,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel edit",
+                tint = SameBeatColors.SecondaryText,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChatComposerPill(
     draft: String,
+    isEditing: Boolean = false,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onOpenShareTrack: () -> Unit,
     onOpenEmojiPicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val canSend = draft.isNotBlank()
+    val canSend = ChatValidation.validate(draft) is ChatValidation.Result.Valid
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
@@ -1425,7 +1718,7 @@ private fun ChatComposerPill(
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = "Send message",
+                contentDescription = if (isEditing) "Save edit" else "Send message",
                 tint = if (canSend) Color(0xFF001317) else SameBeatColors.SecondaryText.copy(alpha = 0.5f),
                 modifier = Modifier.size(18.dp)
             )
