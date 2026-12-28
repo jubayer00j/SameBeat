@@ -162,12 +162,23 @@ class PlaybackController(
     private var preResolveJob: Job? = null
     private var soloAutoplayJob: Job? = null
     private val soloAutoplayGeneration = AtomicLong(0L)
+    private var roomAutoplayJob: Job? = null
+    private val roomAutoplayGeneration = AtomicLong(0L)
+    private var lastRoomAutoplaySeedTrackId: String? = null
+
+    private fun invalidatePendingRoomAutoplay() {
+        roomAutoplayGeneration.incrementAndGet()
+        roomAutoplayJob?.cancel()
+        roomAutoplayJob = null
+        lastRoomAutoplaySeedTrackId = null
+    }
 
     private fun invalidatePendingSoloAutoplay() {
         soloAutoplayGeneration.incrementAndGet()
         soloAutoplayJob?.cancel()
         soloAutoplayJob = null
         lastAutoplaySeedTrackId = null
+        invalidatePendingRoomAutoplay()
     }
 
     private val _positionMs = MutableStateFlow(0L)
@@ -826,8 +837,66 @@ class PlaybackController(
             publishLiveStateAndDiagnostics()
             return
         }
-        if (room.autoplay || room.queue.isNotEmpty() || room.repeatMode != RepeatMode.OFF) {
+        val roomCurrent = room.currentTrack
+        val isHost = isRoomAuthority(room)
+        if (room.queue.isNotEmpty() || room.repeatMode != RepeatMode.OFF) {
+            lastRoomAutoplaySeedTrackId = null
             roomSyncRepository.skipToNext()
+        } else if (
+            innerTubeClient != null &&
+            RoomAutoplayPolicy.shouldFetchRelated(
+                isHost = isHost,
+                autoplayEnabled = room.autoplay,
+                queueIsEmpty = room.queue.isEmpty(),
+                repeatMode = room.repeatMode,
+                currentTrackId = roomCurrent?.id,
+                lastSeedTrackId = lastRoomAutoplaySeedTrackId
+            ) &&
+            roomCurrent != null
+        ) {
+            val capturedCode = room.code
+            val seedId = roomCurrent.id
+            lastRoomAutoplaySeedTrackId = seedId
+            val capturedToken = roomAutoplayGeneration.incrementAndGet()
+            runCatching { exoPlayer?.pause() }
+            roomAutoplayJob?.cancel()
+            roomAutoplayJob = scope.launch {
+                val result = try {
+                    innerTubeClient.fetchRelatedTracks(seedId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                val latestRoom = roomSyncRepository.activeRoom.value ?: return@launch
+                if (capturedToken != roomAutoplayGeneration.get()) return@launch
+                if (latestRoom.code != capturedCode) return@launch
+                if (!isRoomAuthority(latestRoom) || !latestRoom.autoplay || latestRoom.queue.isNotEmpty()) return@launch
+                if (latestRoom.repeatMode != RepeatMode.OFF || latestRoom.currentTrack?.id != seedId) return@launch
+
+                val candidates = result.getOrNull().orEmpty()
+                    .filter { it.id.isNotBlank() && it.id != seedId }
+                    .distinctBy { it.id }
+                    .take(10)
+                if (candidates.isNotEmpty()) {
+                    lastRoomAutoplaySeedTrackId = null
+                    roomSyncRepository.applyAutoplayTracks(
+                        nextTrack = candidates.first(),
+                        upcomingQueue = candidates.drop(1)
+                    )
+                } else {
+                    roomSyncRepository.updatePlaybackState(
+                        isPlaying = false,
+                        positionMs = 0L,
+                        durationMs = resolveKnownDurationMs(latestRoom)
+                    )
+                    _statusBanner.value = "Autoplay couldn't find related tracks"
+                }
+                publishLiveStateAndDiagnostics()
+            }
+        } else if (!isHost && room.autoplay && room.queue.isEmpty() && room.repeatMode == RepeatMode.OFF) {
+            // Non-host waits cleanly for the host to fetch related tracks and push to RTDB.
+            runCatching { exoPlayer?.pause() }
         } else {
             roomSyncRepository.updatePlaybackState(
                 isPlaying = false,
@@ -1958,6 +2027,29 @@ object SoloAutoplayGuard {
         if (currentTrackId != seedTrackId || !queueIsEmpty) return CompletionAction.DISCARD
         if (userPausedOrSeekingBack) return CompletionAction.DISCARD
         return CompletionAction.AUTO_ADVANCE
+    }
+}
+
+/**
+ * Pure guard for Host-Authoritative Room Autoplay:
+ * ONLY the room host fetches related tracks via InnerTube when the room queue is empty,
+ * Repeat is OFF, and Autoplay is ON — preventing duplicate fetches across members and
+ * ensuring every phone stays synced on the exact same next track pushed to RTDB.
+ */
+object RoomAutoplayPolicy {
+    fun shouldFetchRelated(
+        isHost: Boolean,
+        autoplayEnabled: Boolean,
+        queueIsEmpty: Boolean,
+        repeatMode: RepeatMode = RepeatMode.OFF,
+        currentTrackId: String? = null,
+        lastSeedTrackId: String? = null
+    ): Boolean {
+        if (!isHost || !autoplayEnabled || !queueIsEmpty) return false
+        if (repeatMode != RepeatMode.OFF) return false
+        val id = currentTrackId?.trim().orEmpty()
+        if (id.isEmpty()) return false
+        return id != lastSeedTrackId
     }
 }
 

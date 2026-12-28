@@ -771,6 +771,34 @@ class RoomSyncRepository(
         return current
     }
 
+    /**
+     * Atomically advances a room to the host's autoplay track and upcoming radio queue.
+     * Should only be called by the room host.
+     */
+    fun applyAutoplayTracks(nextTrack: Track, upcomingQueue: List<Track>) {
+        val room = _activeRoom.value ?: return
+        val normalizedNext = nextTrack.withQueueRowId()
+        val normalizedQueue = upcomingQueue.map { it.withQueueRowId() }
+        val updated = room.copy(
+            currentTrack = normalizedNext,
+            isPlaying = true,
+            positionMs = 0L,
+            serverUpdatedAt = System.currentTimeMillis(),
+            queue = normalizedQueue
+        )
+        _activeRoom.value = updated
+        activeRoomRef?.updateChildren(
+            mapOf(
+                "currentTrack" to normalizedNext.toFirebaseMap(),
+                "isPlaying" to true,
+                "positionMs" to 0L,
+                "serverUpdatedAt" to ServerValue.TIMESTAMP,
+                "queue" to normalizedQueue.map { it.toFirebaseMap() }
+            )
+        )
+        persistRecentRoom(updated)
+    }
+
     fun toggleAutoplay() {
         val room = _activeRoom.value ?: return
         val next = !room.autoplay
