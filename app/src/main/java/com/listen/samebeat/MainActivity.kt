@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
                 val completedDownloadIds by viewModel.completedDownloadIds.collectAsState()
                 val downloadingIds by viewModel.downloadingIds.collectAsState()
                 val romanizedTrackIds by viewModel.romanizedTrackIds.collectAsState()
+                val hiddenChatMessageIds by viewModel.hiddenChatMessageIds.collectAsState()
                 val ytmBannerDismissedAtMs by viewModel.ytmBannerDismissedAtMs.collectAsState()
                 val storageSummary by viewModel.storageSummary.collectAsState()
                 var showLeaveRoomChoiceDialog by remember { mutableStateOf(false) }
@@ -470,6 +471,11 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onToggleReaction = viewModel::toggleReaction,
                                         onDeleteChatMessage = viewModel::deleteChatMessage,
+                                        hiddenChatMessageIds = hiddenChatMessageIds,
+                                        onEditChatMessage = viewModel::editChatMessage,
+                                        onHideChatMessageForMe = viewModel::hideChatMessageForMe,
+                                        onRetryChatMessage = viewModel::retryChatMessage,
+                                        onDismissFailedChatMessage = viewModel::dismissFailedChatMessage,
                                         onRecordEmoji = viewModel::recordRecentEmoji,
                                         onChatTypingChanged = viewModel::onChatTypingChanged,
                                         onShareTrackToChat = viewModel::shareTrackToChat,

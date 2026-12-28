@@ -194,6 +194,11 @@ fun ActiveRoomScreen(
     onSendChat: (String, ChatMessage?, Track?) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onDeleteChatMessage: (String) -> Unit = {},
+    hiddenChatMessageIds: Set<String> = emptySet(),
+    onEditChatMessage: (String, String) -> Boolean = { _, _ -> false },
+    onHideChatMessageForMe: (String) -> Unit = {},
+    onRetryChatMessage: (String) -> Unit = {},
+    onDismissFailedChatMessage: (String) -> Unit = {},
     onRecordEmoji: (String) -> Unit,
     onChatTypingChanged: (Boolean) -> Unit = {},
     onShareTrackToChat: (Track) -> Unit = {},
@@ -371,7 +376,8 @@ fun ActiveRoomScreen(
                         onOpenArtist = onOpenArtist,
                         onOpenArtistChannel = onOpenArtistChannel,
                         completedDownloadIds = completedDownloadIds,
-                        downloadingIds = downloadingIds
+                        downloadingIds = downloadingIds,
+                        extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
                     )
 
                     RoomTab.LIBRARY -> RoomLibraryTabContent(
@@ -391,7 +397,8 @@ fun ActiveRoomScreen(
                         onQueueAllFromPlaylist = onQueueAllFromPlaylist,
                         onOpenArtistChannel = onOpenArtistChannel,
                         completedDownloadIds = completedDownloadIds,
-                        downloadingIds = downloadingIds
+                        downloadingIds = downloadingIds,
+                        extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
                     )
 
                     RoomTab.CHAT -> com.listen.samebeat.ui.components.RoomChatView(
@@ -409,20 +416,54 @@ fun ActiveRoomScreen(
                         onTogglePlayPause = onTogglePlayPause,
                         onOpenPlayerTab = { selectedTab = RoomTab.QUEUE },
                         onPlayTrackNow = onPlayTrackNow,
-                        onQueueTrack = { track -> onAddTrackToQueue(track, false) }
+                        onQueueTrack = { track -> onAddTrackToQueue(track, false) },
+                        hiddenMessageIds = hiddenChatMessageIds,
+                        onEditMessage = onEditChatMessage,
+                        onHideMessageForMe = onHideChatMessageForMe,
+                        onRetryMessage = onRetryChatMessage,
+                        onDismissFailedMessage = onDismissFailedChatMessage,
+                        onSkipPrevious = onSkipPrevious,
+                        onSkipNext = onSkipNext,
+                        canControlPlayback = true
                     )
                 }
 
-                // Floating bottom dock over Player, Discover & Private Library
+                // Floating mini-player (Discover & Library ONLY) + bottom dock over Player, Discover & Private Library
                 if (selectedTab != RoomTab.CHAT) {
-                    FloatingRoomBottomDock(
-                        selectedTab = selectedTab,
-                        onSelectTab = { selectedTab = it },
-                        showLibraryTab = isMusicAccountConnected,
+                    val miniPlayerTrack = room.currentTrack
+                    val showRoomMiniPlayer = miniPlayerTrack != null &&
+                        (selectedTab == RoomTab.DISCOVER || selectedTab == RoomTab.LIBRARY)
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 6.dp)
-                    )
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (showRoomMiniPlayer && miniPlayerTrack != null) {
+                            com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
+                                track = miniPlayerTrack,
+                                isPlaying = isActuallyPlaying,
+                                isBuffering = isBuffering,
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                activeRoomCode = room.code,
+                                imageLoader = imageLoader,
+                                onExpand = { selectedTab = RoomTab.QUEUE },
+                                onSkipPrevious = onSkipPrevious,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onSkipNext = onSkipNext,
+                                isDownloaded = miniPlayerTrack.id in completedDownloadIds,
+                                isDownloading = miniPlayerTrack.id in downloadingIds
+                            )
+                        }
+                        FloatingRoomBottomDock(
+                            selectedTab = selectedTab,
+                            onSelectTab = { selectedTab = it },
+                            showLibraryTab = isMusicAccountConnected
+                        )
+                    }
                 }
             }
 
@@ -1116,7 +1157,8 @@ private fun DiscoverTabContent(
     onOpenArtist: (Track) -> Unit = {},
     onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
     completedDownloadIds: Set<String> = emptySet(),
-    downloadingIds: Set<String> = emptySet()
+    downloadingIds: Set<String> = emptySet(),
+    extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -1141,7 +1183,7 @@ private fun DiscoverTabContent(
     } else {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 116.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 116.dp + extraBottomPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Search Bar
@@ -2089,7 +2131,8 @@ private fun RoomLibraryTabContent(
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     onOpenArtistChannel: (String, String) -> Unit,
     completedDownloadIds: Set<String>,
-    downloadingIds: Set<String>
+    downloadingIds: Set<String>,
+    extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     var filter by remember { mutableStateOf("All") }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
@@ -2116,7 +2159,7 @@ private fun RoomLibraryTabContent(
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 116.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 116.dp + extraBottomPadding),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item(key = "room_lib_header") {
