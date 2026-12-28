@@ -3392,4 +3392,199 @@ class SameBeatCoreTest {
         assertEquals("Unknown Artist", com.listen.samebeat.data.model.Track(artist = "YT Music").displayArtist())
         assertEquals("Arijit Singh", com.listen.samebeat.data.model.Track(artist = "Arijit Singh").displayArtist())
     }
+
+    @Test
+    fun searchPopularityRanker_parsesPlayCountsBoostsOfficialAndDemotesNoiseUnlessExplicit() {
+        val engine = com.listen.samebeat.data.remote.SearchRankingEngine
+
+        // 1) Play / view count parser
+        assertEquals(1_200_000_000L, engine.parsePlayCount("1.2B plays"))
+        assertEquals(45_000_000L, engine.parsePlayCount("45M views"))
+        assertEquals(800_000L, engine.parsePlayCount("800K plays"))
+        assertNull(engine.parsePlayCount("Official Audio"))
+
+        val officialHit = com.listen.samebeat.data.model.Track(
+            id = "v_official",
+            title = "Kesariya",
+            artist = "Arijit Singh",
+            durationMs = 268_000L
+        )
+        val slowedNoise = com.listen.samebeat.data.model.Track(
+            id = "v_slowed",
+            title = "Kesariya (Slowed + Reverb)",
+            artist = "Lofi Vibes",
+            durationMs = 310_000L
+        )
+        val coverNoise = com.listen.samebeat.data.model.Track(
+            id = "v_cover",
+            title = "Kesariya Cover",
+            artist = "Bedroom Singer",
+            durationMs = 240_000L
+        )
+        val signals = mapOf(
+            "v_official" to com.listen.samebeat.data.remote.SearchRankingEngine.TrackSearchSignal(
+                playCount = 450_000_000L,
+                isTopResultCard = true,
+                isOfficialSong = true
+            ),
+            "v_slowed" to com.listen.samebeat.data.remote.SearchRankingEngine.TrackSearchSignal(
+                playCount = 120_000L,
+                isTopResultCard = false,
+                isOfficialSong = false
+            ),
+            "v_cover" to com.listen.samebeat.data.remote.SearchRankingEngine.TrackSearchSignal(
+                playCount = 50_000L,
+                isTopResultCard = false,
+                isOfficialSong = false
+            )
+        )
+
+        // Normal query: official high-play song ranks #1 ahead of slowed/cover noise
+        val normalRanked = engine.rankTracksForQuery(
+            tracks = listOf(slowedNoise, coverNoise, officialHit),
+            query = "Kesariya",
+            signals = signals
+        )
+        assertEquals("v_official", normalRanked.first().id)
+
+        // Explicit noise keyword query ("Kesariya slowed"): slowed version is NOT demoted and surfaces #1
+        val slowedRanked = engine.rankTracksForQuery(
+            tracks = listOf(officialHit, coverNoise, slowedNoise),
+            query = "Kesariya slowed",
+            signals = signals
+        )
+        assertEquals("v_slowed", slowedRanked.first().id)
+    }
+
+    @Test
+    fun innerTubeNotificationsParser_extractsReleaseAndArtistItems() {
+        val json = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "actions": [
+                {
+                  "openPopupAction": {
+                    "popup": {
+                      "multiPageMenuRenderer": {
+                        "sections": [
+                          {
+                            "multiPageMenuNotificationSectionRenderer": {
+                              "items": [
+                                {
+                                  "notificationRenderer": {
+                                    "notificationId": "notif_001",
+                                    "shortMessage": { "runs": [ { "text": "Arijit Singh released a new song: Aurora" } ] },
+                                    "sentTimeText": { "runs": [ { "text": "2 hours ago" } ] },
+                                    "read": false,
+                                    "thumbnail": { "thumbnails": [ { "url": "https://img.example/a.jpg" } ] },
+                                    "navigationEndpoint": { "watchEndpoint": { "videoId": "vidAurora01" } }
+                                  }
+                                },
+                                {
+                                  "notificationRenderer": {
+                                    "notificationId": "notif_002",
+                                    "shortMessage": { "simpleText": "New album from The Weeknd" },
+                                    "sentTimeText": { "simpleText": "1 day ago" },
+                                    "read": true,
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UC0WP5P-ufpRfjbNrmOWwLBQ" } }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val items = com.listen.samebeat.data.remote.InnerTubeClient.parseNotificationsJson(json)
+        assertEquals(2, items.size)
+        assertEquals("notif_001", items[0].id)
+        assertEquals("Arijit Singh released a new song: Aurora", items[0].title)
+        assertEquals("2 hours ago", items[0].timeText)
+        assertEquals("vidAurora01", items[0].videoId)
+        assertTrue(items[0].isUnread)
+
+        assertEquals("notif_002", items[1].id)
+        assertEquals("UC0WP5P-ufpRfjbNrmOWwLBQ", items[1].browseId)
+        assertFalse(items[1].isUnread)
+    }
+
+    @Test
+    fun chatHelpers_groupingReactionsLruTypingAndBackwardCompatReplies() {
+        val base = 1_700_000_000_000L
+        val m1 = com.listen.samebeat.data.model.ChatMessage(
+            id = "m1", senderUid = "u1", senderName = "maya", text = "Hey!", timestampMs = base
+        )
+        val m2 = com.listen.samebeat.data.model.ChatMessage(
+            id = "m2", senderUid = "u1", senderName = "maya", text = "Love this beat", timestampMs = base + 45_000L
+        )
+        val m3 = com.listen.samebeat.data.model.ChatMessage(
+            id = "m3", senderUid = "u1", senderName = "maya", text = "Later msg", timestampMs = base + 300_000L
+        )
+        val sys = com.listen.samebeat.data.model.ChatMessage(
+            id = "sys1", senderUid = "system", senderName = "System", text = "@rafi joined", timestampMs = base + 310_000L, isSystemEvent = true
+        )
+        val m4 = com.listen.samebeat.data.model.ChatMessage(
+            id = "m4", senderUid = "u1", senderName = "maya", text = "Welcome!", timestampMs = base + 320_000L
+        )
+
+        val grouped = com.listen.samebeat.data.model.ChatHelpers.groupMessages(listOf(m1, m2, m3, sys, m4))
+        assertEquals(5, grouped.size)
+        // m1 & m2 grouped within 2 min
+        assertTrue(grouped[0].isFirstInGroup && !grouped[0].isLastInGroup)
+        assertTrue(!grouped[1].isFirstInGroup && grouped[1].isLastInGroup)
+        // m3 split (>2 min gap)
+        assertTrue(grouped[2].isFirstInGroup && grouped[2].isLastInGroup)
+        // system event breaks grouping for m4
+        assertTrue(grouped[4].isFirstInGroup)
+
+        // Reaction toggle + aggregation
+        val r1 = com.listen.samebeat.data.model.ChatHelpers.toggleReaction(emptyMap(), "❤️", "u1")
+        val r2 = com.listen.samebeat.data.model.ChatHelpers.toggleReaction(r1, "❤️", "u2")
+        val r3 = com.listen.samebeat.data.model.ChatHelpers.toggleReaction(r2, "🔥", "u2")
+        val pills = com.listen.samebeat.data.model.ChatHelpers.aggregateReactions(r3, currentUid = "u1")
+        assertEquals("❤️", pills[0].emoji)
+        assertEquals(2, pills[0].count)
+        assertTrue(pills[0].reactedByMe)
+        assertEquals("🔥", pills[1].emoji)
+        assertEquals(1, pills[1].count)
+        assertFalse(pills[1].reactedByMe)
+        // Toggle off removes user; removing last user removes emoji key
+        val rRemoved = com.listen.samebeat.data.model.ChatHelpers.toggleReaction(r3, "🔥", "u2")
+        assertFalse(rRemoved.containsKey("🔥"))
+
+        // Recent emoji LRU capping & ordering
+        val lru = com.listen.samebeat.data.model.ChatHelpers.updateRecentEmojisLru(
+            current = listOf("😀", "🔥", "❤️", "🎶"),
+            emoji = "❤️",
+            maxSize = 3
+        )
+        assertEquals(listOf("❤️", "😀", "🔥"), lru)
+
+        // Typing staleness pruning & self-exclusion
+        val activeTyping = com.listen.samebeat.data.model.ChatHelpers.pruneStaleTypingMembers(
+            members = listOf(
+                com.listen.samebeat.data.model.TypingMember("me", "Me", base - 1_000L),
+                com.listen.samebeat.data.model.TypingMember("rafi", "rafi", base - 2_000L),
+                com.listen.samebeat.data.model.TypingMember("stale", "stale", base - 9_000L)
+            ),
+            nowMs = base,
+            currentUid = "me",
+            staleAfterMs = 6_000L
+        )
+        assertEquals(listOf("rafi"), activeTyping.map { it.uid })
+
+        // Backward-compatible defaults on ChatMessage
+        assertEquals("", m1.replyToId)
+        assertEquals("", m1.replyToAuthor)
+        assertEquals("", m1.replyToText)
+        assertNull(m1.sharedTrack)
+    }
 }
+

@@ -178,6 +178,23 @@ data class HostSettings(
     val skipUnavailableTracks: Boolean = true
 )
 
+data class MusicNotificationItem(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val timeText: String = "",
+    val thumbUrl: String = "",
+    val videoId: String = "",
+    val browseId: String = "",
+    val isUnread: Boolean = false
+)
+
+data class TypingMember(
+    val uid: String = "",
+    val displayName: String = "Listener",
+    val updatedAtMs: Long = 0L
+)
+
 data class ChatMessage(
     val id: String = "",
     val senderUid: String = "",
@@ -186,8 +203,115 @@ data class ChatMessage(
     val text: String = "",
     val timestampMs: Long = System.currentTimeMillis(),
     val reactions: Map<String, List<String>> = emptyMap(),
-    val isSystemEvent: Boolean = false
+    val isSystemEvent: Boolean = false,
+    val replyToId: String = "",
+    val replyToAuthor: String = "",
+    val replyToText: String = "",
+    val sharedTrack: Track? = null
 )
+
+data class GroupedChatMessage(
+    val message: ChatMessage,
+    val isFirstInGroup: Boolean,
+    val isLastInGroup: Boolean
+)
+
+data class AggregatedReaction(
+    val emoji: String,
+    val count: Int,
+    val reactedByMe: Boolean
+)
+
+object ChatHelpers {
+    const val GROUP_WINDOW_MS = 120_000L
+    const val TYPING_STALE_MS = 6_000L
+    const val RECENT_EMOJI_MAX = 24
+
+    fun groupMessages(
+        messages: List<ChatMessage>,
+        groupWindowMs: Long = GROUP_WINDOW_MS
+    ): List<GroupedChatMessage> {
+        if (messages.isEmpty()) return emptyList()
+        return messages.mapIndexed { idx, msg ->
+            if (msg.isSystemEvent) {
+                GroupedChatMessage(msg, isFirstInGroup = true, isLastInGroup = true)
+            } else {
+                val prev = messages.getOrNull(idx - 1)
+                val next = messages.getOrNull(idx + 1)
+                val samePrev = prev != null &&
+                    !prev.isSystemEvent &&
+                    prev.senderUid == msg.senderUid &&
+                    (msg.timestampMs - prev.timestampMs) in 0L..groupWindowMs
+                val sameNext = next != null &&
+                    !next.isSystemEvent &&
+                    next.senderUid == msg.senderUid &&
+                    (next.timestampMs - msg.timestampMs) in 0L..groupWindowMs
+                GroupedChatMessage(
+                    message = msg,
+                    isFirstInGroup = !samePrev,
+                    isLastInGroup = !sameNext
+                )
+            }
+        }
+    }
+
+    fun toggleReaction(
+        reactions: Map<String, List<String>>,
+        emoji: String,
+        uid: String
+    ): Map<String, List<String>> {
+        if (emoji.isBlank() || uid.isBlank()) return reactions
+        val mutable = reactions.mapValues { it.value.toMutableList() }.toMutableMap()
+        val list = mutable.getOrPut(emoji) { mutableListOf() }
+        if (list.contains(uid)) {
+            list.remove(uid)
+        } else {
+            list.add(uid)
+        }
+        if (list.isEmpty()) mutable.remove(emoji)
+        return mutable.mapValues { it.value.toList() }
+    }
+
+    fun aggregateReactions(
+        reactions: Map<String, List<String>>,
+        currentUid: String
+    ): List<AggregatedReaction> {
+        return reactions.entries
+            .mapNotNull { (emoji, uids) ->
+                val distinct = uids.distinct()
+                if (distinct.isEmpty()) null
+                else AggregatedReaction(
+                    emoji = emoji,
+                    count = distinct.size,
+                    reactedByMe = currentUid.isNotBlank() && distinct.contains(currentUid)
+                )
+            }
+            .sortedByDescending { it.count }
+    }
+
+    fun updateRecentEmojisLru(
+        current: List<String>,
+        emoji: String,
+        maxSize: Int = RECENT_EMOJI_MAX
+    ): List<String> {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return current.take(maxSize)
+        return (listOf(clean) + current.filterNot { it == clean }).take(maxSize)
+    }
+
+    fun pruneStaleTypingMembers(
+        members: List<TypingMember>,
+        nowMs: Long,
+        currentUid: String,
+        staleAfterMs: Long = TYPING_STALE_MS
+    ): List<TypingMember> {
+        return members.filter { member ->
+            member.uid.isNotBlank() &&
+                member.uid != currentUid &&
+                (nowMs - member.updatedAtMs) in 0L..staleAfterMs
+        }.sortedBy { it.updatedAtMs }
+    }
+}
 
 enum class RoomActivityType {
     JOINED,
@@ -225,7 +349,8 @@ data class RoomState(
     val queue: List<Track> = emptyList(),
     val members: List<RoomMember> = emptyList(),
     val hostSettings: HostSettings = HostSettings(),
-    val chatMessages: List<ChatMessage> = emptyList()
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val typingMembers: List<TypingMember> = emptyList()
 )
 
 data class RecentRoomItem(

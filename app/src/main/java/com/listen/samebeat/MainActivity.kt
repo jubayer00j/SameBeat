@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 val likedTrackIds by viewModel.likedTrackIds.collectAsState()
                 val artistChannelState by viewModel.artistChannelState.collectAsState()
                 val homeFeedState by viewModel.homeFeedState.collectAsState()
+                val notificationsState by viewModel.notificationsState.collectAsState()
                 val playlists by viewModel.playlists.collectAsState()
                 val subscribedArtists by viewModel.subscribedArtists.collectAsState()
                 val listenAgain by viewModel.listenAgain.collectAsState()
@@ -122,6 +123,7 @@ class MainActivity : ComponentActivity() {
                 val searchPinnedArtist by viewModel.searchPinnedArtist.collectAsState()
                 val equalizerState by viewModel.equalizerState.collectAsState()
                 var showEqualizerSheet by remember { mutableStateOf(false) }
+                var showNotificationsSheet by remember { mutableStateOf(false) }
                 var showGlobalNowPlaying by rememberSaveable { mutableStateOf(false) }
                 var showGlobalLyricsSheet by remember { mutableStateOf(false) }
                 var showGlobalSleepTimerSheet by remember { mutableStateOf(false) }
@@ -381,7 +383,15 @@ class MainActivity : ComponentActivity() {
                                     onDismissYtmBanner = viewModel::dismissYtmConnectBanner,
                                     selectedTab = selectedMainTab,
                                     onSelectTab = { selectedMainTab = it },
-                                    onExpandNowPlaying = { showGlobalNowPlaying = true }
+                                    onExpandNowPlaying = { showGlobalNowPlaying = true },
+                                    hasUnreadNotifications = notificationsState.hasUnread,
+                                    onOpenNotifications = {
+                                        showNotificationsSheet = true
+                                        viewModel.markNotificationsRead()
+                                        if (ytMusicStatus == com.listen.samebeat.data.model.YtMusicStatus.CONNECTED && notificationsState.items.isEmpty()) {
+                                            viewModel.loadMusicNotifications(isRefresh = false, silent = false)
+                                        }
+                                    }
                                 )
                             }
 
@@ -455,9 +465,14 @@ class MainActivity : ComponentActivity() {
                                             navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
                                         },
                                         onRefreshYouTubeMusic = viewModel::refreshYouTubeMusicLibrary,
-                                        onSendChat = viewModel::sendChatMessage,
+                                        onSendChat = { text, replyTo, sharedTrack ->
+                                            viewModel.sendChatMessage(text, replyTo, sharedTrack)
+                                        },
                                         onToggleReaction = viewModel::toggleReaction,
+                                        onDeleteChatMessage = viewModel::deleteChatMessage,
                                         onRecordEmoji = viewModel::recordRecentEmoji,
+                                        onChatTypingChanged = viewModel::onChatTypingChanged,
+                                        onShareTrackToChat = viewModel::shareTrackToChat,
                                         sleepTimerState = sleepTimerState,
                                         onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
                                         onSetSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
@@ -465,6 +480,13 @@ class MainActivity : ComponentActivity() {
                                         likedTrackIds = likedTrackIds,
                                         onToggleSongLike = viewModel::toggleSongLike,
                                         onOpenArtist = viewModel::openArtistForTrack,
+                                        onOpenArtistChannel = viewModel::openArtistByChannelId,
+                                        homeFeedState = homeFeedState,
+                                        onSelectHomeMoodChip = viewModel::selectHomeMoodChip,
+                                        recentlyPlayed = recentlyPlayed,
+                                        subscribedArtists = subscribedArtists,
+                                        searchArtists = searchArtists,
+                                        searchPinnedArtist = searchPinnedArtist,
                                         completedDownloadIds = completedDownloadIds,
                                         downloadingIds = downloadingIds,
                                         romanizedTrackIds = romanizedTrackIds,
@@ -573,6 +595,24 @@ class MainActivity : ComponentActivity() {
                             onSetBassBoost = viewModel::setEqualizerBassBoost,
                             onResetFlat = viewModel::resetEqualizerFlat,
                             onDismiss = { showEqualizerSheet = false }
+                        )
+                    }
+
+                    if (showNotificationsSheet) {
+                        com.listen.samebeat.ui.components.MusicNotificationsSheet(
+                            uiState = notificationsState,
+                            ytMusicStatus = ytMusicStatus,
+                            imageLoader = container.imageLoader,
+                            onRefresh = { viewModel.loadMusicNotifications(isRefresh = true, silent = false) },
+                            onConnectAccount = {
+                                showNotificationsSheet = false
+                                navController.navigate(ROUTE_YTM_CONNECT) { launchSingleTop = true }
+                            },
+                            onItemClick = { item ->
+                                showNotificationsSheet = false
+                                viewModel.openNotificationItem(item)
+                            },
+                            onDismiss = { showNotificationsSheet = false }
                         )
                     }
 

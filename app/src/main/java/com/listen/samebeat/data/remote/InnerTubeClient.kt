@@ -500,6 +500,38 @@ class InnerTubeClient(
     }
 
     /**
+     * Fetches the signed-in user's activity notifications inbox using private on-device cookies
+     * (`POST youtubei/v1/notification/get_notification_menu`).
+     */
+    suspend fun getNotifications(): Result<List<com.listen.samebeat.data.model.MusicNotificationItem>> = withContext(Dispatchers.IO) {
+        val creds = cookieStore.getCredentials()
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account to view notifications."))
+        ensureWebRemixBootstrap(creds.rawCookieHeader)
+        try {
+            val payload = JsonObject().apply {
+                add("context", buildInnerTubeContext())
+                addProperty("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX")
+            }
+            val responseJson = postInnerTube(
+                endpoint = "https://music.youtube.com/youtubei/v1/notification/get_notification_menu?prettyPrint=false",
+                operationLabel = "notificationsInbox",
+                payload = payload,
+                cookieHeader = creds.rawCookieHeader,
+                sapisid = creds.sapisid,
+                requireAuthenticated = true
+            )
+            Result.success(parseNotificationsJson(responseJson))
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: AuthExpiredException) {
+            cookieStore.markExpired()
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Subscribes the signed-in user to an artist channel (`POST youtubei/v1/subscription/subscribe`).
      */
     suspend fun subscribeArtist(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -1574,6 +1606,7 @@ class InnerTubeClient(
             val topArtists = mutableListOf<SimilarArtistItem>()
             val shelfArtists = mutableListOf<SimilarArtistItem>()
             val tracks = mutableListOf<Track>()
+            val trackSignals = mutableMapOf<String, SearchRankingEngine.TrackSearchSignal>()
 
             walkJson(root) { obj ->
                 obj.getAsJsonObject("musicCardShelfRenderer")?.let { card ->
@@ -1612,12 +1645,15 @@ class InnerTubeClient(
                         val title = readRunsText(titleObj)
                         if (!videoId.isNullOrBlank() && !title.isNullOrBlank()) {
                             val subtitleObj = card.getAsJsonObject("subtitle")
-                            val subtitleParts = readRunsText(subtitleObj)
-                                ?.split("•")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                            val subtitleRaw = readRunsText(subtitleObj).orEmpty()
+                            val subtitleParts = subtitleRaw
+                                .split("•").map { it.trim() }.filter { it.isNotEmpty() }
                             val artist = subtitleParts.firstOrNull {
                                 !it.equals("Song", ignoreCase = true) && !it.equals("Video", ignoreCase = true)
                             }.orEmpty().ifBlank { "Unknown Artist" }
                             val durationMs = parseDurationMs(subtitleParts.lastOrNull { it.contains(":") })
+                            val playCount = SearchRankingEngine.parsePlayCount(subtitleRaw) ?: 0L
+                            val isOfficialSong = subtitleParts.any { it.equals("Song", ignoreCase = true) }
                             tracks.add(
                                 Track(
                                     id = videoId,
@@ -1627,6 +1663,11 @@ class InnerTubeClient(
                                     durationMs = durationMs,
                                     artistChannelId = extractArtistChannelIdFromRuns(subtitleObj)
                                 )
+                            )
+                            trackSignals[videoId] = SearchRankingEngine.TrackSearchSignal(
+                                playCount = playCount,
+                                isTopResultCard = true,
+                                isOfficialSong = isOfficialSong
                             )
                         }
                     }
@@ -1657,7 +1698,33 @@ class InnerTubeClient(
                             )
                         }
                     } else {
-                        parseResponsiveTrackJson(item)?.let { tracks.add(it) }
+                        parseResponsiveTrackJson(item)?.let { track ->
+                            tracks.add(track)
+                            val flexCols = item.getAsJsonArray("flexColumns")
+                            val subtitleRaw = buildString {
+                                flexCols?.forEachIndexed { idx, col ->
+                                    if (idx >= 1 && col.isJsonObject) {
+                                        val txt = col.asJsonObject
+                                            .getAsJsonObject("musicResponsiveListItemFlexColumnRenderer")
+                                            ?.getAsJsonObject("text")
+                                            ?.let { readRunsText(it) }
+                                        if (!txt.isNullOrBlank()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(txt)
+                                        }
+                                    }
+                                }
+                            }
+                            val playCount = SearchRankingEngine.parsePlayCount(subtitleRaw) ?: 0L
+                            val isOfficialSong = subtitleRaw.contains("Song", ignoreCase = true) ||
+                                (!subtitleRaw.contains("Video", ignoreCase = true) && playCount > 0L)
+                            val prev = trackSignals[track.id]
+                            trackSignals[track.id] = SearchRankingEngine.TrackSearchSignal(
+                                playCount = maxOf(prev?.playCount ?: 0L, playCount),
+                                isTopResultCard = prev?.isTopResultCard == true,
+                                isOfficialSong = (prev?.isOfficialSong == true) || isOfficialSong
+                            )
+                        }
                     }
                 }
 
@@ -1681,7 +1748,19 @@ class InnerTubeClient(
                             )
                         }
                     } else {
-                        parseTwoRowTrackJson(item)?.let { tracks.add(it) }
+                        parseTwoRowTrackJson(item)?.let { track ->
+                            tracks.add(track)
+                            val sub = readRunsText(item.getAsJsonObject("subtitle")).orEmpty()
+                            val playCount = SearchRankingEngine.parsePlayCount(sub) ?: 0L
+                            if (playCount > 0L) {
+                                val prev = trackSignals[track.id]
+                                trackSignals[track.id] = SearchRankingEngine.TrackSearchSignal(
+                                    playCount = maxOf(prev?.playCount ?: 0L, playCount),
+                                    isTopResultCard = prev?.isTopResultCard == true,
+                                    isOfficialSong = (prev?.isOfficialSong == true) || sub.contains("Song", ignoreCase = true)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1691,10 +1770,59 @@ class InnerTubeClient(
                 tracks = tracks.distinctBy { it.id }
             )
             return if (query.isNotBlank()) {
-                SearchRankingEngine.refineSearchResults(rawResults, query)
+                SearchRankingEngine.refineSearchResults(rawResults, query, trackSignals)
             } else {
                 rawResults.copy(artists = rawResults.artists.take(5))
             }
+        }
+
+        /**
+         * Pure parser for InnerTube `/youtubei/v1/notification/get_notification_menu` responses.
+         */
+        fun parseNotificationsJson(root: JsonObject): List<com.listen.samebeat.data.model.MusicNotificationItem> {
+            val items = mutableListOf<com.listen.samebeat.data.model.MusicNotificationItem>()
+            walkJson(root) { obj ->
+                obj.getAsJsonObject("notificationRenderer")?.let { notif ->
+                    val notifId = notif.get("notificationId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    val shortMsg = notif.getAsJsonObject("shortMessage")?.let {
+                        readRunsText(it) ?: it.get("simpleText")?.takeIf { p -> p.isJsonPrimitive }?.asString
+                    }.orEmpty().trim()
+                    if (shortMsg.isBlank()) return@let
+
+                    val timeText = notif.getAsJsonObject("sentTimeText")?.let {
+                        readRunsText(it) ?: it.get("simpleText")?.takeIf { p -> p.isJsonPrimitive }?.asString
+                    }.orEmpty().trim()
+                    val read = notif.get("read")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+
+                    val thumbUrl = readSimpleThumbnailUrl(notif.getAsJsonObject("videoThumbnail"))
+                        .ifBlank { readSimpleThumbnailUrl(notif.getAsJsonObject("thumbnail")) }
+
+                    val nav = notif.getAsJsonObject("navigationEndpoint")
+                    val videoId = nav?.getAsJsonObject("watchEndpoint")
+                        ?.get("videoId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    val browseId = nav?.getAsJsonObject("browseEndpoint")
+                        ?.get("browseId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+
+                    items.add(
+                        com.listen.samebeat.data.model.MusicNotificationItem(
+                            id = notifId.ifBlank { "${shortMsg.hashCode()}_${timeText.hashCode()}" },
+                            title = shortMsg,
+                            subtitle = "",
+                            timeText = timeText,
+                            thumbUrl = thumbUrl,
+                            videoId = videoId,
+                            browseId = browseId,
+                            isUnread = !read
+                        )
+                    )
+                }
+            }
+            return items.distinctBy { it.id }
+        }
+
+        private fun readSimpleThumbnailUrl(thumbObj: JsonObject?): String {
+            val arr = thumbObj?.getAsJsonArray("thumbnails") ?: return ""
+            return arr.lastOrNull()?.asJsonObject?.get("url")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         }
 
         private fun hasOfficialArtistSignal(item: JsonObject, subtitle: String): Boolean {
@@ -1886,11 +2014,25 @@ object SearchRankingEngine {
     const val MIN_ESTABLISHED_SUBSCRIBERS = 100_000L
     const val MAX_ESTABLISHED_ARTISTS = 3
 
+    data class TrackSearchSignal(
+        val playCount: Long = 0L,
+        val isTopResultCard: Boolean = false,
+        val isOfficialSong: Boolean = false
+    )
+
     private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
     private val SUBSCRIBER_COUNT_REGEX = Regex(
         """(\d+(?:[.,]\d+)?)\s*([KMB])?(?=\s*(?:subscribers?|monthly\s+audience|monthly\s+listeners?|\b))""",
         RegexOption.IGNORE_CASE
+    )
+    private val PLAY_COUNT_REGEX = Regex(
+        """(\d+(?:[.,]\d+)?)\s*([KMB])?\s*(?:plays?|views?|streams?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NOISE_KEYWORDS = listOf(
+        "cover", "slowed", "reverb", "status", "ringtone",
+        "remix", "sped up", "karaoke", "8d audio", "lofi"
     )
 
     fun normalizeQuery(raw: String): String {
@@ -1898,6 +2040,25 @@ object SearchRankingEngine {
             .replace(NON_ALNUM_REGEX, " ")
             .replace(MULTI_SPACE_REGEX, " ")
             .trim()
+    }
+
+    /**
+     * Parses human-readable play/view counts such as "1.2B plays", "45M views",
+     * "800K plays", or "250,000 views".
+     */
+    fun parsePlayCount(text: String): Long? {
+        if (text.isBlank()) return null
+        val cleaned = text.replace(",", "")
+        val match = PLAY_COUNT_REGEX.find(cleaned) ?: return null
+        val num = match.groupValues[1].toDoubleOrNull() ?: return null
+        val suffix = match.groupValues[2].uppercase()
+        val multiplier = when (suffix) {
+            "B" -> 1_000_000_000.0
+            "M" -> 1_000_000.0
+            "K" -> 1_000.0
+            else -> 1.0
+        }
+        return (num * multiplier).toLong()
     }
 
     /**
@@ -1976,14 +2137,16 @@ object SearchRankingEngine {
     }
 
     /**
-     * Ranks tracks by relevance while preserving InnerTube's high-ranked lyric matches.
-     * Tracks whose titles do not contain the query (e.g. lyric searches) retain their high
-     * InnerTube rank score instead of being buried below weak partial-word matches.
+     * Ranks tracks by relevance + popularity while preserving InnerTube's high-ranked lyric matches:
+     * - Boosts Top result card, official Songs, exact/prefix title matches, and high play/view counts.
+     * - Gently demotes non-official noise ("cover", "slowed", "reverb", "status", "ringtone",
+     *   "remix", "sped up", "karaoke") UNLESS the user explicitly typed that keyword in [query].
      */
     fun rankTracksForQuery(
         tracks: List<Track>,
         query: String,
-        pinnedArtist: SimilarArtistItem? = null
+        pinnedArtist: SimilarArtistItem? = null,
+        signals: Map<String, TrackSearchSignal> = emptyMap()
     ): List<Track> {
         val normQuery = normalizeQuery(query)
         if (tracks.size <= 1 || normQuery.isBlank()) return tracks
@@ -1996,9 +2159,24 @@ object SearchRankingEngine {
             val normTitle = normalizeQuery(track.title)
             val normArtist = normalizeQuery(track.artist)
             val combined = "$normTitle $normArtist"
+            val signal = signals[track.id]
 
             // Strong base score from InnerTube's own popularity + lyrics-indexed ranking
             var score = (60 - index * 4).coerceAtLeast(0)
+
+            // Prioritize InnerTube Top result card & official Song shelf items
+            if (signal?.isTopResultCard == true) score += 16
+            if (signal?.isOfficialSong == true) score += 8
+
+            // Log-tier popularity boost from parsed play/view counts
+            val plays = signal?.playCount ?: 0L
+            score += when {
+                plays >= 100_000_000L -> 24
+                plays >= 10_000_000L -> 18
+                plays >= 1_000_000L -> 12
+                plays >= 100_000L -> 6
+                else -> 0
+            }
 
             // Exact / strong title match bonuses (without penalizing lyric-matched tracks)
             if (normTitle == normQuery) {
@@ -2009,6 +2187,21 @@ object SearchRankingEngine {
                 score += 12
             } else if (queryTokens.size >= 2 && queryTokens.all { combined.contains(it) }) {
                 score += 10
+            }
+
+            // Demote non-official noise UNLESS the user explicitly asked for that keyword;
+            // if the user DID explicitly ask for a variant (e.g. "slowed", "cover", "lofi"), boost matching tracks!
+            val requestedVariantMatched = NOISE_KEYWORDS.any { kw ->
+                normQuery.contains(kw) && normTitle.contains(kw)
+            }
+            if (requestedVariantMatched) {
+                score += 36
+            }
+            val hasUnrequestedNoise = !requestedVariantMatched && NOISE_KEYWORDS.any { kw ->
+                normTitle.contains(kw) && !normQuery.contains(kw)
+            }
+            if (hasUnrequestedNoise) {
+                score -= 26
             }
 
             // For clear artist-name queries, gently prioritize that established artist's tracks
@@ -2029,7 +2222,8 @@ object SearchRankingEngine {
 
     fun refineSearchResults(
         raw: com.listen.samebeat.data.model.SearchResults,
-        query: String
+        query: String,
+        signals: Map<String, TrackSearchSignal> = emptyMap()
     ): com.listen.samebeat.data.model.SearchResults {
         val establishedArtists = raw.artists
             .distinctBy { it.channelId }
@@ -2048,7 +2242,8 @@ object SearchRankingEngine {
         val rankedTracks = rankTracksForQuery(
             tracks = raw.tracks.distinctBy { it.id },
             query = query,
-            pinnedArtist = pinnedArtist
+            pinnedArtist = pinnedArtist,
+            signals = signals
         )
 
         return com.listen.samebeat.data.model.SearchResults(

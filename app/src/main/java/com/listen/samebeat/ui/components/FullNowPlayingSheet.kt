@@ -698,7 +698,10 @@ fun NowPlayingOverflowMenuButton(
     onAddToPlaylist: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
     onRemoveDownload: (Track) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sleepTimerLabel: String? = null,
+    onOpenSleepTimer: (() -> Unit)? = null,
+    onShareToChat: ((Track) -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -725,7 +728,38 @@ fun NowPlayingOverflowMenuButton(
                     onOpenEqualizer()
                 }
             )
+            if (onOpenSleepTimer != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (!sleepTimerLabel.isNullOrBlank()) {
+                                "Sleep timer ($sleepTimerLabel)"
+                            } else {
+                                "Sleep timer"
+                            },
+                            color = if (!sleepTimerLabel.isNullOrBlank()) {
+                                SameBeatColors.AuroraCyan
+                            } else {
+                                SameBeatColors.PrimaryText
+                            }
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onOpenSleepTimer()
+                    }
+                )
+            }
             if (currentTrack != null) {
+                if (onShareToChat != null) {
+                    DropdownMenuItem(
+                        text = { Text("Share to chat", color = SameBeatColors.AuroraCyan) },
+                        onClick = {
+                            expanded = false
+                            onShareToChat(currentTrack)
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Add to playlist", color = SameBeatColors.PrimaryText) },
                     onClick = {

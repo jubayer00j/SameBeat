@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -962,20 +963,28 @@ fun CyanLineScrubber(
 }
 
 enum class RoomTab(val label: String, val icon: ImageVector) {
-    QUEUE("Queue", Icons.AutoMirrored.Rounded.QueueMusic),
+    QUEUE("Player", Icons.AutoMirrored.Rounded.QueueMusic),
     DISCOVER("Discover", Icons.Rounded.Search),
+    LIBRARY("Library", Icons.Rounded.LibraryMusic),
     CHAT("Chat", Icons.Rounded.ChatBubbleOutline)
 }
 
 /**
- * Floating 3-tab frosted bottom dock (Queue, Discover, Chat) matching Option B Screen 2.
+ * Floating frosted bottom dock (Player, Discover, [Library if connected], Chat).
  */
 @Composable
 fun FloatingRoomBottomDock(
     selectedTab: RoomTab,
     onSelectTab: (RoomTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showLibraryTab: Boolean = false
 ) {
+    val visibleTabs = remember(showLibraryTab) {
+        if (showLibraryTab) RoomTab.entries
+        else RoomTab.entries.filter { it != RoomTab.LIBRARY }
+    }
+    val tabHPad = if (visibleTabs.size >= 4) 13.dp else 20.dp
+
     Row(
         modifier = modifier
             .shadow(18.dp, RoundedCornerShape(999.dp), ambientColor = Color.Black, spotColor = Color.Black)
@@ -983,10 +992,10 @@ fun FloatingRoomBottomDock(
             .background(SameBeatColors.SurfaceCard.copy(alpha = 0.96f))
             .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RoomTab.entries.forEach { tab ->
+        visibleTabs.forEach { tab ->
             val active = tab == selectedTab
             Column(
                 modifier = Modifier
@@ -1000,7 +1009,7 @@ fun FloatingRoomBottomDock(
                         ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
                     )
                     .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                    .padding(horizontal = tabHPad, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(

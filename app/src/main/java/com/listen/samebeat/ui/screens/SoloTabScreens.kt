@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -256,7 +257,9 @@ fun SoloMainShellScreen(
     onDismissYtmBanner: () -> Unit = {},
     selectedTab: MainTab = MainTab.HOME,
     onSelectTab: (MainTab) -> Unit = {},
-    onExpandNowPlaying: () -> Unit = {}
+    onExpandNowPlaying: () -> Unit = {},
+    hasUnreadNotifications: Boolean = false,
+    onOpenNotifications: () -> Unit = {}
 ) {
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
@@ -382,7 +385,10 @@ fun SoloMainShellScreen(
                         dismissedAtMs = ytmBannerDismissedAtMs,
                         nowMs = System.currentTimeMillis()
                     ),
-                    onDismissYtmBanner = onDismissYtmBanner
+                    onDismissYtmBanner = onDismissYtmBanner,
+                    onOpenSearchTab = { onSelectTab(MainTab.SEARCH) },
+                    hasUnreadNotifications = hasUnreadNotifications,
+                    onOpenNotifications = onOpenNotifications
                 )
             }
 
@@ -715,7 +721,10 @@ private fun SoloHomeTab(
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     showYtmConnectBanner: Boolean = false,
-    onDismissYtmBanner: () -> Unit = {}
+    onDismissYtmBanner: () -> Unit = {},
+    onOpenSearchTab: () -> Unit = {},
+    hasUnreadNotifications: Boolean = false,
+    onOpenNotifications: () -> Unit = {}
 ) {
     var showAllLiked by remember { mutableStateOf(false) }
     val liveCode = activeRoom?.code ?: userActiveRoomCode
@@ -759,22 +768,32 @@ private fun SoloHomeTab(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (ytMusicStatus == YtMusicStatus.CONNECTED) {
-                            IconButton(onClick = onRefreshYouTubeMusic, modifier = Modifier.size(36.dp)) {
-                                if (isSyncingYtm || homeFeedState.isRefreshing) {
-                                    CircularProgressIndicator(
-                                        color = SameBeatColors.AuroraCyan,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh music library",
-                                        tint = SameBeatColors.SecondaryText,
-                                        modifier = Modifier.size(20.dp)
+                        IconButton(onClick = onOpenSearchTab, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search",
+                                tint = SameBeatColors.PrimaryText,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenNotifications, modifier = Modifier.size(36.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Notifications,
+                                    contentDescription = "Notifications",
+                                    tint = SameBeatColors.PrimaryText,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (hasUnreadNotifications) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(SameBeatColors.AuroraCyan)
+                                            .border(1.dp, SameBeatColors.Background, CircleShape)
                                     )
                                 }
                             }
@@ -1725,7 +1744,7 @@ private fun SoloSearchTab(
 }
 
 @Composable
-private fun SearchArtistCardRow(
+fun SearchArtistCardRow(
     artist: com.listen.samebeat.data.model.SimilarArtistItem,
     isHighlighted: Boolean,
     imageLoader: ImageLoader,

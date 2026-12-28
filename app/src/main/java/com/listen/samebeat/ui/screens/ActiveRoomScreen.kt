@@ -191,9 +191,12 @@ fun ActiveRoomScreen(
     onClearSearchHistory: () -> Unit = {},
     onConnectYouTubeMusic: () -> Unit,
     onRefreshYouTubeMusic: () -> Unit,
-    onSendChat: (String) -> Unit,
+    onSendChat: (String, ChatMessage?, Track?) -> Unit,
     onToggleReaction: (String, String) -> Unit,
+    onDeleteChatMessage: (String) -> Unit = {},
     onRecordEmoji: (String) -> Unit,
+    onChatTypingChanged: (Boolean) -> Unit = {},
+    onShareTrackToChat: (Track) -> Unit = {},
     sleepTimerState: com.listen.samebeat.playback.SleepTimerState = com.listen.samebeat.playback.SleepTimerState(),
     onSetSleepTimerMinutes: (Int) -> Unit = {},
     onSetSleepTimerEndOfTrack: () -> Unit = {},
@@ -201,6 +204,13 @@ fun ActiveRoomScreen(
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
+    homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
+    onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
+    recentlyPlayed: List<Track> = emptyList(),
+    subscribedArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
+    searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
+    searchPinnedArtist: com.listen.samebeat.data.model.SimilarArtistItem? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     romanizedTrackIds: Set<String> = emptySet(),
@@ -211,6 +221,7 @@ fun ActiveRoomScreen(
     onDownloadTrack: (Track) -> Unit = {},
     onRemoveDownload: (Track) -> Unit = {}
 ) {
+    val isMusicAccountConnected = ytMusicStatus == YtMusicStatus.CONNECTED
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
@@ -218,6 +229,13 @@ fun ActiveRoomScreen(
         mutableLongStateOf(
             (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L).coerceAtLeast(0L)
         )
+    }
+
+    // Never allow staying on the private Library tab if the music account disconnects
+    LaunchedEffect(isMusicAccountConnected, selectedTab) {
+        if (!isMusicAccountConnected && selectedTab == RoomTab.LIBRARY) {
+            selectedTab = RoomTab.QUEUE
+        }
     }
 
     LaunchedEffect(room.createdAtMs, serverTimeOffsetMs) {
@@ -241,6 +259,10 @@ fun ActiveRoomScreen(
         }
     }
 
+    val sleepTimerLabel = remember(sleepTimerState) {
+        sleepTimerState.takeIf { it.isActive }?.compactLabel()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -259,9 +281,14 @@ fun ActiveRoomScreen(
                 currentTrack = room.currentTrack,
                 isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
                 isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds,
+                sleepTimerLabel = sleepTimerLabel,
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
                 onOpenEqualizer = onOpenEqualizer,
+                onOpenSleepTimer = { showSleepTimerSheet = true },
+                onShareToChat = { track ->
+                    onShareTrackToChat(track)
+                },
                 onAddToPlaylist = onAddToPlaylist,
                 onDownloadTrack = onDownloadTrack,
                 onRemoveDownload = onRemoveDownload,
@@ -315,9 +342,14 @@ fun ActiveRoomScreen(
                         playlists = playlists,
                         playlistDetailState = playlistDetailState,
                         listenAgain = listenAgain,
+                        recentlyPlayed = recentlyPlayed,
+                        homeFeedState = homeFeedState,
+                        onSelectHomeMoodChip = onSelectHomeMoodChip,
                         searchQuery = searchQuery,
                         searchHistory = searchHistory,
                         searchResults = searchResults,
+                        searchArtists = searchArtists,
+                        searchPinnedArtist = searchPinnedArtist,
                         searchError = searchError,
                         isSearching = isSearching,
                         imageLoader = imageLoader,
@@ -337,28 +369,56 @@ fun ActiveRoomScreen(
                         likedTrackIds = likedTrackIds,
                         onToggleSongLike = onToggleSongLike,
                         onOpenArtist = onOpenArtist,
+                        onOpenArtistChannel = onOpenArtistChannel,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds
                     )
 
-                    RoomTab.CHAT -> ChatTabContent(
-                        roomCode = room.code,
-                        members = room.members,
-                        messages = room.chatMessages,
-                        currentUserUid = currentUserUid,
-                        recentEmojis = recentEmojis,
+                    RoomTab.LIBRARY -> RoomLibraryTabContent(
+                        likedSongs = likedSongs,
+                        playlists = playlists,
+                        subscribedArtists = subscribedArtists,
+                        playlistDetailState = playlistDetailState,
+                        isSyncing = isSyncingYtm,
                         imageLoader = imageLoader,
-                        onSend = onSendChat,
+                        onRefresh = onRefreshYouTubeMusic,
+                        onPlayTrackNow = onPlayTrackNow,
+                        onAddTrackToQueue = onAddTrackToQueue,
+                        onOpenPlaylist = onOpenPlaylist,
+                        onClosePlaylist = onClosePlaylist,
+                        onRetryPlaylist = onRetryPlaylist,
+                        onPlayAllFromPlaylist = onPlayAllFromPlaylist,
+                        onQueueAllFromPlaylist = onQueueAllFromPlaylist,
+                        onOpenArtistChannel = onOpenArtistChannel,
+                        completedDownloadIds = completedDownloadIds,
+                        downloadingIds = downloadingIds
+                    )
+
+                    RoomTab.CHAT -> com.listen.samebeat.ui.components.RoomChatView(
+                        room = room,
+                        currentUid = currentUserUid,
+                        isPlaying = isActuallyPlaying,
+                        recentEmojis = recentEmojis,
+                        bottomDockPadding = 0.dp,
+                        imageLoader = imageLoader,
+                        onSendChat = onSendChat,
                         onToggleReaction = onToggleReaction,
-                        onRecordEmoji = onRecordEmoji
+                        onDeleteMessage = onDeleteChatMessage,
+                        onRecordRecentEmoji = onRecordEmoji,
+                        onTypingChanged = onChatTypingChanged,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onOpenPlayerTab = { selectedTab = RoomTab.QUEUE },
+                        onPlayTrackNow = onPlayTrackNow,
+                        onQueueTrack = { track -> onAddTrackToQueue(track, false) }
                     )
                 }
 
-                // Floating 3-tab bottom dock over Queue & Discover
+                // Floating bottom dock over Player, Discover & Private Library
                 if (selectedTab != RoomTab.CHAT) {
                     FloatingRoomBottomDock(
                         selectedTab = selectedTab,
                         onSelectTab = { selectedTab = it },
+                        showLibraryTab = isMusicAccountConnected,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 6.dp)
@@ -375,7 +435,8 @@ fun ActiveRoomScreen(
                 ) {
                     FloatingRoomBottomDock(
                         selectedTab = selectedTab,
-                        onSelectTab = { selectedTab = it }
+                        onSelectTab = { selectedTab = it },
+                        showLibraryTab = isMusicAccountConnected
                     )
                 }
             }
@@ -427,9 +488,12 @@ private fun RoomTopBar(
     currentTrack: Track?,
     isDownloaded: Boolean,
     isDownloading: Boolean,
+    sleepTimerLabel: String?,
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onShareToChat: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
     onRemoveDownload: (Track) -> Unit,
@@ -502,7 +566,10 @@ private fun RoomTopBar(
                 onOpenEqualizer = onOpenEqualizer,
                 onAddToPlaylist = onAddToPlaylist,
                 onDownloadTrack = onDownloadTrack,
-                onRemoveDownload = onRemoveDownload
+                onRemoveDownload = onRemoveDownload,
+                sleepTimerLabel = sleepTimerLabel,
+                onOpenSleepTimer = onOpenSleepTimer,
+                onShareToChat = onShareToChat
             )
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
                 Icon(
@@ -1020,9 +1087,14 @@ private fun DiscoverTabContent(
     playlists: List<PlaylistSummary>,
     playlistDetailState: PlaylistDetailState?,
     listenAgain: List<Track>,
+    recentlyPlayed: List<Track> = emptyList(),
+    homeFeedState: com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState = com.listen.samebeat.ui.SameBeatViewModel.HomeFeedUiState(),
+    onSelectHomeMoodChip: (com.listen.samebeat.data.model.HomeMoodChip) -> Unit = {},
     searchQuery: String,
     searchHistory: List<String>,
     searchResults: List<Track>,
+    searchArtists: List<com.listen.samebeat.data.model.SimilarArtistItem> = emptyList(),
+    searchPinnedArtist: com.listen.samebeat.data.model.SimilarArtistItem? = null,
     searchError: String?,
     isSearching: Boolean,
     imageLoader: ImageLoader,
@@ -1042,6 +1114,7 @@ private fun DiscoverTabContent(
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
+    onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet()
 ) {
@@ -1351,18 +1424,10 @@ private fun DiscoverTabContent(
             }
         }
 
-        // Search Results Mode
+        // Search Results Mode (Song-first + Artist Channels parity with Solo Search)
         if (searchQuery.isNotBlank()) {
-            item {
-                Text(
-                    text = "Search Results",
-                    color = SameBeatColors.PrimaryText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
             if (!searchError.isNullOrBlank()) {
-                item {
+                item(key = "room_search_err") {
                     Text(
                         text = searchError,
                         color = SameBeatColors.SecondaryText,
@@ -1370,18 +1435,151 @@ private fun DiscoverTabContent(
                     )
                 }
             } else {
-                items(searchResults, key = { "sr_${it.id}" }) { track ->
-                    DiscoverTrackListRow(
-                        track = track,
-                        imageLoader = imageLoader,
-                        onPlay = { onPlayTrackNow(track) },
-                        onAdd = { onAddTrackToQueue(track, false) },
-                        onMoreOptions = { optionsTrack = track }
-                    )
+                if (searchPinnedArtist != null) {
+                    item(key = "room_search_pinned_artist_hdr") {
+                        Text(
+                            text = "Top Artist",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    item(key = "room_search_pinned_${searchPinnedArtist.channelId}") {
+                        SearchArtistCardRow(
+                            artist = searchPinnedArtist,
+                            isHighlighted = true,
+                            imageLoader = imageLoader,
+                            onClick = { onOpenArtistChannel(searchPinnedArtist.channelId, searchPinnedArtist.name) }
+                        )
+                    }
+                }
+                if (searchResults.isNotEmpty()) {
+                    item(key = "room_search_songs_hdr") {
+                        Text(
+                            text = "Songs",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(searchResults, key = { "sr_${it.id}" }) { track ->
+                        DiscoverTrackListRow(
+                            track = track,
+                            imageLoader = imageLoader,
+                            onPlay = { onPlayTrackNow(track) },
+                            onAdd = { onAddTrackToQueue(track, false) },
+                            onMoreOptions = { optionsTrack = track }
+                        )
+                    }
+                }
+                val otherArtists = searchArtists.filter { it.channelId != searchPinnedArtist?.channelId }
+                if (otherArtists.isNotEmpty()) {
+                    item(key = "room_search_artists_hdr") {
+                        Text(
+                            text = "Artists",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(otherArtists, key = { "room_sa_${it.channelId}" }) { artist ->
+                        SearchArtistCardRow(
+                            artist = artist,
+                            isHighlighted = false,
+                            imageLoader = imageLoader,
+                            onClick = { onOpenArtistChannel(artist.channelId, artist.name) }
+                        )
+                    }
                 }
             }
         } else {
-            // Liked Songs (real YouTube Music FEmusic_liked_videos)
+            // Horizontally scrollable Mood Filter Chips (same shared component as Solo Home)
+            if (homeFeedState.moodChips.isNotEmpty()) {
+                item(key = "room_discover_mood_chips") {
+                    com.listen.samebeat.ui.components.HomeMoodChipsRow(
+                        chips = homeFeedState.moodChips,
+                        selectedParams = homeFeedState.selectedMoodParams,
+                        onSelectChip = onSelectHomeMoodChip
+                    )
+                }
+            }
+
+            // Recently Played strip (local Room history)
+            if (recentlyPlayed.isNotEmpty()) {
+                item(key = "room_recently_played") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Recently Played",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(recentlyPlayed.take(15), key = { "room_rp_${it.id}" }) { track ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(120.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .combinedClickable(
+                                            onClick = { onPlayTrackNow(track) },
+                                            onLongClick = { optionsTrack = track }
+                                        )
+                                ) {
+                                    SameBeatArtwork(
+                                        url = track.thumbUrl,
+                                        contentDescription = track.title,
+                                        imageLoader = imageLoader,
+                                        cornerRadius = 14.dp,
+                                        modifier = Modifier
+                                            .size(120.dp)
+                                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = track.title,
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rich Personalized Home Feed Sections (shared with Solo Home)
+            if (homeFeedState.isLoading && homeFeedState.sections.isEmpty()) {
+                item(key = "room_home_feed_skeleton") {
+                    com.listen.samebeat.ui.components.HomeFeedSkeletonLoader()
+                }
+            } else if (homeFeedState.sections.isNotEmpty()) {
+                items(homeFeedState.sections, key = { "room_hf_${it.id}" }) { section ->
+                    com.listen.samebeat.ui.components.HomeFeedSectionBlock(
+                        section = section,
+                        imageLoader = imageLoader,
+                        onPlayTrackNow = onPlayTrackNow,
+                        onPlayAllTracks = { tracks, title -> onPlayAllFromPlaylist(tracks, title, false) },
+                        onOpenTrackOptions = { optionsTrack = it },
+                        onOpenPlaylist = onOpenPlaylist,
+                        onOpenArtistChannel = onOpenArtistChannel,
+                        completedDownloadIds = completedDownloadIds,
+                        downloadingIds = downloadingIds
+                    )
+                }
+            }
+
+            // Liked Songs (real FEmusic_liked_videos)
             if (likedSongs.isNotEmpty()) {
                 item {
                     Row(
@@ -1862,6 +2060,333 @@ private fun DiscoverTrackListRow(
                 tint = SameBeatColors.SecondaryText,
                 modifier = Modifier.size(19.dp)
             )
+        }
+    }
+}
+
+/**
+ * Strictly private Library tab inside ActiveRoomScreen.
+ * Visible ONLY when the current user's own music account is connected on-device.
+ * Reads exclusively from the local user's synced playlists, liked songs, and subscribed artists;
+ * nothing here is ever uploaded to Firebase or shared with other room members.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RoomLibraryTabContent(
+    likedSongs: List<Track>,
+    playlists: List<PlaylistSummary>,
+    subscribedArtists: List<com.listen.samebeat.data.model.SimilarArtistItem>,
+    playlistDetailState: PlaylistDetailState?,
+    isSyncing: Boolean,
+    imageLoader: ImageLoader,
+    onRefresh: () -> Unit,
+    onPlayTrackNow: (Track) -> Unit,
+    onAddTrackToQueue: (Track, Boolean) -> Unit,
+    onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onClosePlaylist: () -> Unit,
+    onRetryPlaylist: () -> Unit,
+    onPlayAllFromPlaylist: (List<Track>, String, Boolean) -> Unit,
+    onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
+    onOpenArtistChannel: (String, String) -> Unit,
+    completedDownloadIds: Set<String>,
+    downloadingIds: Set<String>
+) {
+    var filter by remember { mutableStateOf("All") }
+    var optionsTrack by remember { mutableStateOf<Track?>(null) }
+
+    if (playlistDetailState != null) {
+        PlaylistDetailView(
+            state = playlistDetailState,
+            imageLoader = imageLoader,
+            onBack = onClosePlaylist,
+            onRetry = onRetryPlaylist,
+            onPlayAll = { tracks -> onPlayAllFromPlaylist(tracks, playlistDetailState.playlist.title, false) },
+            onShuffleAll = { tracks -> onPlayAllFromPlaylist(tracks, playlistDetailState.playlist.title, true) },
+            onQueueAll = { tracks -> onQueueAllFromPlaylist(tracks, playlistDetailState.playlist.title) },
+            onPlayTrackNow = onPlayTrackNow,
+            onOpenTrackOptions = { optionsTrack = it },
+            completedDownloadIds = completedDownloadIds,
+            downloadingIds = downloadingIds
+        )
+    } else {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = isSyncing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 116.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item(key = "room_lib_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Your Private Library",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Only visible to you • tap any song to play or queue in room",
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Filter chips: All | Playlists | Liked | Artists
+                item(key = "room_lib_filters") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("All", "Playlists", "Liked", "Artists")) { chip ->
+                            val selected = filter == chip
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                        else SameBeatColors.SurfaceCard
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (selected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { filter = chip }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = chip,
+                                    color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Playlists
+                if ((filter == "All" || filter == "Playlists") && playlists.isNotEmpty()) {
+                    item(key = "room_lib_playlists_hdr") {
+                        Text(
+                            text = "Playlists",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    item(key = "room_lib_playlists_row") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(playlists, key = { "rlib_pl_${it.id}" }) { pl ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(132.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(SameBeatColors.SurfaceCard)
+                                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                        .clickable { onOpenPlaylist(pl) }
+                                        .padding(8.dp)
+                                ) {
+                                    SameBeatArtwork(
+                                        url = pl.thumbUrl,
+                                        contentDescription = pl.title,
+                                        imageLoader = imageLoader,
+                                        cornerRadius = 11.dp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                    )
+                                    Spacer(modifier = Modifier.height(7.dp))
+                                    Text(
+                                        text = pl.title,
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (pl.trackCount > 0) "${pl.trackCount} songs" else "Tap to view",
+                                        color = SameBeatColors.SecondaryText,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Subscribed Artists
+                if ((filter == "All" || filter == "Artists") && subscribedArtists.isNotEmpty()) {
+                    item(key = "room_lib_artists_hdr") {
+                        Text(
+                            text = "Subscribed Artists",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    item(key = "room_lib_artists_row") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(subscribedArtists, key = { "rlib_art_${it.channelId}" }) { artist ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(86.dp)
+                                        .clickable { onOpenArtistChannel(artist.channelId, artist.name) },
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    SameBeatArtwork(
+                                        url = artist.thumbUrl,
+                                        contentDescription = artist.name,
+                                        imageLoader = imageLoader,
+                                        cornerRadius = 999.dp,
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clip(CircleShape)
+                                            .border(1.dp, SameBeatColors.BorderSubtle, CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = artist.name,
+                                        color = SameBeatColors.PrimaryText,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Liked Songs
+                if ((filter == "All" || filter == "Liked") && likedSongs.isNotEmpty()) {
+                    item(key = "room_lib_liked_hdr") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Liked Songs (${likedSongs.size})",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Play all",
+                                color = SameBeatColors.AuroraCyan,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    onPlayAllFromPlaylist(likedSongs, "Liked Songs", false)
+                                }
+                            )
+                        }
+                    }
+                    items(
+                        items = if (filter == "Liked") likedSongs else likedSongs.take(25),
+                        key = { "rlib_lk_${it.id}" }
+                    ) { track ->
+                        DiscoverTrackListRow(
+                            track = track,
+                            imageLoader = imageLoader,
+                            onPlay = { onPlayTrackNow(track) },
+                            onAdd = { onAddTrackToQueue(track, false) },
+                            onMoreOptions = { optionsTrack = track }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    optionsTrack?.let { track ->
+        ModalBottomSheet(
+            onDismissRequest = { optionsTrack = null },
+            containerColor = SameBeatColors.SurfaceCard,
+            dragHandle = null
+        ) {
+            com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.artist,
+                    color = SameBeatColors.SecondaryText,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SameBeatColors.ElevatedSurface)
+                        .clickable {
+                            onPlayTrackNow(track)
+                            optionsTrack = null
+                        }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Play now in room", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SameBeatColors.ElevatedSurface)
+                        .clickable {
+                            onAddTrackToQueue(track, true)
+                            optionsTrack = null
+                        }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Play next", color = SameBeatColors.PrimaryText, fontWeight = FontWeight.Medium)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SameBeatColors.ElevatedSurface)
+                        .clickable {
+                            onAddTrackToQueue(track, false)
+                            optionsTrack = null
+                        }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Add to queue", color = SameBeatColors.PrimaryText, fontWeight = FontWeight.Medium)
+                }
+            }
         }
     }
 }

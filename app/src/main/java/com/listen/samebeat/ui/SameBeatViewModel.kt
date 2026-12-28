@@ -105,6 +105,18 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _homeFeedState = MutableStateFlow(HomeFeedUiState())
     val homeFeedState: StateFlow<HomeFeedUiState> = _homeFeedState.asStateFlow()
 
+    private var notificationsJob: Job? = null
+    private var lastSeenNotificationTopId: String? = null
+    private val _notificationsState = MutableStateFlow(
+        com.listen.samebeat.ui.components.MusicNotificationsUiState()
+    )
+    val notificationsState: StateFlow<com.listen.samebeat.ui.components.MusicNotificationsUiState> =
+        _notificationsState.asStateFlow()
+
+    private var typingAutoClearJob: Job? = null
+    private var lastTypingWriteMs: Long = 0L
+    private var isCurrentlyTyping: Boolean = false
+
     private val _playlists = MutableStateFlow<List<PlaylistSummary>>(emptyList())
     val playlists: StateFlow<List<PlaylistSummary>> = _playlists.asStateFlow()
 
@@ -1596,12 +1608,72 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         container.offlineDownloadManager.isLocalFileReadable(localPath)
 
     // Chat & Emoji actions
-    fun sendChatMessage(text: String) {
-        val effectiveUser = userProfile.value.copy(
-            username = _claimedUsername.value,
-            displayName = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+    private fun effectiveChatUser(): UserProfile = userProfile.value.copy(
+        username = _claimedUsername.value,
+        displayName = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+    )
+
+    fun sendChatMessage(
+        text: String,
+        replyTo: com.listen.samebeat.data.model.ChatMessage? = null,
+        sharedTrack: Track? = null
+    ) {
+        onChatTypingChanged(false)
+        container.roomSyncRepository.sendChatMessage(
+            text = text,
+            user = effectiveChatUser(),
+            replyTo = replyTo,
+            sharedTrack = sharedTrack
         )
-        container.roomSyncRepository.sendChatMessage(text, effectiveUser)
+    }
+
+    fun shareTrackToChat(track: Track) {
+        if (activeRoom.value == null) return
+        onChatTypingChanged(false)
+        container.roomSyncRepository.sendChatMessage(
+            text = "Shared ${track.title}",
+            user = effectiveChatUser(),
+            sharedTrack = track
+        )
+        _snackbarMessage.value = "Shared \"${track.title}\" to room chat"
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        val deleted = container.roomSyncRepository.deleteChatMessage(
+            messageId = messageId,
+            requesterUid = userProfile.value.uid
+        )
+        if (!deleted) {
+            _snackbarMessage.value = "Couldn't delete message"
+        }
+    }
+
+    fun onChatTypingChanged(isTyping: Boolean) {
+        if (activeRoom.value == null) return
+        val user = effectiveChatUser()
+        typingAutoClearJob?.cancel()
+        if (!isTyping) {
+            if (isCurrentlyTyping) {
+                isCurrentlyTyping = false
+                lastTypingWriteMs = 0L
+                container.roomSyncRepository.setTypingStatus(user, false)
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!isCurrentlyTyping || now - lastTypingWriteMs >= 1_500L) {
+            isCurrentlyTyping = true
+            lastTypingWriteMs = now
+            container.roomSyncRepository.setTypingStatus(user, true)
+        }
+        typingAutoClearJob = viewModelScope.launch {
+            delay(3_200L)
+            if (isCurrentlyTyping) {
+                isCurrentlyTyping = false
+                lastTypingWriteMs = 0L
+                container.roomSyncRepository.setTypingStatus(user, false)
+            }
+        }
     }
 
     fun toggleReaction(messageId: String, emoji: String) {
@@ -1610,9 +1682,11 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun recordRecentEmoji(emoji: String) {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return
         viewModelScope.launch {
             container.database.recentEmojiDao().upsert(
-                RecentEmojiEntity(emoji = emoji, lastUsedMs = System.currentTimeMillis())
+                RecentEmojiEntity(emoji = clean, lastUsedMs = System.currentTimeMillis())
             )
         }
     }
@@ -1705,6 +1779,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private fun refreshYouTubeMusicLibraryInternal(alsoLoadHomeFeed: Boolean) {
         if (alsoLoadHomeFeed) {
             loadHomeFeed(params = _homeFeedState.value.selectedMoodParams, isRefresh = false)
+            loadMusicNotifications(isRefresh = false, silent = true)
         }
         viewModelScope.launch {
             container.innerTubeClient.fetchSubscribedArtists().onSuccess { artists ->
@@ -1847,12 +1922,111 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         return saved
     }
 
+    fun loadMusicNotifications(isRefresh: Boolean = false, silent: Boolean = false) {
+        if (ytMusicStatus.value != YtMusicStatus.CONNECTED && container.secureCookieStore.getCredentials() == null) {
+            _notificationsState.value = com.listen.samebeat.ui.components.MusicNotificationsUiState()
+            return
+        }
+        notificationsJob?.cancel()
+        val prev = _notificationsState.value
+        if (!silent) {
+            _notificationsState.value = prev.copy(
+                isLoading = true,
+                error = null
+            )
+        }
+        notificationsJob = viewModelScope.launch {
+            val result = container.innerTubeClient.getNotifications()
+            result.onSuccess { items ->
+                val topId = items.firstOrNull()?.id
+                val unread = if (items.isEmpty()) {
+                    false
+                } else if (lastSeenNotificationTopId != null && topId == lastSeenNotificationTopId) {
+                    false
+                } else {
+                    items.any { it.isUnread } || (topId != null && topId != lastSeenNotificationTopId)
+                }
+                _notificationsState.value = _notificationsState.value.copy(
+                    items = items,
+                    isLoading = false,
+                    error = null,
+                    hasUnread = unread
+                )
+            }.onFailure { err ->
+                if (silent) return@onFailure
+                _notificationsState.value = _notificationsState.value.copy(
+                    isLoading = false,
+                    error = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Couldn't load notifications"
+                )
+            }
+        }
+    }
+
+    fun markNotificationsRead() {
+        val current = _notificationsState.value
+        val topId = current.items.firstOrNull()?.id
+        if (topId != null) {
+            lastSeenNotificationTopId = topId
+        }
+        if (current.hasUnread || current.items.any { it.isUnread }) {
+            _notificationsState.value = current.copy(
+                hasUnread = false,
+                items = current.items.map { it.copy(isUnread = false) }
+            )
+        }
+    }
+
+    fun openNotificationItem(item: com.listen.samebeat.data.model.MusicNotificationItem) {
+        markNotificationsRead()
+        val videoId = item.videoId.trim()
+        val browseId = item.browseId.trim()
+        when {
+            videoId.isNotBlank() -> {
+                playTrackNow(
+                    Track(
+                        id = videoId,
+                        title = item.title.ifBlank { "Track" },
+                        artist = item.subtitle.ifBlank { "Artist" },
+                        thumbUrl = item.thumbUrl.ifBlank {
+                            com.listen.samebeat.data.remote.InnerTubeClient.fallbackThumbUrl(videoId)
+                        },
+                        durationMs = 0L
+                    )
+                )
+            }
+            browseId.startsWith("UC") -> {
+                openArtistByChannelId(
+                    channelId = browseId,
+                    artistNameHint = item.title
+                )
+            }
+            browseId.isNotBlank() -> {
+                openPlaylistDetail(
+                    PlaylistSummary(
+                        id = browseId,
+                        title = item.title.ifBlank { "Release" },
+                        trackCount = 0,
+                        thumbUrl = item.thumbUrl
+                    )
+                )
+            }
+            else -> {
+                _snackbarMessage.value = item.title.ifBlank { "Notification opened" }
+            }
+        }
+    }
+
     fun disconnectYouTubeMusic() {
         homeFeedJob?.cancel()
+        notificationsJob?.cancel()
+        lastSeenNotificationTopId = null
         container.secureCookieStore.clear()
         container.likedSongsRepository.clearAll()
         _playlists.value = emptyList()
+        _subscribedArtists.value = emptyList()
         _homeFeedState.value = HomeFeedUiState()
+        _notificationsState.value = com.listen.samebeat.ui.components.MusicNotificationsUiState()
         _ytMusicError.value = null
         _ytSectionNotes.value = emptyMap()
         _snackbarMessage.value = "Music account disconnected"

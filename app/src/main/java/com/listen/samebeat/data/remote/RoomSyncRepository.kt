@@ -8,6 +8,7 @@ import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import com.listen.samebeat.data.local.RecentRoomDao
 import com.listen.samebeat.data.local.RecentRoomEntity
+import com.listen.samebeat.data.model.ChatHelpers
 import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.HostSettings
 import com.listen.samebeat.data.model.RoomActivityEvent
@@ -16,6 +17,7 @@ import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.RoomMember
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
+import com.listen.samebeat.data.model.TypingMember
 import com.listen.samebeat.data.model.UserProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -526,6 +528,11 @@ class RoomSyncRepository(
             val roomRef = refToClean ?: db.getReference("rooms").child(code)
             runCatching {
                 if (uid.isNotBlank()) {
+                    val typingRef = roomRef.child("typing").child(uid)
+                    runCatching {
+                        typingRef.onDisconnect().cancel().await()
+                        typingRef.removeValue().await()
+                    }
                     val memberRef = roomRef.child("members").child(uid)
                     memberRef.onDisconnect().cancel().await()
                     memberRef.removeValue().await()
@@ -770,9 +777,18 @@ class RoomSyncRepository(
         activeRoomRef?.child("hostSettings")?.setValue(settings.toFirebaseMap())
     }
 
-    fun sendChatMessage(text: String, user: UserProfile) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+    fun sendChatMessage(
+        text: String,
+        user: UserProfile,
+        replyTo: ChatMessage? = null,
+        sharedTrack: Track? = null
+    ) {
+        val rawClean = text.trim()
+        val effectiveText = when {
+            rawClean.isNotEmpty() -> rawClean
+            sharedTrack != null -> "Shared ${sharedTrack.title}"
+            else -> return
+        }
         val room = _activeRoom.value ?: return
         val safeUid = sanitizeKey(user.uid)
         val effectiveName = user.username.ifBlank { user.displayName }.ifBlank { "Listener" }
@@ -782,12 +798,55 @@ class RoomSyncRepository(
             senderUid = safeUid,
             senderName = effectiveName,
             senderAvatar = user.avatarUrl,
-            text = clean,
-            timestampMs = System.currentTimeMillis()
+            text = effectiveText,
+            timestampMs = System.currentTimeMillis(),
+            replyToId = replyTo?.id.orEmpty(),
+            replyToAuthor = replyTo?.senderName.orEmpty(),
+            replyToText = replyTo?.let { target ->
+                val preview = if (target.sharedTrack != null && target.text.startsWith("Shared ")) {
+                    "🎵 ${target.sharedTrack.title}"
+                } else {
+                    target.text
+                }
+                preview.trim().take(120)
+            }.orEmpty(),
+            sharedTrack = sharedTrack
         )
         val updatedMessages = (room.chatMessages + message).takeLast(120)
         _activeRoom.value = room.copy(chatMessages = updatedMessages)
         activeRoomRef?.child("chatMessages")?.child(msgId)?.setValue(message.toFirebaseMap())
+    }
+
+    fun deleteChatMessage(messageId: String, requesterUid: String): Boolean {
+        val room = _activeRoom.value ?: return false
+        val safeUid = sanitizeKey(requesterUid)
+        val target = room.chatMessages.firstOrNull { it.id == messageId } ?: return false
+        if (target.isSystemEvent) return false
+        val canDelete = target.senderUid == safeUid || room.hostUid == safeUid
+        if (!canDelete) return false
+        _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
+        activeRoomRef?.child("chatMessages")?.child(messageId)?.removeValue()
+        return true
+    }
+
+    fun setTypingStatus(user: UserProfile, isTyping: Boolean) {
+        val roomRef = activeRoomRef ?: return
+        val safeUid = sanitizeKey(user.uid)
+        if (safeUid.isBlank()) return
+        val typingRef = roomRef.child("typing").child(safeUid)
+        if (isTyping) {
+            val effectiveName = user.username.ifBlank { user.displayName }.ifBlank { "Listener" }
+            val payload = mapOf(
+                "uid" to safeUid,
+                "displayName" to effectiveName,
+                "updatedAtMs" to System.currentTimeMillis()
+            )
+            typingRef.onDisconnect().removeValue()
+            typingRef.setValue(payload)
+        } else {
+            typingRef.onDisconnect().cancel()
+            typingRef.removeValue()
+        }
     }
 
     fun toggleMessageReaction(messageId: String, emoji: String, userUid: String) {
@@ -795,13 +854,7 @@ class RoomSyncRepository(
         val safeUid = sanitizeKey(userUid)
         val updatedMessages = room.chatMessages.map { msg ->
             if (msg.id != messageId) msg
-            else {
-                val mutable = msg.reactions.toMutableMap()
-                val currentUids = mutable[emoji].orEmpty().toMutableList()
-                if (currentUids.contains(safeUid)) currentUids.remove(safeUid) else currentUids.add(safeUid)
-                if (currentUids.isEmpty()) mutable.remove(emoji) else mutable[emoji] = currentUids
-                msg.copy(reactions = mutable)
-            }
+            else msg.copy(reactions = ChatHelpers.toggleReaction(msg.reactions, emoji, safeUid))
         }
         _activeRoom.value = room.copy(chatMessages = updatedMessages)
         val targetMsg = updatedMessages.firstOrNull { it.id == messageId } ?: return
@@ -1009,8 +1062,10 @@ class RoomSyncRepository(
             skipUnavailableTracks = hs.child("skipUnavailableTracks").safeBoolean(true)
         )
         val chatMessages = snapshot.child("chatMessages").children.mapNotNull { c ->
+            val sharedTrackSnap = c.child("sharedTrack")
+            val sharedTrack = if (sharedTrackSnap.exists()) parseTrack(sharedTrackSnap) else null
             val text = c.child("text").safeString()
-            if (text.isBlank()) return@mapNotNull null
+            if (text.isBlank() && sharedTrack == null) return@mapNotNull null
             val reactions = mutableMapOf<String, List<String>>()
             c.child("reactions").children.forEach { r ->
                 val emoji = r.key ?: return@forEach
@@ -1024,9 +1079,28 @@ class RoomSyncRepository(
                 senderAvatar = c.child("senderAvatar").safeString(),
                 text = text,
                 timestampMs = c.child("timestampMs").safeLong(0L),
-                reactions = reactions
+                reactions = reactions,
+                replyToId = c.child("replyToId").safeString(),
+                replyToAuthor = c.child("replyToAuthor").safeString(),
+                replyToText = c.child("replyToText").safeString(),
+                sharedTrack = sharedTrack
             )
         }.sortedBy { it.timestampMs }
+
+        val rawTyping = snapshot.child("typing").children.mapNotNull { t ->
+            val uid = t.key ?: t.child("uid").safeString()
+            if (uid.isBlank()) return@mapNotNull null
+            TypingMember(
+                uid = uid,
+                displayName = t.child("displayName").safeString("Listener"),
+                updatedAtMs = t.child("updatedAtMs").safeLong(0L)
+            )
+        }
+        val activeTyping = ChatHelpers.pruneStaleTypingMembers(
+            members = rawTyping,
+            nowMs = now,
+            currentUid = ""
+        )
 
         return RoomState(
             code = code,
@@ -1043,7 +1117,8 @@ class RoomSyncRepository(
             queue = queue,
             members = members,
             hostSettings = hostSettings,
-            chatMessages = chatMessages
+            chatMessages = chatMessages,
+            typingMembers = activeTyping
         )
     }
 
@@ -1114,15 +1189,19 @@ class RoomSyncRepository(
         "skipUnavailableTracks" to skipUnavailableTracks
     )
 
-    private fun ChatMessage.toFirebaseMap(): Map<String, Any> = mapOf(
-        "id" to id,
-        "senderUid" to senderUid,
-        "senderName" to senderName,
-        "senderAvatar" to senderAvatar,
-        "text" to text,
-        "timestampMs" to timestampMs,
-        "reactions" to reactions
-    )
+    private fun ChatMessage.toFirebaseMap(): Map<String, Any> = buildMap {
+        put("id", id)
+        put("senderUid", senderUid)
+        put("senderName", senderName)
+        put("senderAvatar", senderAvatar)
+        put("text", text)
+        put("timestampMs", timestampMs)
+        put("reactions", reactions)
+        replyToId?.takeIf { it.isNotBlank() }?.let { put("replyToId", it) }
+        replyToAuthor?.takeIf { it.isNotBlank() }?.let { put("replyToAuthor", it) }
+        replyToText?.takeIf { it.isNotBlank() }?.let { put("replyToText", it) }
+        sharedTrack?.let { put("sharedTrack", it.toFirebaseMap()) }
+    }
 
     private fun sanitizeKey(raw: String): String =
         raw.trim().replace(Regex("[.#$\\[\\]/]"), "_").ifBlank { "guest" }
