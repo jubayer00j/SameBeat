@@ -181,6 +181,40 @@ class PreferencesRepository(context: Context) {
         private const val KEY_KARAOKE_SWEEP_ENABLED = "karaoke_sweep_enabled"
         private const val KEY_ROMANIZED_TRACK_IDS = "romanized_track_ids"
         private const val KEY_YTM_BANNER_DISMISSED_AT = "ytm_banner_dismissed_at_ms"
+        private const val KEY_LAST_SEEN_NOTIFICATION_TOP_ID = "last_seen_notification_top_id"
+    }
+
+    /** Persisted ID of the top notification the user saw when they last opened the panel. */
+    fun getLastSeenNotificationTopId(): String? =
+        prefs.getString(KEY_LAST_SEEN_NOTIFICATION_TOP_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun setLastSeenNotificationTopId(id: String?) {
+        prefs.edit().apply {
+            if (id.isNullOrBlank()) remove(KEY_LAST_SEEN_NOTIFICATION_TOP_ID)
+            else putString(KEY_LAST_SEEN_NOTIFICATION_TOP_ID, id)
+        }.apply()
+    }
+}
+
+/**
+ * Pure unread-dot policy for the Music Notifications bell.
+ * The dot appears ONLY when the current top notification differs from the top
+ * notification the user saw the last time they opened the panel (persisted across restarts).
+ * Server-side "unread" flags are ignored because they never get cleared on our side and
+ * caused a dot on every cold start.
+ */
+object NotificationUnreadPolicy {
+    fun computeHasUnread(itemIds: List<String>, lastSeenTopId: String?): Boolean {
+        val topId = itemIds.firstOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        return topId != lastSeenTopId
+    }
+
+    /** IDs newer than [lastSeenTopId] (everything above it in the list). Empty when nothing new. */
+    fun newItemIds(itemIds: List<String>, lastSeenTopId: String?): Set<String> {
+        if (itemIds.isEmpty()) return emptySet()
+        if (lastSeenTopId == null) return itemIds.toSet()
+        val idx = itemIds.indexOf(lastSeenTopId)
+        return if (idx < 0) itemIds.toSet() else itemIds.take(idx).toSet()
     }
 }
 

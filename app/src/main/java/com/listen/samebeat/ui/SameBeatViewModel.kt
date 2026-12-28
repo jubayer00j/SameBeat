@@ -106,7 +106,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     val homeFeedState: StateFlow<HomeFeedUiState> = _homeFeedState.asStateFlow()
 
     private var notificationsJob: Job? = null
-    private var lastSeenNotificationTopId: String? = null
+    private var lastSeenNotificationTopId: String? =
+        container.preferencesRepository.getLastSeenNotificationTopId()
     private val _notificationsState = MutableStateFlow(
         com.listen.samebeat.ui.components.MusicNotificationsUiState()
     )
@@ -1938,16 +1939,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         notificationsJob = viewModelScope.launch {
             val result = container.innerTubeClient.getNotifications()
             result.onSuccess { items ->
-                val topId = items.firstOrNull()?.id
-                val unread = if (items.isEmpty()) {
-                    false
-                } else if (lastSeenNotificationTopId != null && topId == lastSeenNotificationTopId) {
-                    false
-                } else {
-                    items.any { it.isUnread } || (topId != null && topId != lastSeenNotificationTopId)
-                }
+                val ids = items.map { it.id }
+                val unread = com.listen.samebeat.data.local.NotificationUnreadPolicy.computeHasUnread(
+                    itemIds = ids,
+                    lastSeenTopId = lastSeenNotificationTopId
+                )
+                val newIds = com.listen.samebeat.data.local.NotificationUnreadPolicy.newItemIds(
+                    itemIds = ids,
+                    lastSeenTopId = lastSeenNotificationTopId
+                )
                 _notificationsState.value = _notificationsState.value.copy(
-                    items = items,
+                    items = items.map { it.copy(isUnread = it.id in newIds) },
                     isLoading = false,
                     error = null,
                     hasUnread = unread
@@ -1965,9 +1967,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun markNotificationsRead() {
         val current = _notificationsState.value
-        val topId = current.items.firstOrNull()?.id
-        if (topId != null) {
+        val topId = current.items.firstOrNull()?.id?.takeIf { it.isNotBlank() }
+        if (topId != null && topId != lastSeenNotificationTopId) {
             lastSeenNotificationTopId = topId
+            container.preferencesRepository.setLastSeenNotificationTopId(topId)
         }
         if (current.hasUnread || current.items.any { it.isUnread }) {
             _notificationsState.value = current.copy(
@@ -2021,6 +2024,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         homeFeedJob?.cancel()
         notificationsJob?.cancel()
         lastSeenNotificationTopId = null
+        container.preferencesRepository.setLastSeenNotificationTopId(null)
         container.secureCookieStore.clear()
         container.likedSongsRepository.clearAll()
         _playlists.value = emptyList()
