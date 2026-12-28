@@ -469,7 +469,11 @@ class MainActivity : ComponentActivity() {
                                         downloadingIds = downloadingIds,
                                         romanizedTrackIds = romanizedTrackIds,
                                         onToggleLyricsRomanization = viewModel::toggleLyricsRomanization,
-                                        karaokeSweepEnabled = preferences.karaokeSweepEnabled
+                                        karaokeSweepEnabled = preferences.karaokeSweepEnabled,
+                                        onOpenEqualizer = { showEqualizerSheet = true },
+                                        onAddToPlaylist = { track -> globalAddToPlaylistTrack = track },
+                                        onDownloadTrack = viewModel::downloadTrack,
+                                        onRemoveDownload = { track -> viewModel.deleteDownload(track.id) }
                                     )
                                 }
                             }
@@ -801,6 +805,7 @@ class MainActivity : ComponentActivity() {
                             onRemoveTrackFromQueue = viewModel::removeTrackFromQueue,
                             onAddToPlaylist = { track -> globalAddToPlaylistTrack = track },
                             onDownloadTrack = viewModel::downloadTrack,
+                            onRemoveDownload = { track -> viewModel.deleteDownload(track.id) },
                             likedTrackIds = likedTrackIds,
                             onToggleSongLike = viewModel::toggleSongLike,
                             onOpenArtist = { track ->

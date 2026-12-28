@@ -108,6 +108,7 @@ fun FullNowPlayingScreen(
     onRemoveTrackFromQueue: (Int) -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
     onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (Track) -> Unit = {},
     likedTrackIds: Set<String> = emptySet(),
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
@@ -127,22 +128,12 @@ fun FullNowPlayingScreen(
     var currentDragIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var itemHeightPx by remember { mutableFloatStateOf(0f) }
-    var currentTrackMenuExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(currentTrack?.id) {
-        val tid = currentTrack?.id
-        if (!tid.isNullOrBlank()) {
-            val loadedId = when (lyricsState) {
-                is com.listen.samebeat.data.lyrics.LyricsUiState.Found -> lyricsState.lyrics.videoId
-                is com.listen.samebeat.data.lyrics.LyricsUiState.Loading -> lyricsState.videoId
-                is com.listen.samebeat.data.lyrics.LyricsUiState.NotFound -> lyricsState.videoId
-                com.listen.samebeat.data.lyrics.LyricsUiState.Idle -> null
-            }
-            if (loadedId != tid) {
-                onRequestLyricsPreload()
-            }
-        }
-    }
+    LyricsAutoPreloadEffect(
+        trackId = currentTrack?.id,
+        lyricsState = lyricsState,
+        onRequestLyricsPreload = onRequestLyricsPreload
+    )
 
     LaunchedEffect(queue, draggingKey) {
         if (draggingKey == null) {
@@ -232,50 +223,15 @@ fun FullNowPlayingScreen(
                 }
             }
 
-            if (currentTrack != null) {
-                Box {
-                    IconButton(
-                        onClick = { currentTrackMenuExpanded = true },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Current track options",
-                            tint = SameBeatColors.PrimaryText,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = currentTrackMenuExpanded,
-                        onDismissRequest = { currentTrackMenuExpanded = false },
-                        modifier = Modifier.background(SameBeatColors.ElevatedSurface)
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Equalizer", color = SameBeatColors.AuroraLavender) },
-                            onClick = {
-                                currentTrackMenuExpanded = false
-                                onOpenEqualizer()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Add to playlist", color = SameBeatColors.PrimaryText) },
-                            onClick = {
-                                currentTrackMenuExpanded = false
-                                onAddToPlaylist(currentTrack)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Download offline", color = SameBeatColors.AuroraCyan) },
-                            onClick = {
-                                currentTrackMenuExpanded = false
-                                onDownloadTrack(currentTrack)
-                            }
-                        )
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.size(38.dp))
-            }
+            NowPlayingOverflowMenuButton(
+                currentTrack = currentTrack,
+                isDownloaded = currentTrack != null && currentTrack.id in completedDownloadIds,
+                isDownloading = currentTrack != null && currentTrack.id in downloadingIds,
+                onOpenEqualizer = onOpenEqualizer,
+                onAddToPlaylist = onAddToPlaylist,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveDownload = onRemoveDownload
+            )
         }
 
         LazyColumn(
@@ -703,8 +659,108 @@ private fun SoloQueueRow(
  *  - Mirrors LyricsSheet state in real time: provider/custom lyrics, "Aa" romanization, sync offset
  *  - Respects system reduced motion; tapping opens full LyricsBottomSheet.
  */
+/**
+ * Shared lyrics auto-preload effect used by both Solo and Room Now Playing screens
+ * so the 3-line lyrics strip populates automatically whenever the active track changes.
+ */
 @Composable
-private fun ThreeLineLyricsStripCard(
+fun LyricsAutoPreloadEffect(
+    trackId: String?,
+    lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState,
+    onRequestLyricsPreload: () -> Unit
+) {
+    LaunchedEffect(trackId) {
+        if (!trackId.isNullOrBlank()) {
+            val loadedId = when (lyricsState) {
+                is com.listen.samebeat.data.lyrics.LyricsUiState.Found -> lyricsState.lyrics.videoId
+                is com.listen.samebeat.data.lyrics.LyricsUiState.Loading -> lyricsState.videoId
+                is com.listen.samebeat.data.lyrics.LyricsUiState.NotFound -> lyricsState.videoId
+                com.listen.samebeat.data.lyrics.LyricsUiState.Idle -> null
+            }
+            if (loadedId != trackId) {
+                onRequestLyricsPreload()
+            }
+        }
+    }
+}
+
+/**
+ * Shared 3-dot overflow menu used by both Solo and Room Now Playing headers:
+ * Equalizer (local audio only), Add to playlist (local + synced),
+ * and Download offline / Remove offline download with live downloaded state.
+ */
+@Composable
+fun NowPlayingOverflowMenuButton(
+    currentTrack: Track?,
+    isDownloaded: Boolean,
+    isDownloading: Boolean,
+    onOpenEqualizer: () -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onRemoveDownload: (Track) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Track options",
+                tint = SameBeatColors.PrimaryText,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(SameBeatColors.ElevatedSurface)
+        ) {
+            DropdownMenuItem(
+                text = { Text("Equalizer", color = SameBeatColors.AuroraLavender) },
+                onClick = {
+                    expanded = false
+                    onOpenEqualizer()
+                }
+            )
+            if (currentTrack != null) {
+                DropdownMenuItem(
+                    text = { Text("Add to playlist", color = SameBeatColors.PrimaryText) },
+                    onClick = {
+                        expanded = false
+                        onAddToPlaylist(currentTrack)
+                    }
+                )
+                when {
+                    isDownloaded -> DropdownMenuItem(
+                        text = { Text("Remove offline download", color = SameBeatColors.DangerCoral) },
+                        onClick = {
+                            expanded = false
+                            onRemoveDownload(currentTrack)
+                        }
+                    )
+                    isDownloading -> DropdownMenuItem(
+                        text = { Text("Downloading offline...", color = SameBeatColors.SecondaryText) },
+                        enabled = false,
+                        onClick = {}
+                    )
+                    else -> DropdownMenuItem(
+                        text = { Text("Download offline", color = SameBeatColors.AuroraCyan) },
+                        onClick = {
+                            expanded = false
+                            onDownloadTrack(currentTrack)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ThreeLineLyricsStripCard(
     track: Track,
     lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState,
     positionMs: Long,

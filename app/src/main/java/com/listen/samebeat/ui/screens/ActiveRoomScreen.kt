@@ -205,7 +205,11 @@ fun ActiveRoomScreen(
     downloadingIds: Set<String> = emptySet(),
     romanizedTrackIds: Set<String> = emptySet(),
     onToggleLyricsRomanization: (String) -> Unit = {},
-    karaokeSweepEnabled: Boolean = true
+    karaokeSweepEnabled: Boolean = true,
+    onOpenEqualizer: () -> Unit = {},
+    onAddToPlaylist: (Track) -> Unit = {},
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (Track) -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
@@ -224,6 +228,13 @@ fun ActiveRoomScreen(
         }
     }
 
+    // Auto-preload lyrics on track change so the 3-line lyrics strip populates automatically (matching Solo)
+    com.listen.samebeat.ui.components.LyricsAutoPreloadEffect(
+        trackId = room.currentTrack?.id,
+        lyricsState = lyricsState,
+        onRequestLyricsPreload = { onLoadLyrics(false) }
+    )
+
     LaunchedEffect(showLyricsSheet, room.currentTrack?.id) {
         if (showLyricsSheet && room.currentTrack != null) {
             onLoadLyrics(false)
@@ -238,15 +249,22 @@ fun ActiveRoomScreen(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Centered Live Pill Top Bar: Back | [◎ 🔒 SB-7K2M9 • LIVE • 04:12] | Settings
+            // Centered Live Pill Top Bar: Back | [◎ 🔒 SB-7K2M9 • LIVE • 04:12] | Overflow | Settings
             RoomTopBar(
                 roomCode = room.code,
                 elapsedSec = elapsedSec,
                 isPasswordProtected = room.isPasswordProtected,
                 isPlaying = isActuallyPlaying,
                 isBuffering = isBuffering,
+                currentTrack = room.currentTrack,
+                isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
+                isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds,
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
+                onOpenEqualizer = onOpenEqualizer,
+                onAddToPlaylist = onAddToPlaylist,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveDownload = onRemoveDownload,
                 onOpenSettings = onOpenSettings
             )
 
@@ -268,6 +286,9 @@ fun ActiveRoomScreen(
                             showLyricsSheet = true
                             onLoadLyrics(false)
                         },
+                        lyricsState = lyricsState,
+                        isLyricsRomanized = room.currentTrack?.id?.let { it in romanizedTrackIds } == true,
+                        karaokeSweepEnabled = karaokeSweepEnabled,
                         sleepTimerState = sleepTimerState,
                         onOpenSleepTimer = { showSleepTimerSheet = true },
                         onToggleAutoplay = onToggleAutoplay,
@@ -340,7 +361,7 @@ fun ActiveRoomScreen(
                         onSelectTab = { selectedTab = it },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
+                            .padding(bottom = 6.dp)
                     )
                 }
             }
@@ -349,7 +370,7 @@ fun ActiveRoomScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     FloatingRoomBottomDock(
@@ -403,18 +424,25 @@ private fun RoomTopBar(
     isPasswordProtected: Boolean,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    currentTrack: Track?,
+    isDownloaded: Boolean,
+    isDownloading: Boolean,
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onRemoveDownload: (Track) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
@@ -423,47 +451,67 @@ private fun RoomTopBar(
         }
 
         // Centered Live Room Pill: ◎ [🔒] SB-7K2M9 • LIVE • 04:12 (tap to share invite)
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(SameBeatColors.SurfaceCard)
-                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
-                .clickable(onClick = onShareInvite)
-                .padding(horizontal = 13.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.Center
         ) {
-            com.listen.samebeat.ui.components.LiveSameBeatLogo(
-                size = 20.dp,
-                isPlaying = isPlaying,
-                isBuffering = isBuffering,
-                showHaloRings = true
-            )
-            if (isPasswordProtected) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = "Password protected room",
-                    tint = SameBeatColors.AuroraCyan,
-                    modifier = Modifier.size(13.dp)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(SameBeatColors.SurfaceCard)
+                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                    .clickable(onClick = onShareInvite)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                com.listen.samebeat.ui.components.LiveSameBeatLogo(
+                    size = 19.dp,
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                    showHaloRings = true
+                )
+                if (isPasswordProtected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Password protected room",
+                        tint = SameBeatColors.AuroraCyan,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = "$roomCode • LIVE • ${formatElapsedTimer(elapsedSec)}",
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = "$roomCode • LIVE • ${formatElapsedTimer(elapsedSec)}",
-                color = SameBeatColors.PrimaryText,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
         }
 
-        IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-            Icon(
-                imageVector = Icons.Rounded.Settings,
-                contentDescription = "Room Settings",
-                tint = SameBeatColors.PrimaryText
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            com.listen.samebeat.ui.components.NowPlayingOverflowMenuButton(
+                currentTrack = currentTrack,
+                isDownloaded = isDownloaded,
+                isDownloading = isDownloading,
+                onOpenEqualizer = onOpenEqualizer,
+                onAddToPlaylist = onAddToPlaylist,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveDownload = onRemoveDownload
             )
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Room Settings",
+                    tint = SameBeatColors.PrimaryText,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -483,6 +531,9 @@ private fun QueueTabContent(
     onSkipPrevious: () -> Unit,
     onOpenDiscover: () -> Unit,
     onOpenLyrics: () -> Unit,
+    lyricsState: com.listen.samebeat.data.lyrics.LyricsUiState = com.listen.samebeat.data.lyrics.LyricsUiState.Idle,
+    isLyricsRomanized: Boolean = false,
+    karaokeSweepEnabled: Boolean = true,
     sleepTimerState: com.listen.samebeat.playback.SleepTimerState,
     onOpenSleepTimer: () -> Unit,
     onToggleAutoplay: () -> Unit,
@@ -520,7 +571,7 @@ private fun QueueTabContent(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         // Large Rounded Midnight Aurora Now Playing Card (Audio-Only, NOT draggable)
@@ -546,7 +597,25 @@ private fun QueueTabContent(
                 isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
                 isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds
             )
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // Shared 3-Line Fog-Blend Lyrics Strip (identical to Solo Full Now Playing)
+        if (room.currentTrack != null) {
+            item(key = "room_lyrics_strip_card") {
+                com.listen.samebeat.ui.components.ThreeLineLyricsStripCard(
+                    track = room.currentTrack,
+                    lyricsState = lyricsState,
+                    positionMs = positionMs,
+                    isPlaying = isActuallyPlaying,
+                    isBuffering = isBuffering,
+                    isRomanized = isLyricsRomanized,
+                    karaokeSweepEnabled = karaokeSweepEnabled,
+                    imageLoader = imageLoader,
+                    onOpenFullLyrics = onOpenLyrics
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
         }
 
         // Frosted "Up Next" Header & Queue Controls Card Top
