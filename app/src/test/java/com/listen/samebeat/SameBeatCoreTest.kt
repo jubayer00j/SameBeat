@@ -4175,5 +4175,150 @@ class SameBeatCoreTest {
         assertTrue(unknownSize.message.contains("Heat Waves"))
         assertFalse(unknownSize.message.contains("0 B"))
     }
+
+    @Test
+    fun giphyStickerParsing_supportsAnimatedGifWebpDimensionsAndSafety() {
+        val json = """
+            {
+              "data": [
+                {
+                  "id": "stk_1",
+                  "title": "Vibing Cat Sticker",
+                  "images": {
+                    "fixed_width": {
+                      "url": "https://media0.giphy.com/media/stk_1/200w.gif",
+                      "webp": "https://media0.giphy.com/media/stk_1/200w.webp",
+                      "width": "200",
+                      "height": "180"
+                    },
+                    "fixed_width_small": {
+                      "url": "https://media0.giphy.com/media/stk_1/100w.gif",
+                      "webp": "https://media0.giphy.com/media/stk_1/100w.webp",
+                      "width": "100",
+                      "height": "90"
+                    }
+                  }
+                },
+                {
+                  "id": "stk_webp_only",
+                  "title": "WebP Only Sticker",
+                  "images": {
+                    "fixed_height": {
+                      "url": null,
+                      "webp": "https://media1.giphy.com/media/stk_webp_only/200.webp",
+                      "width": 160,
+                      "height": 200
+                    }
+                  }
+                },
+                {
+                  "id": "stk_insecure",
+                  "title": "Bad URL",
+                  "images": {
+                    "fixed_width": {
+                      "url": "http://media.giphy.com/insecure.gif",
+                      "width": "200",
+                      "height": "200"
+                    }
+                  }
+                },
+                {
+                  "id": "",
+                  "title": "Missing ID",
+                  "images": {
+                    "fixed_width": {
+                      "url": "https://media.giphy.com/missing.gif"
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Default mode prefers transparent animated GIF for Android 8.1+ cross-device compatibility,
+        // while falling back cleanly to WebP when `url` is absent/null.
+        val parsedDefault = com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyStickersResponse(json)
+        assertEquals(2, parsedDefault.size)
+
+        val first = parsedDefault[0]
+        assertEquals("stk_1", first.id)
+        assertEquals("Vibing Cat Sticker", first.title)
+        assertEquals(com.listen.samebeat.data.model.ChatMediaType.STICKER, first.mediaType)
+        assertEquals("https://media0.giphy.com/media/stk_1/200w.gif", first.mediaUrl)
+        assertEquals("https://media0.giphy.com/media/stk_1/100w.gif", first.previewUrl)
+        assertEquals(200, first.width)
+        assertEquals(180, first.height)
+        assertFalse(first.isBuiltIn)
+
+        val webpFallback = parsedDefault[1]
+        assertEquals("stk_webp_only", webpFallback.id)
+        assertEquals("https://media1.giphy.com/media/stk_webp_only/200.webp", webpFallback.mediaUrl)
+        assertEquals("https://media1.giphy.com/media/stk_webp_only/200.webp", webpFallback.previewUrl)
+        assertEquals(160, webpFallback.width)
+        assertEquals(200, webpFallback.height)
+
+        // When preferWebp = true, WebP rendition is selected
+        val parsedWebp = com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyStickersResponse(json, preferWebp = true)
+        assertEquals("https://media0.giphy.com/media/stk_1/200w.webp", parsedWebp[0].mediaUrl)
+        assertEquals("https://media0.giphy.com/media/stk_1/100w.webp", parsedWebp[0].previewUrl)
+
+        // Malformed / non-object / empty inputs fail safely
+        assertTrue(com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyStickersResponse("").isEmpty())
+        assertTrue(com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyStickersResponse("[]").isEmpty())
+        assertTrue(com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyStickersResponse("{\"data\":{}}").isEmpty())
+        assertTrue(com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyStickersResponse("not-json").isEmpty())
+
+        // Remote sticker round-trips through ChatMediaHelper & passes Firebase-equivalent URL rules
+        val remoteStickerMsg = com.listen.samebeat.data.model.ChatMessage(
+            id = "m_remote_stk",
+            senderUid = "u1",
+            senderName = "Alex",
+            text = "Sticker: Vibing Cat Sticker",
+            timestampMs = 1_700_000_300L,
+            mediaType = first.mediaType,
+            mediaUrl = first.mediaUrl,
+            previewUrl = first.previewUrl,
+            mediaWidth = first.width,
+            mediaHeight = first.height
+        )
+        assertTrue(remoteStickerMsg.isSticker)
+        assertTrue(remoteStickerMsg.isMediaOnly)
+        assertTrue(com.listen.samebeat.data.model.ChatMediaHelper.isValidMediaUrl(first.mediaType, first.mediaUrl))
+        assertEquals(
+            "https://media0.giphy.com/media/stk_1/200w.gif",
+            com.listen.samebeat.data.model.ChatMediaHelper.toFirebaseMediaFields(remoteStickerMsg)["mediaUrl"]
+        )
+    }
+
+    @Test
+    fun builtInStickerCatalog_filtersByTitleTaglineIdCompactAndEmoji() {
+        val catalog = com.listen.samebeat.data.remote.BuiltInStickerCatalog
+
+        // Blank / whitespace returns all 16 built-in offline stickers
+        assertEquals(16, catalog.filter("").size)
+        assertEquals(16, catalog.filter("   ").size)
+
+        // Case-insensitive title & tagline matching
+        assertEquals(listOf("fire_track"), catalog.filter("FIRE").map { it.id })
+        assertEquals(listOf("vibe_check"), catalog.filter("pure vibes").map { it.id })
+
+        // Multiple matches & hyphen-insensitive matching
+        val chillMatches = catalog.filter("chill").map { it.id }.toSet()
+        assertEquals(setOf("midnight_chill", "sleepy_lofi"), chillMatches)
+        assertEquals(listOf("sleepy_lofi"), catalog.filter("lofi").map { it.id })
+
+        // ID word matching & emoji matching
+        assertEquals(listOf("on_repeat"), catalog.filter("on repeat").map { it.id })
+        assertEquals(listOf("heart_sync"), catalog.filter("🫶").map { it.id })
+
+        // Non-matching query returns empty list
+        assertTrue(catalog.filter("zzznomatch999").isEmpty())
+
+        // Conversion helper keeps offline URI & STICKER mediaType
+        val item = catalog.ALL.first().toChatMediaItem()
+        assertEquals(com.listen.samebeat.data.model.ChatMediaType.STICKER, item.mediaType)
+        assertTrue(item.isBuiltIn)
+        assertTrue(item.mediaUrl.startsWith("sticker://"))
+    }
 }
 
