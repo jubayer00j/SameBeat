@@ -308,10 +308,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onLeaveActiveRoom = {
-                                        if (activeRoom?.currentTrack != null && (isActuallyPlaying || activeRoom?.isPlaying == true)) {
+                                        if (com.listen.samebeat.data.model.LeaveRoomConfirmHelper.shouldConfirmBeforeLeaving(activeRoom?.code)) {
                                             showLeaveRoomChoiceDialog = true
-                                        } else {
-                                            viewModel.leaveRoom(continueInSolo = false)
                                         }
                                     },
                                     onSaveRoomDefaults = viewModel::saveRoomDefaults,
@@ -428,7 +426,13 @@ class MainActivity : ComponentActivity() {
                                         isSearching = isSearching,
                                         recentEmojis = recentEmojis,
                                         imageLoader = container.imageLoader,
-                                        onBack = { navController.popBackStack() },
+                                        onBack = {
+                                            if (com.listen.samebeat.data.model.LeaveRoomConfirmHelper.shouldConfirmBeforeLeaving(activeRoom?.code)) {
+                                                showLeaveRoomChoiceDialog = true
+                                            } else {
+                                                navController.popBackStack()
+                                            }
+                                        },
                                         onOpenSettings = {
                                             viewModel.refreshStorageSummary()
                                             navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
@@ -528,11 +532,8 @@ class MainActivity : ComponentActivity() {
                                         onBack = { navController.popBackStack() },
                                         onInviteFriends = ::shareRoomInvite,
                                         onLeaveRoom = {
-                                            if (activeRoom?.currentTrack != null && (isActuallyPlaying || activeRoom?.isPlaying == true)) {
+                                            if (com.listen.samebeat.data.model.LeaveRoomConfirmHelper.shouldConfirmBeforeLeaving(activeRoom?.code)) {
                                                 showLeaveRoomChoiceDialog = true
-                                            } else {
-                                                viewModel.leaveRoom(continueInSolo = false)
-                                                navController.popBackStack(ROUTE_HOME, inclusive = false)
                                             }
                                         },
                                         onClaimUsername = { raw -> viewModel.claimUsername(raw) },
@@ -628,48 +629,82 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showLeaveRoomChoiceDialog) {
+                        val roomCode = activeRoom?.code.orEmpty()
+                        val dialogConfig = com.listen.samebeat.data.model.LeaveRoomConfirmHelper.buildDialogConfig(
+                            roomCode = roomCode,
+                            currentTrackTitle = activeRoom?.currentTrack?.title
+                        )
                         androidx.compose.material3.AlertDialog(
                             onDismissRequest = { showLeaveRoomChoiceDialog = false },
                             containerColor = SameBeatColors.SurfaceCard,
                             titleContentColor = SameBeatColors.PrimaryText,
                             textContentColor = SameBeatColors.SecondaryText,
                             title = {
+                                com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
                                 androidx.compose.material3.Text(
-                                    text = "Leave room?",
+                                    text = dialogConfig.title,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                 )
                             },
                             text = {
-                                androidx.compose.material3.Text(
-                                    text = "Keep playing \"${activeRoom?.currentTrack?.title.orEmpty()}\" solo in your mini-player, or pause playback?"
-                                )
+                                androidx.compose.foundation.layout.Column(
+                                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                                ) {
+                                    androidx.compose.material3.Text(text = dialogConfig.message)
+                                    androidx.compose.foundation.layout.Column(
+                                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (dialogConfig.showContinueSolo) {
+                                            androidx.compose.material3.Button(
+                                                onClick = {
+                                                    showLeaveRoomChoiceDialog = false
+                                                    viewModel.leaveRoom(continueInSolo = true)
+                                                    navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                                },
+                                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                                    containerColor = SameBeatColors.AuroraCyan,
+                                                    contentColor = SameBeatColors.Background
+                                                ),
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                androidx.compose.material3.Text(
+                                                    text = dialogConfig.continueSoloLabel,
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        androidx.compose.material3.OutlinedButton(
+                                            onClick = {
+                                                showLeaveRoomChoiceDialog = false
+                                                viewModel.leaveRoom(continueInSolo = false)
+                                                navController.popBackStack(ROUTE_HOME, inclusive = false)
+                                            },
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                SameBeatColors.DangerCoral.copy(alpha = 0.65f)
+                                            ),
+                                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            androidx.compose.material3.Text(
+                                                text = dialogConfig.leaveLabel,
+                                                color = SameBeatColors.DangerCoral,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             },
                             confirmButton = {
                                 androidx.compose.material3.TextButton(
-                                    onClick = {
-                                        showLeaveRoomChoiceDialog = false
-                                        viewModel.leaveRoom(continueInSolo = true)
-                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
-                                    }
+                                    onClick = { showLeaveRoomChoiceDialog = false }
                                 ) {
                                     androidx.compose.material3.Text(
-                                        text = "Continue solo",
-                                        color = SameBeatColors.AuroraCyan,
-                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                                    )
-                                }
-                            },
-                            dismissButton = {
-                                androidx.compose.material3.TextButton(
-                                    onClick = {
-                                        showLeaveRoomChoiceDialog = false
-                                        viewModel.leaveRoom(continueInSolo = false)
-                                        navController.popBackStack(ROUTE_HOME, inclusive = false)
-                                    }
-                                ) {
-                                    androidx.compose.material3.Text(
-                                        text = "Pause & leave",
-                                        color = SameBeatColors.SecondaryText
+                                        text = dialogConfig.cancelLabel,
+                                        color = SameBeatColors.SecondaryText,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                                     )
                                 }
                             }

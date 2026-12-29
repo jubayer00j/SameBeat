@@ -276,6 +276,13 @@ fun ActiveRoomScreen(
         sleepTimerState.takeIf { it.isActive }?.compactLabel()
     }
 
+    // Always route system Back inside an active room through the confirmation dialog
+    androidx.activity.compose.BackHandler(
+        enabled = !showLyricsSheet && !showSleepTimerSheet && playlistDetailState == null
+    ) {
+        onBack()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()

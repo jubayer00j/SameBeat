@@ -382,6 +382,73 @@ object ChatPermissions {
     fun canDeleteForMe(message: ChatMessage): Boolean = !message.isSystemEvent
 }
 
+/**
+ * Pure helper governing the leave-room confirmation dialog so leaving a room
+ * ALWAYS requires confirmation (never accidental) while preserving clear solo-handoff choices.
+ */
+object LeaveRoomConfirmHelper {
+    data class DialogConfig(
+        val title: String,
+        val message: String,
+        val showContinueSolo: Boolean,
+        val continueSoloLabel: String = "Continue solo",
+        val leaveLabel: String = "Pause & leave",
+        val cancelLabel: String = "Cancel"
+    )
+
+    fun shouldConfirmBeforeLeaving(activeRoomCode: String?): Boolean =
+        !activeRoomCode.isNullOrBlank()
+
+    fun buildDialogConfig(roomCode: String, currentTrackTitle: String?): DialogConfig {
+        val cleanTitle = currentTrackTitle?.trim().orEmpty()
+        return if (cleanTitle.isNotEmpty()) {
+            DialogConfig(
+                title = "Leave room $roomCode?",
+                message = "Keep playing \"$cleanTitle\" solo in your mini-player, or pause playback and leave?",
+                showContinueSolo = true,
+                leaveLabel = "Pause & leave"
+            )
+        } else {
+            DialogConfig(
+                title = "Leave room $roomCode?",
+                message = "You'll disconnect from this Listen Together session. You can rejoin anytime with code $roomCode.",
+                showContinueSolo = false,
+                leaveLabel = "Pause & leave"
+            )
+        }
+    }
+}
+
+/**
+ * Pure helper for offline download delete confirmation dialogs (Library Downloads & Player card).
+ */
+object DownloadDeleteConfirmHelper {
+    data class DialogConfig(
+        val title: String,
+        val message: String,
+        val confirmLabel: String = "Delete",
+        val cancelLabel: String = "Cancel"
+    )
+
+    fun buildDialogConfig(trackTitle: String, sizeBytes: Long): DialogConfig {
+        val cleanTitle = trackTitle.trim().ifBlank { "this track" }
+        val sizeText = if (sizeBytes > 0L) {
+            com.listen.samebeat.data.download.DownloadStorageHelper.formatBytes(sizeBytes)
+        } else {
+            ""
+        }
+        val msg = if (sizeText.isNotEmpty()) {
+            "Remove \"$cleanTitle\" from offline downloads? This will free $sizeText of storage."
+        } else {
+            "Remove \"$cleanTitle\" from offline downloads?"
+        }
+        return DialogConfig(
+            title = "Delete offline download?",
+            message = msg
+        )
+    }
+}
+
 enum class EmojiMessageSize {
     JUMBO,  // 1 emoji only -> 46.sp, floating transparent (no bubble)
     LARGE,  // 2 emojis only -> 34.sp inside normal bubble
