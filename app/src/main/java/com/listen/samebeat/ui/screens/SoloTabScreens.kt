@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryAdd
@@ -641,7 +642,7 @@ fun SoloMainShellScreen(
                         addToPlaylistTrack = selectedTrack
                     }
                     SoloTrackOptionRow(
-                        icon = if (isDownloaded) Icons.Rounded.Close else Icons.Rounded.Add,
+                        icon = if (isDownloaded) Icons.Rounded.DeleteOutline else Icons.Rounded.Add,
                         label = if (isDownloaded) "Remove offline download" else "Download offline",
                         tint = if (isDownloaded) SameBeatColors.DangerCoral else SameBeatColors.AuroraCyan
                     ) {
@@ -1869,6 +1870,7 @@ private fun SoloLibraryTab(
     var newPlaylistName by remember { mutableStateOf("") }
     var renamingPlaylist by remember { mutableStateOf<com.listen.samebeat.data.local.LocalPlaylistEntity?>(null) }
     var renameDraft by remember { mutableStateOf("") }
+    var pendingDeleteDownload by remember { mutableStateOf<com.listen.samebeat.data.local.DownloadedTrackEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -2185,9 +2187,9 @@ private fun SoloLibraryTab(
                                 val dismissState = rememberSwipeToDismissBoxState(
                                     confirmValueChange = { value ->
                                         if (value == SwipeToDismissBoxValue.EndToStart) {
-                                            onDeleteDownload(dl.videoId)
-                                            true
-                                        } else false
+                                            pendingDeleteDownload = dl
+                                        }
+                                        false
                                     }
                                 )
                                 SwipeToDismissBox(
@@ -2312,27 +2314,27 @@ private fun SoloLibraryTab(
                                                     )
                                                 }
                                                 IconButton(
-                                                    onClick = { onDeleteDownload(dl.videoId) },
+                                                    onClick = { pendingDeleteDownload = dl },
                                                     modifier = Modifier.size(32.dp)
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.Close,
+                                                        imageVector = Icons.Rounded.DeleteOutline,
                                                         contentDescription = "Remove failed download",
-                                                        tint = SameBeatColors.SecondaryText,
-                                                        modifier = Modifier.size(18.dp)
+                                                        tint = SameBeatColors.DangerCoral.copy(alpha = 0.85f),
+                                                        modifier = Modifier.size(19.dp)
                                                     )
                                                 }
                                             }
                                             else -> {
                                                 IconButton(
-                                                    onClick = { onDeleteDownload(dl.videoId) },
+                                                    onClick = { pendingDeleteDownload = dl },
                                                     modifier = Modifier.size(32.dp)
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.Close,
+                                                        imageVector = Icons.Rounded.DeleteOutline,
                                                         contentDescription = "Delete download",
                                                         tint = SameBeatColors.SecondaryText,
-                                                        modifier = Modifier.size(18.dp)
+                                                        modifier = Modifier.size(19.dp)
                                                     )
                                                 }
                                             }
@@ -2702,6 +2704,43 @@ private fun SoloLibraryTab(
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { renamingPlaylist = null }) {
                     Text("Cancel", color = SameBeatColors.SecondaryText)
+                }
+            }
+        )
+    }
+
+    pendingDeleteDownload?.let { target ->
+        val config = com.listen.samebeat.data.model.DownloadDeleteConfirmHelper.buildDialogConfig(
+            trackTitle = target.title,
+            sizeBytes = target.sizeBytes
+        )
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDeleteDownload = null },
+            containerColor = SameBeatColors.SurfaceCard,
+            titleContentColor = SameBeatColors.PrimaryText,
+            textContentColor = SameBeatColors.SecondaryText,
+            title = {
+                com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
+                Text(config.title, fontWeight = FontWeight.Bold)
+            },
+            text = { Text(config.message) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        onDeleteDownload(target.videoId)
+                        pendingDeleteDownload = null
+                    }
+                ) {
+                    Text(
+                        text = config.confirmLabel,
+                        color = SameBeatColors.DangerCoral,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingDeleteDownload = null }) {
+                    Text(config.cancelLabel, color = SameBeatColors.SecondaryText)
                 }
             }
         )
