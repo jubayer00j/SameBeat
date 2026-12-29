@@ -262,7 +262,8 @@ fun SoloMainShellScreen(
     onExpandNowPlaying: () -> Unit = {},
     hasUnreadNotifications: Boolean = false,
     onOpenNotifications: () -> Unit = {},
-    onShareToChat: ((Track) -> Unit)? = null
+    onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null
 ) {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
@@ -651,6 +652,16 @@ fun SoloMainShellScreen(
                             onDeleteDownload(selectedTrack.id)
                         } else {
                             onDownloadTrack(selectedTrack)
+                        }
+                    }
+                    if (onSaveToDevice != null) {
+                        SoloTrackOptionRow(
+                            icon = androidx.compose.material.icons.rounded.SaveAlt,
+                            label = "Save to device",
+                            tint = SameBeatColors.AuroraEmerald
+                        ) {
+                            optionsTrack = null
+                            onSaveToDevice(selectedTrack)
                         }
                     }
                     if (onShareToChat != null) {

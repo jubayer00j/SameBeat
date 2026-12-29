@@ -170,6 +170,33 @@ class MainActivity : ComponentActivity() {
                 val ytmBannerDismissedAtMs by viewModel.ytmBannerDismissedAtMs.collectAsState()
                 val storageSummary by viewModel.storageSummary.collectAsState()
                 var showLeaveRoomChoiceDialog by remember { mutableStateOf(false) }
+                var pendingSaveToDeviceTrack by remember { mutableStateOf<com.listen.samebeat.data.model.Track?>(null) }
+                val saveToDeviceLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    val targetTrack = pendingSaveToDeviceTrack
+                    pendingSaveToDeviceTrack = null
+                    val uri = result.data?.data
+                    if (result.resultCode == android.app.Activity.RESULT_OK && targetTrack != null && uri != null) {
+                        viewModel.exportTrackToDeviceUri(targetTrack, uri)
+                    }
+                }
+                val launchSaveToDevice: (com.listen.samebeat.data.model.Track) -> Unit = { track ->
+                    viewModel.requestSaveTrackToDevice(track) { readyTrack, spec ->
+                        pendingSaveToDeviceTrack = readyTrack
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = spec.mimeType
+                            putExtra(Intent.EXTRA_TITLE, spec.suggestedFilename)
+                        }
+                        runCatching {
+                            saveToDeviceLauncher.launch(intent)
+                        }.onFailure {
+                            pendingSaveToDeviceTrack = null
+                            viewModel.showMessage("No file picker available on this device")
+                        }
+                    }
+                }
 
                 LaunchedEffect(snackbarMessage) {
                     val msg = snackbarMessage ?: return@LaunchedEffect
@@ -391,7 +418,8 @@ class MainActivity : ComponentActivity() {
                                             viewModel.loadMusicNotifications(isRefresh = false, silent = false)
                                         }
                                     },
-                                    onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null
+                                    onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null,
+                                    onSaveToDevice = launchSaveToDevice
                                 )
                             }
 
@@ -510,7 +538,8 @@ class MainActivity : ComponentActivity() {
                                         onOpenEqualizer = { showEqualizerSheet = true },
                                         onAddToPlaylist = { track -> globalAddToPlaylistTrack = track },
                                         onDownloadTrack = viewModel::downloadTrack,
-                                        onRemoveDownload = { track -> viewModel.deleteDownload(track.id) }
+                                        onRemoveDownload = { track -> viewModel.deleteDownload(track.id) },
+                                        onSaveToDevice = launchSaveToDevice
                                     )
                                 }
                             }
@@ -791,6 +820,7 @@ class MainActivity : ComponentActivity() {
                                     viewModel.openArtistByChannelId(channelId, name)
                                 },
                                 onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null,
+                                onSaveToDevice = launchSaveToDevice,
                                 completedDownloadIds = completedDownloadIds,
                                 downloadingIds = downloadingIds,
                                 hasMiniPlayer = showArtistMiniPlayer,
@@ -901,7 +931,8 @@ class MainActivity : ComponentActivity() {
                             },
                             completedDownloadIds = completedDownloadIds,
                             downloadingIds = downloadingIds,
-                            onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null
+                            onShareToChat = if (activeRoom != null) viewModel::shareTrackToChat else null,
+                            onSaveToDevice = launchSaveToDevice
                         )
                     }
 

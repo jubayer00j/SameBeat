@@ -103,6 +103,7 @@ fun ArtistChannelScreen(
     onOpenAlbum: (PlaylistSummary) -> Unit,
     onOpenSimilarArtist: (String, String) -> Unit,
     onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     hasMiniPlayer: Boolean = false,
@@ -691,6 +692,17 @@ fun ArtistChannelScreen(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 optionsTrack = null
                                 onShareToChat(selected)
+                            }
+                        )
+                    }
+                    if (onSaveToDevice != null) {
+                        ArtistOptionActionRow(
+                            icon = androidx.compose.material.icons.rounded.SaveAlt,
+                            label = "Save to device",
+                            accent = SameBeatColors.AuroraEmerald,
+                            onClick = {
+                                optionsTrack = null
+                                onSaveToDevice(selected)
                             }
                         )
                     }

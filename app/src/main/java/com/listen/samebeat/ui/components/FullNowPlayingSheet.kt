@@ -120,7 +120,8 @@ fun FullNowPlayingScreen(
     onRequestLyricsPreload: () -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
-    onShareToChat: ((Track) -> Unit)? = null
+    onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -233,7 +234,8 @@ fun FullNowPlayingScreen(
                 onAddToPlaylist = onAddToPlaylist,
                 onDownloadTrack = onDownloadTrack,
                 onRemoveDownload = onRemoveDownload,
-                onShareToChat = onShareToChat
+                onShareToChat = onShareToChat,
+                onSaveToDevice = onSaveToDevice
             )
         }
 
@@ -704,7 +706,8 @@ fun NowPlayingOverflowMenuButton(
     modifier: Modifier = Modifier,
     sleepTimerLabel: String? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
-    onShareToChat: ((Track) -> Unit)? = null
+    onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
@@ -798,6 +801,23 @@ fun NowPlayingOverflowMenuButton(
                         onClick = {
                             expanded = false
                             onDownloadTrack(currentTrack)
+                        }
+                    )
+                }
+                if (onSaveToDevice != null) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.rounded.SaveAlt,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = { Text("Save to device", color = SameBeatColors.AuroraEmerald) },
+                        onClick = {
+                            expanded = false
+                            onSaveToDevice(currentTrack)
                         }
                     )
                 }

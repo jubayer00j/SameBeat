@@ -232,7 +232,8 @@ fun ActiveRoomScreen(
     onOpenEqualizer: () -> Unit = {},
     onAddToPlaylist: (Track) -> Unit = {},
     onDownloadTrack: (Track) -> Unit = {},
-    onRemoveDownload: (Track) -> Unit = {}
+    onRemoveDownload: (Track) -> Unit = {},
+    onSaveToDevice: ((Track) -> Unit)? = null
 ) {
     val isMusicAccountConnected = ytMusicStatus == YtMusicStatus.CONNECTED
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
@@ -313,6 +314,7 @@ fun ActiveRoomScreen(
                 onAddToPlaylist = onAddToPlaylist,
                 onDownloadTrack = onDownloadTrack,
                 onRemoveDownload = onRemoveDownload,
+                onSaveToDevice = onSaveToDevice,
                 onOpenSettings = onOpenSettings
             )
 
@@ -352,6 +354,7 @@ fun ActiveRoomScreen(
                         onToggleSongLike = onToggleSongLike,
                         onOpenArtist = onOpenArtist,
                         onShareToChat = onShareTrackToChat,
+                        onSaveToDevice = onSaveToDevice,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds
                     )
@@ -393,6 +396,7 @@ fun ActiveRoomScreen(
                         onOpenArtist = onOpenArtist,
                         onOpenArtistChannel = onOpenArtistChannel,
                         onShareToChat = onShareTrackToChat,
+                        onSaveToDevice = onSaveToDevice,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds,
                         extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
@@ -415,6 +419,7 @@ fun ActiveRoomScreen(
                         onQueueAllFromPlaylist = onQueueAllFromPlaylist,
                         onOpenArtistChannel = onOpenArtistChannel,
                         onShareToChat = onShareTrackToChat,
+                        onSaveToDevice = onSaveToDevice,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds,
                         extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
@@ -561,6 +566,7 @@ private fun RoomTopBar(
     onAddToPlaylist: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
     onRemoveDownload: (Track) -> Unit,
+    onSaveToDevice: ((Track) -> Unit)? = null,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -640,7 +646,8 @@ private fun RoomTopBar(
                 onRemoveDownload = onRemoveDownload,
                 sleepTimerLabel = sleepTimerLabel,
                 onOpenSleepTimer = onOpenSleepTimer,
-                onShareToChat = onShareToChat
+                onShareToChat = onShareToChat,
+                onSaveToDevice = onSaveToDevice
             )
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
                 Icon(
@@ -687,6 +694,7 @@ private fun QueueTabContent(
     onToggleSongLike: (Track) -> Unit = {},
     onOpenArtist: (Track) -> Unit = {},
     onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet()
 ) {
@@ -975,6 +983,7 @@ private fun QueueTabContent(
                     onMoveDown = { onMoveTrackInQueue(index, index + 1) },
                     onRemove = { onRemoveTrackFromQueue(index) },
                     onShareToChat = onShareToChat?.let { cb -> { cb(entry.track) } },
+                    onSaveToDevice = onSaveToDevice?.let { cb -> { cb(entry.track) } },
                     isDownloaded = entry.track.id in completedDownloadIds,
                     isDownloading = entry.track.id in downloadingIds
                 )
@@ -1029,6 +1038,7 @@ private fun QueueTrackRow(
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
     onShareToChat: (() -> Unit)? = null,
+    onSaveToDevice: (() -> Unit)? = null,
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false
 ) {
@@ -1140,6 +1150,23 @@ private fun QueueTrackRow(
                         }
                     )
                 }
+                if (onSaveToDevice != null) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.rounded.SaveAlt,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = { Text("Save to device", color = SameBeatColors.AuroraEmerald) },
+                        onClick = {
+                            menuExpanded = false
+                            onSaveToDevice()
+                        }
+                    )
+                }
                 if (index > 0) {
                     DropdownMenuItem(
                         text = { Text("Move up", color = SameBeatColors.PrimaryText) },
@@ -1209,6 +1236,7 @@ private fun DiscoverTabContent(
     onOpenArtist: (Track) -> Unit = {},
     onOpenArtistChannel: (String, String) -> Unit = { _, _ -> },
     onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
     extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp
@@ -2047,6 +2075,17 @@ private fun DiscoverTabContent(
                         }
                     )
                 }
+                if (onSaveToDevice != null) {
+                    SongOptionActionRow(
+                        icon = androidx.compose.material.icons.rounded.SaveAlt,
+                        label = "Save to device",
+                        accent = SameBeatColors.AuroraEmerald,
+                        onClick = {
+                            onSaveToDevice(selected)
+                            optionsTrack = null
+                        }
+                    )
+                }
                 SongOptionActionRow(
                     icon = Icons.Rounded.Share,
                     label = "Share song link",
@@ -2197,6 +2236,7 @@ private fun RoomLibraryTabContent(
     onQueueAllFromPlaylist: (List<Track>, String) -> Unit,
     onOpenArtistChannel: (String, String) -> Unit,
     onShareToChat: ((Track) -> Unit)? = null,
+    onSaveToDevice: ((Track) -> Unit)? = null,
     completedDownloadIds: Set<String>,
     downloadingIds: Set<String>,
     extraBottomPadding: androidx.compose.ui.unit.Dp = 0.dp
@@ -2519,6 +2559,29 @@ private fun RoomLibraryTabContent(
                             modifier = Modifier.size(18.dp)
                         )
                         Text("Share to chat", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (onSaveToDevice != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SameBeatColors.ElevatedSurface)
+                            .clickable {
+                                onSaveToDevice(track)
+                                optionsTrack = null
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.rounded.SaveAlt,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraEmerald,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text("Save to device", color = SameBeatColors.AuroraEmerald, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

@@ -1052,6 +1052,96 @@ class OfflineDownloadManager(
         }
     }
 
+    /**
+     * Builds the suggested SAF filename and MIME type for "Save to device" export.
+     * Reuses the exact container MIME/extension if a completed offline download already exists.
+     */
+    suspend fun prepareExportSpec(track: Track): DeviceExportHelper.ExportSpec = withContext(Dispatchers.IO) {
+        val existing = downloadedTrackDao.getByVideoId(track.id)
+        val readable = existing?.localPath?.takeIf { it.isNotBlank() }?.let { isLocalFileReadable(it) } == true
+        DeviceExportHelper.buildExportSpec(track, existing, readable)
+    }
+
+    /**
+     * Exports [track] to a user-picked SAF [destinationUri].
+     * - If an offline downloaded file already exists and is readable, copies it directly (zero extra data).
+     * - Otherwise stream-downloads directly to [destinationUri].
+     * - Strictly separate from the app's offline Downloads DB and Smart prune logic.
+     */
+    suspend fun exportTrackToUri(
+        track: Track,
+        destinationUri: android.net.Uri
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existing = downloadedTrackDao.getByVideoId(track.id)
+            val localFile = existing
+                ?.takeIf { it.status == DownloadStatus.COMPLETED && it.localPath.isNotBlank() }
+                ?.localPath
+                ?.let { File(it) }
+                ?.takeIf { it.exists() && it.canRead() && it.length() > 0L }
+
+            val outputStream = context.contentResolver.openOutputStream(destinationUri, "w")
+                ?: throw IllegalStateException("Couldn't open destination file")
+
+            outputStream.use { out ->
+                if (localFile != null) {
+                    var copied = 0L
+                    localFile.inputStream().use { input ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            copied += read
+                        }
+                    }
+                    out.flush()
+                    if (copied <= 0L) throw IllegalStateException("Source offline file is empty")
+                    copied
+                } else {
+                    val dataSaver = preferencesRepository.preferences.value.dataSaver
+                    val resolved = streamExtractor.resolve(
+                        track = track,
+                        dataSaver = dataSaver,
+                        excludedClients = emptySet(),
+                        bypassCache = false
+                    ).getOrThrow()
+
+                    val reqBuilder = Request.Builder()
+                        .url(resolved.audioUri.toString())
+                        .header("User-Agent", resolved.userAgent)
+                    resolved.headers.forEach { (k, v) ->
+                        if (!k.equals("User-Agent", ignoreCase = true)) {
+                            reqBuilder.header(k, v)
+                        }
+                    }
+
+                    httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("Export HTTP ${response.code}")
+                        }
+                        val body = response.body ?: throw IllegalStateException("Empty audio stream")
+                        var written = 0L
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                out.write(buffer, 0, read)
+                                written += read
+                            }
+                        }
+                        out.flush()
+                        if (written <= 0L) throw IllegalStateException("Downloaded stream was empty")
+                        written
+                    }
+                }
+            }
+        }
+    }
+
     private fun safeFreeBytes(dir: File): Long {
         return runCatching {
             if (!dir.exists()) dir.mkdirs()
@@ -1061,5 +1151,73 @@ class OfflineDownloadManager(
 
     companion object {
         private const val DOWNLOADS_DIR_NAME = "downloads"
+    }
+}
+
+/**
+ * Pure filename sanitization and MIME resolution helper for "Save to device" (SAF) exports.
+ */
+object DeviceExportHelper {
+    private val ILLEGAL_CHARS_REGEX = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]+")
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+    private const val MAX_BASE_LENGTH = 100
+
+    data class ExportSpec(
+        val suggestedFilename: String,
+        val mimeType: String
+    )
+
+    fun mimeTypeForExtension(extension: String): String {
+        return when (extension.trim().lowercase(Locale.ROOT).removePrefix(".")) {
+            "webm", "opus" -> "audio/webm"
+            "mp3" -> "audio/mpeg"
+            "ogg" -> "audio/ogg"
+            else -> "audio/mp4"
+        }
+    }
+
+    fun sanitizeSegment(raw: String): String {
+        val cleaned = raw
+            .replace(ILLEGAL_CHARS_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+            .trim('.')
+            .trim()
+        return cleaned
+    }
+
+    fun sanitizeFilename(
+        artist: String,
+        title: String,
+        extension: String = "m4a"
+    ): String {
+        val safeExt = extension.trim().lowercase(Locale.ROOT).removePrefix(".")
+            .takeIf { it.matches(Regex("[a-z0-9]{2,5}")) } ?: "m4a"
+        val cleanTitle = sanitizeSegment(title).ifBlank { "SameBeat Track" }
+        val displayArtist = Track.sanitizeArtistDisplay(artist)
+        val cleanArtist = if (displayArtist.equals("Unknown Artist", ignoreCase = true)) {
+            ""
+        } else {
+            sanitizeSegment(displayArtist)
+        }
+        val rawBase = if (cleanArtist.isNotBlank()) "$cleanArtist - $cleanTitle" else cleanTitle
+        val base = rawBase.take(MAX_BASE_LENGTH).trim().trimEnd('.', '-', ' ').ifBlank { "SameBeat Track" }
+        return "$base.$safeExt"
+    }
+
+    fun buildExportSpec(
+        track: Track,
+        existingRecord: DownloadedTrackEntity?,
+        fileReadable: Boolean
+    ): ExportSpec {
+        val ext = if (DownloadStorageHelper.shouldSkipCompletedDownload(existingRecord, fileReadable)) {
+            DownloadStorageHelper.extensionForMime(existingRecord?.mimeType)
+        } else {
+            "m4a"
+        }
+        return ExportSpec(
+            suggestedFilename = sanitizeFilename(track.artist, track.title, ext),
+            mimeType = mimeTypeForExtension(ext)
+        )
     }
 }

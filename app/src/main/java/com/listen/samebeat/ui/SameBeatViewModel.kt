@@ -1625,6 +1625,29 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun isLocalFileReadable(localPath: String): Boolean =
         container.offlineDownloadManager.isLocalFileReadable(localPath)
 
+    fun requestSaveTrackToDevice(
+        track: Track,
+        onReadyToLaunchPicker: (Track, com.listen.samebeat.data.download.DeviceExportHelper.ExportSpec) -> Unit
+    ) {
+        viewModelScope.launch {
+            val spec = container.offlineDownloadManager.prepareExportSpec(track)
+            onReadyToLaunchPicker(track, spec)
+        }
+    }
+
+    fun exportTrackToDeviceUri(track: Track, destinationUri: android.net.Uri) {
+        viewModelScope.launch {
+            _snackbarMessage.value = "Saving \"${track.title}\" to device…"
+            val result = container.offlineDownloadManager.exportTrackToUri(track, destinationUri)
+            result.onSuccess { bytes ->
+                val sizeLabel = com.listen.samebeat.data.download.DownloadStorageHelper.formatBytes(bytes)
+                _snackbarMessage.value = "Saved \"${track.title}\" ($sizeLabel)"
+            }.onFailure { err ->
+                _snackbarMessage.value = "Save failed: ${err.localizedMessage ?: "Couldn't export audio"}"
+            }
+        }
+    }
+
     // Chat & Emoji actions
     private fun effectiveChatUser(): UserProfile = userProfile.value.copy(
         username = _claimedUsername.value,
