@@ -81,6 +81,22 @@ jobs:
             echo "KEYSTORE_BASE64 secret not set; using default debug keystore."
           fi
 
+      - name: Verify optional media API keys (boolean only)
+        env:
+          GIPHY_API_KEY: ${{ secrets.GIPHY_API_KEY }}
+          TENOR_API_KEY: ${{ secrets.TENOR_API_KEY }}
+        run: |
+          if [ -n "$(printf '%s' "$GIPHY_API_KEY" | tr -d '[:space:]')" ]; then
+            echo "hasGiphyKey: true"
+          else
+            echo "hasGiphyKey: false"
+          fi
+          if [ -n "$(printf '%s' "$TENOR_API_KEY" | tr -d '[:space:]')" ]; then
+            echo "hasTenorKey: true"
+          else
+            echo "hasTenorKey: false"
+          fi
+
       - name: Run unit tests & build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/app/samebeat.jks
