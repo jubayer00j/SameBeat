@@ -197,6 +197,9 @@ fun ActiveRoomScreen(
     onConnectYouTubeMusic: () -> Unit,
     onRefreshYouTubeMusic: () -> Unit,
     onSendChat: (String, ChatMessage?, Track?) -> Unit,
+    gifRepository: com.listen.samebeat.data.remote.ChatGifRepository? = null,
+    onSendGif: (com.listen.samebeat.data.remote.GifItem, ChatMessage?) -> Unit = { _, _ -> },
+    onSendSticker: (com.listen.samebeat.data.remote.BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> },
     onToggleReaction: (String, String) -> Unit,
     onDeleteChatMessage: (String) -> Unit = {},
     hiddenChatMessageIds: Set<String> = emptySet(),
@@ -433,7 +436,10 @@ fun ActiveRoomScreen(
                         onDismissFailedMessage = onDismissFailedChatMessage,
                         onSkipPrevious = onSkipPrevious,
                         onSkipNext = onSkipNext,
-                        canControlPlayback = true
+                        canControlPlayback = true,
+                        gifRepository = gifRepository,
+                        onSendGif = onSendGif,
+                        onSendSticker = onSendSticker
                     )
                 }
 

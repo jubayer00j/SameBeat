@@ -1631,6 +1631,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         displayName = _claimedUsername.value.ifBlank { userProfile.value.displayName }
     )
 
+    val chatGifRepository: com.listen.samebeat.data.remote.ChatGifRepository
+        get() = container.chatGifRepository
+
     fun sendChatMessage(
         text: String,
         replyTo: com.listen.samebeat.data.model.ChatMessage? = null,
@@ -1642,6 +1645,44 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             user = effectiveChatUser(),
             replyTo = replyTo,
             sharedTrack = sharedTrack,
+            onError = { msg -> _snackbarMessage.value = msg }
+        )
+    }
+
+    fun sendChatGif(
+        gif: com.listen.samebeat.data.remote.GifItem,
+        replyTo: com.listen.samebeat.data.model.ChatMessage? = null
+    ) {
+        onChatTypingChanged(false)
+        container.roomSyncRepository.sendChatMessage(
+            text = com.listen.samebeat.data.model.ChatMediaHelper.fallbackTextFor(
+                com.listen.samebeat.data.model.ChatMediaType.GIF,
+                gif.title
+            ),
+            user = effectiveChatUser(),
+            replyTo = replyTo,
+            mediaType = com.listen.samebeat.data.model.ChatMediaType.GIF,
+            mediaUrl = gif.mediaUrl,
+            previewUrl = gif.previewUrl,
+            mediaWidth = gif.width,
+            mediaHeight = gif.height,
+            onError = { msg -> _snackbarMessage.value = msg }
+        )
+    }
+
+    fun sendChatSticker(
+        sticker: com.listen.samebeat.data.remote.BuiltInSticker,
+        replyTo: com.listen.samebeat.data.model.ChatMessage? = null
+    ) {
+        onChatTypingChanged(false)
+        container.roomSyncRepository.sendChatMessage(
+            text = sticker.title,
+            user = effectiveChatUser(),
+            replyTo = replyTo,
+            mediaType = com.listen.samebeat.data.model.ChatMediaType.STICKER,
+            mediaUrl = sticker.uri,
+            mediaWidth = 256,
+            mediaHeight = 256,
             onError = { msg -> _snackbarMessage.value = msg }
         )
     }

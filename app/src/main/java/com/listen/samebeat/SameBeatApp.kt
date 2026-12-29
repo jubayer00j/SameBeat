@@ -2,7 +2,10 @@ package com.listen.samebeat
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import coil.ImageLoader
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.listen.samebeat.data.local.PreferencesRepository
@@ -31,6 +34,13 @@ class SameBeatContainer(context: Context) {
 
     val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
         .crossfade(true)
+        .components {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                add(ImageDecoderDecoder.Factory())
+            } else {
+                add(GifDecoder.Factory())
+            }
+        }
         .memoryCache {
             MemoryCache.Builder(appContext)
                 .maxSizePercent(0.18)
@@ -80,6 +90,8 @@ class SameBeatContainer(context: Context) {
         webViewResolver = hiddenWebViewResolver
     )
     val lyricsRepository: LyricsRepository = LyricsRepository(database.lyricsDao())
+    val chatGifRepository: com.listen.samebeat.data.remote.ChatGifRepository =
+        com.listen.samebeat.data.remote.ChatGifRepository()
 
     val sleepTimerManager: com.listen.samebeat.playback.SleepTimerManager =
         com.listen.samebeat.playback.SleepTimerManager(appContext)

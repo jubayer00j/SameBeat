@@ -100,8 +100,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import coil.ImageLoader
 import com.listen.samebeat.data.model.ChatHelpers
+import com.listen.samebeat.data.model.ChatMediaHelper
 import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.ChatPermissions
 import com.listen.samebeat.data.model.ChatSendStatus
@@ -112,6 +120,10 @@ import com.listen.samebeat.data.model.GroupedChatMessage
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.TypingMember
+import com.listen.samebeat.data.remote.BuiltInSticker
+import com.listen.samebeat.data.remote.BuiltInStickerCatalog
+import com.listen.samebeat.data.remote.ChatGifRepository
+import com.listen.samebeat.data.remote.GifItem
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -147,11 +159,16 @@ fun RoomChatView(
     onDismissFailedMessage: (messageId: String) -> Unit = {},
     onSkipPrevious: () -> Unit = {},
     onSkipNext: () -> Unit = {},
-    canControlPlayback: Boolean = true
+    canControlPlayback: Boolean = true,
+    gifRepository: ChatGifRepository? = null,
+    onSendGif: (GifItem, ChatMessage?) -> Unit = { _, _ -> },
+    onSendSticker: (BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val composerFocusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -165,14 +182,18 @@ fun RoomChatView(
         }.getOrDefault(false)
     }
 
-    var draft by remember { mutableStateOf("") }
+    var draftValue by remember { mutableStateOf(TextFieldValue("")) }
     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var reactionPickerTargetMsgId by remember { mutableStateOf<String?>(null) }
-    var showComposerEmojiPicker by remember { mutableStateOf(false) }
+    var activeMediaTab by remember { mutableStateOf(ComposerMediaTab.NONE) }
     var showShareTrackSheet by remember { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = activeMediaTab != ComposerMediaTab.NONE) {
+        activeMediaTab = ComposerMediaTab.NONE
+    }
 
     val visibleMessages = remember(room.chatMessages, hiddenMessageIds) {
         ChatHelpers.filterHidden(room.chatMessages, hiddenMessageIds)
@@ -238,11 +259,19 @@ fun RoomChatView(
         }
     }
 
-    Column(
-        modifier = Modifier
+    val containerModifier = if (activeMediaTab == ComposerMediaTab.NONE) {
+        Modifier
             .fillMaxSize()
             .imePadding()
             .padding(bottom = bottomDockPadding)
+    } else {
+        Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomDockPadding)
+    }
+
+    Column(
+        modifier = containerModifier
     ) {
         // Compact Now Playing mini-bar at top of Chat (with Prev / Play-Pause / Next)
         room.currentTrack?.let { currentTrack ->
@@ -437,7 +466,7 @@ fun RoomChatView(
                     target = target,
                     onDismiss = {
                         editingMessage = null
-                        draft = ""
+                        draftValue = TextFieldValue("")
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                 )
@@ -460,8 +489,8 @@ fun RoomChatView(
         }
 
         // Pill-shaped multi-line composer with 1000-character limit & counter near limit
-        if (draft.length >= ChatValidation.COUNTER_SHOW_THRESHOLD) {
-            val atLimit = draft.length >= ChatValidation.MAX_CHAT_CHARS
+        if (draftValue.text.length >= ChatValidation.COUNTER_SHOW_THRESHOLD) {
+            val atLimit = draftValue.text.length >= ChatValidation.MAX_CHAT_CHARS
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -470,9 +499,9 @@ fun RoomChatView(
             ) {
                 Text(
                     text = if (atLimit) {
-                        "${draft.length}/${ChatValidation.MAX_CHAT_CHARS} limit reached"
+                        "${draftValue.text.length}/${ChatValidation.MAX_CHAT_CHARS} limit reached"
                     } else {
-                        "${draft.length}/${ChatValidation.MAX_CHAT_CHARS}"
+                        "${draftValue.text.length}/${ChatValidation.MAX_CHAT_CHARS}"
                     },
                     color = if (atLimit) SameBeatColors.DangerCoral else SameBeatColors.SecondaryText,
                     fontSize = 11.sp,
@@ -482,37 +511,100 @@ fun RoomChatView(
         }
 
         ChatComposerPill(
-            draft = draft,
+            draft = draftValue,
             isEditing = editingMessage != null,
+            isMediaPanelOpen = activeMediaTab != ComposerMediaTab.NONE,
+            focusRequester = composerFocusRequester,
             onDraftChange = { next ->
-                val capped = next.take(ChatValidation.MAX_CHAT_CHARS)
-                draft = capped
+                val cappedText = next.text.take(ChatValidation.MAX_CHAT_CHARS)
+                val cappedSelection = TextRange(
+                    next.selection.start.coerceAtMost(cappedText.length),
+                    next.selection.end.coerceAtMost(cappedText.length)
+                )
+                draftValue = next.copy(text = cappedText, selection = cappedSelection)
                 if (editingMessage == null) {
-                    onTypingChanged(capped.isNotBlank())
+                    onTypingChanged(cappedText.isNotBlank())
+                }
+            },
+            onFieldFocused = {
+                if (activeMediaTab != ComposerMediaTab.NONE) {
+                    activeMediaTab = ComposerMediaTab.NONE
                 }
             },
             onSend = {
-                val validation = ChatValidation.validate(draft)
+                val validation = ChatValidation.validate(draftValue.text)
                 if (validation is ChatValidation.Result.Valid) {
                     val activeEdit = editingMessage
                     if (activeEdit != null) {
                         val ok = onEditMessage(activeEdit.id, validation.text)
                         if (ok) {
                             editingMessage = null
-                            draft = ""
+                            draftValue = TextFieldValue("")
                         }
                     } else {
                         onSendChat(validation.text, replyingTo, null)
-                        draft = ""
+                        draftValue = TextFieldValue("")
                         replyingTo = null
                     }
                 }
             },
-            onOpenShareTrack = { showShareTrackSheet = true },
-            onOpenEmojiPicker = { showComposerEmojiPicker = true },
+            onOpenShareTrack = {
+                activeMediaTab = ComposerMediaTab.NONE
+                keyboardController?.hide()
+                showShareTrackSheet = true
+            },
+            onToggleMediaPanel = {
+                if (activeMediaTab == ComposerMediaTab.NONE) {
+                    keyboardController?.hide()
+                    activeMediaTab = ComposerMediaTab.EMOJI
+                } else {
+                    activeMediaTab = ComposerMediaTab.NONE
+                    composerFocusRequester.requestFocus()
+                    keyboardController?.show()
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+
+        // Docked inline Emoji / GIF / Stickers panel directly beneath composer
+        // Keeps the composer TextField 100% visible, scrollable, and never covered on Android 8.1+
+        DockedComposerMediaPanel(
+            activeTab = activeMediaTab,
+            recentEmojis = recentEmojis,
+            imageLoader = imageLoader,
+            gifRepository = gifRepository,
+            onSelectTab = { tab ->
+                keyboardController?.hide()
+                activeMediaTab = tab
+            },
+            onSelectEmoji = { emoji ->
+                val cur = draftValue
+                val selStart = cur.selection.min.coerceIn(0, cur.text.length)
+                val selEnd = cur.selection.max.coerceIn(selStart, cur.text.length)
+                val nextText = cur.text.substring(0, selStart) + emoji + cur.text.substring(selEnd)
+                if (nextText.length <= ChatValidation.MAX_CHAT_CHARS) {
+                    val newCursor = (selStart + emoji.length).coerceAtMost(nextText.length)
+                    draftValue = TextFieldValue(
+                        text = nextText,
+                        selection = TextRange(newCursor)
+                    )
+                    onRecordRecentEmoji(emoji)
+                    if (editingMessage == null) onTypingChanged(true)
+                }
+            },
+            onSelectGif = { gif ->
+                onSendGif(gif, replyingTo)
+                replyingTo = null
+                activeMediaTab = ComposerMediaTab.NONE
+            },
+            onSelectSticker = { sticker ->
+                onSendSticker(sticker, replyingTo)
+                replyingTo = null
+                activeMediaTab = ComposerMediaTab.NONE
+            },
+            onClose = { activeMediaTab = ComposerMediaTab.NONE }
         )
     }
 
@@ -626,15 +718,17 @@ fun RoomChatView(
                             }
                         )
                     }
-                    MessageActionRow(
-                        icon = Icons.Rounded.ContentCopy,
-                        label = "Copy text",
-                        tint = SameBeatColors.PrimaryText,
-                        onClick = {
-                            clipboard.setText(AnnotatedString(target.text))
-                            actionTargetMessage = null
-                        }
-                    )
+                    if (!target.isMediaOnly) {
+                        MessageActionRow(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy text",
+                            tint = SameBeatColors.PrimaryText,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(target.text))
+                                actionTargetMessage = null
+                            }
+                        )
+                    }
                     if (canEdit) {
                         MessageActionRow(
                             icon = Icons.Rounded.Edit,
@@ -643,7 +737,11 @@ fun RoomChatView(
                             onClick = {
                                 replyingTo = null
                                 editingMessage = target
-                                draft = target.text.take(ChatValidation.MAX_CHAT_CHARS)
+                                val initialText = target.text.take(ChatValidation.MAX_CHAT_CHARS)
+                                draftValue = TextFieldValue(
+                                    text = initialText,
+                                    selection = TextRange(initialText.length)
+                                )
                                 actionTargetMessage = null
                             }
                         )
@@ -686,23 +784,6 @@ fun RoomChatView(
                 reactionPickerTargetMsgId = null
             },
             onDismiss = { reactionPickerTargetMsgId = null }
-        )
-    }
-
-    // Full Categorized Emoji Picker for Composer
-    if (showComposerEmojiPicker) {
-        EmojiPickerBottomSheet(
-            title = "Emoji",
-            recentEmojis = recentEmojis,
-            onSelectEmoji = { emoji ->
-                val next = draft + emoji
-                if (next.length <= ChatValidation.MAX_CHAT_CHARS) {
-                    draft = next
-                    onRecordRecentEmoji(emoji)
-                    if (editingMessage == null) onTypingChanged(true)
-                }
-            },
-            onDismiss = { showComposerEmojiPicker = false }
         )
     }
 
@@ -1052,8 +1133,55 @@ private fun GroupedChatBubbleItem(
                     )
                 }
 
-                // Rich shared track card OR text bubble (or both)
+                // Rich shared track card OR GIF / Sticker OR text bubble
                 val sharedTrack = msg.sharedTrack
+                val hasQuotedReply = msg.replyToText.isNotBlank()
+                val showMetaFooter = grouped.isLastInGroup || isOwn || msg.isEdited || msg.sendStatus != ChatSendStatus.SENT
+
+                @Composable
+                fun MessageMetaRow() {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (msg.isEdited) {
+                            Text(
+                                text = "edited",
+                                color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.65f)
+                                else SameBeatColors.SecondaryText.copy(alpha = 0.7f),
+                                fontSize = 10.sp
+                            )
+                        }
+                        Text(
+                            text = formatChatTime(msg.timestampMs),
+                            color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.72f)
+                            else SameBeatColors.SecondaryText.copy(alpha = 0.75f),
+                            fontSize = 10.sp
+                        )
+                        if (isOwn) {
+                            when (msg.sendStatus) {
+                                ChatSendStatus.SENT -> Icon(
+                                    imageVector = Icons.Rounded.DoneAll,
+                                    contentDescription = null,
+                                    tint = SameBeatColors.AuroraCyan,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                ChatSendStatus.SENDING -> Text(
+                                    text = "sending…",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 9.5.sp
+                                )
+                                ChatSendStatus.FAILED -> Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = "Failed to send",
+                                    tint = SameBeatColors.DangerCoral,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (sharedTrack != null) {
                     SharedTrackChatCard(
                         track = sharedTrack,
@@ -1069,56 +1197,67 @@ private fun GroupedChatBubbleItem(
                         onPlay = { onPlaySharedTrack(sharedTrack) },
                         onQueue = { onQueueSharedTrack(sharedTrack) }
                     )
+                } else if (msg.isGif || msg.isSticker) {
+                    Column(
+                        horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = onLongPress,
+                                onDoubleClick = onDoubleTap
+                            )
+                    ) {
+                        if (hasQuotedReply) {
+                            Box(modifier = Modifier.widthIn(max = 232.dp)) {
+                                InlineQuotedReplyBlock(
+                                    author = msg.replyToAuthor,
+                                    text = msg.replyToText,
+                                    onClick = { onQuoteClick(msg.replyToId) }
+                                )
+                            }
+                        }
+                        if (msg.isSticker) {
+                            val builtIn = remember(msg.mediaUrl) {
+                                BuiltInStickerCatalog.findByUri(msg.mediaUrl)
+                            }
+                            if (builtIn != null) {
+                                BuiltInStickerCard(sticker = builtIn)
+                            } else {
+                                ChatGifMediaView(
+                                    mediaUrl = msg.mediaUrl,
+                                    width = msg.mediaWidth.coerceAtLeast(160),
+                                    height = msg.mediaHeight.coerceAtLeast(160),
+                                    contentDescription = msg.text.ifBlank { "Sticker" },
+                                    imageLoader = imageLoader
+                                )
+                            }
+                        } else {
+                            ChatGifMediaView(
+                                mediaUrl = msg.mediaUrl,
+                                width = msg.mediaWidth,
+                                height = msg.mediaHeight,
+                                contentDescription = msg.text.ifBlank { "GIF" },
+                                imageLoader = imageLoader
+                            )
+                        }
+                        if (showMetaFooter) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(SameBeatColors.SurfaceCard.copy(alpha = 0.86f))
+                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                MessageMetaRow()
+                            }
+                        }
+                    }
                 } else {
-                    val hasQuotedReply = msg.replyToText.isNotBlank()
                     val emojiSize = remember(msg.text, hasQuotedReply) {
                         if (hasQuotedReply) EmojiMessageSize.NORMAL
                         else EmojiSizingHelper.classify(msg.text)
-                    }
-                    val showMetaFooter = grouped.isLastInGroup || isOwn || msg.isEdited || msg.sendStatus != ChatSendStatus.SENT
-
-                    @Composable
-                    fun MessageMetaRow() {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (msg.isEdited) {
-                                Text(
-                                    text = "edited",
-                                    color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.65f)
-                                    else SameBeatColors.SecondaryText.copy(alpha = 0.7f),
-                                    fontSize = 10.sp
-                                )
-                            }
-                            Text(
-                                text = formatChatTime(msg.timestampMs),
-                                color = if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.72f)
-                                else SameBeatColors.SecondaryText.copy(alpha = 0.75f),
-                                fontSize = 10.sp
-                            )
-                            if (isOwn) {
-                                when (msg.sendStatus) {
-                                    ChatSendStatus.SENT -> Icon(
-                                        imageVector = Icons.Rounded.DoneAll,
-                                        contentDescription = null,
-                                        tint = SameBeatColors.AuroraCyan,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    ChatSendStatus.SENDING -> Text(
-                                        text = "sending…",
-                                        color = SameBeatColors.SecondaryText,
-                                        fontSize = 9.5.sp
-                                    )
-                                    ChatSendStatus.FAILED -> Icon(
-                                        imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = "Failed to send",
-                                        tint = SameBeatColors.DangerCoral,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
 
                     if (emojiSize == EmojiMessageSize.JUMBO) {
@@ -1619,7 +1758,7 @@ private fun ComposerReplyPreviewBar(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = target.sharedTrack?.let { "🎵 ${it.title}" } ?: target.text,
+                text = ChatMediaHelper.replyPreviewFor(target),
                 color = SameBeatColors.SecondaryText,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -1690,20 +1829,27 @@ private fun ComposerEditPreviewBar(
 
 @Composable
 private fun ChatComposerPill(
-    draft: String,
+    draft: TextFieldValue,
     isEditing: Boolean = false,
-    onDraftChange: (String) -> Unit,
+    isMediaPanelOpen: Boolean = false,
+    focusRequester: FocusRequester,
+    onDraftChange: (TextFieldValue) -> Unit,
+    onFieldFocused: () -> Unit,
     onSend: () -> Unit,
     onOpenShareTrack: () -> Unit,
-    onOpenEmojiPicker: () -> Unit,
+    onToggleMediaPanel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val canSend = ChatValidation.validate(draft) is ChatValidation.Result.Valid
+    val canSend = ChatValidation.validate(draft.text) is ChatValidation.Result.Valid
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(26.dp))
             .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+            .border(
+                1.dp,
+                if (isMediaPanelOpen) SameBeatColors.AuroraCyan.copy(alpha = 0.45f) else SameBeatColors.BorderSubtle,
+                RoundedCornerShape(26.dp)
+            )
             .padding(start = 6.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -1716,22 +1862,22 @@ private fun ChatComposerPill(
                 modifier = Modifier.size(20.dp)
             )
         }
-        IconButton(onClick = onOpenEmojiPicker, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onToggleMediaPanel, modifier = Modifier.size(36.dp)) {
             Icon(
                 imageVector = Icons.Rounded.SentimentSatisfiedAlt,
-                contentDescription = "Open emoji picker",
-                tint = SameBeatColors.SecondaryText,
+                contentDescription = if (isMediaPanelOpen) "Switch to keyboard" else "Open emoji, GIF & sticker picker",
+                tint = if (isMediaPanelOpen) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                 modifier = Modifier.size(21.dp)
             )
         }
         Box(
             modifier = Modifier
                 .weight(1f)
-                .heightIn(min = 36.dp, max = 100.dp)
+                .heightIn(min = 36.dp, max = 104.dp)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            if (draft.isEmpty()) {
+            if (draft.text.isEmpty()) {
                 Text(
                     text = "Message the room...",
                     color = SameBeatColors.SecondaryText.copy(alpha = 0.72f),
@@ -1750,7 +1896,14 @@ private fun ChatComposerPill(
                 ),
                 cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
                 maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            onFieldFocused()
+                        }
+                    }
             )
         }
         Box(

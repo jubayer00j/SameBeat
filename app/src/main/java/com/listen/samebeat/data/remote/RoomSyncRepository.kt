@@ -824,9 +824,25 @@ class RoomSyncRepository(
         user: UserProfile,
         replyTo: ChatMessage? = null,
         sharedTrack: Track? = null,
+        mediaType: String = com.listen.samebeat.data.model.ChatMediaType.TEXT,
+        mediaUrl: String = "",
+        previewUrl: String = "",
+        mediaWidth: Int = 0,
+        mediaHeight: Int = 0,
         onError: ((String) -> Unit)? = null
     ): Boolean {
-        val validation = ChatValidation.validate(text, hasSharedTrack = sharedTrack != null)
+        val normalizedMediaType = com.listen.samebeat.data.model.ChatMediaHelper.normalizeMediaType(
+            raw = mediaType,
+            hasSharedTrack = sharedTrack != null
+        )
+        val hasMedia = (normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.GIF ||
+            normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.STICKER) &&
+            com.listen.samebeat.data.model.ChatMediaHelper.isValidMediaUrl(normalizedMediaType, mediaUrl)
+        val validation = ChatValidation.validate(
+            rawText = text,
+            hasSharedTrack = sharedTrack != null,
+            hasMedia = hasMedia
+        )
         val effectiveText = when (validation) {
             is ChatValidation.Result.Empty -> return false
             is ChatValidation.Result.TooLong -> {
@@ -834,8 +850,12 @@ class RoomSyncRepository(
                 return false
             }
             is ChatValidation.Result.Valid -> {
-                if (validation.text.isNotEmpty()) validation.text
-                else "Shared ${sharedTrack?.title.orEmpty()}".take(ChatValidation.MAX_CHAT_CHARS)
+                when {
+                    validation.text.isNotEmpty() -> validation.text
+                    sharedTrack != null -> "Shared ${sharedTrack.title}".take(ChatValidation.MAX_CHAT_CHARS)
+                    hasMedia -> com.listen.samebeat.data.model.ChatMediaHelper.fallbackTextFor(normalizedMediaType)
+                    else -> return false
+                }
             }
         }
         val room = _activeRoom.value ?: return false
@@ -859,14 +879,14 @@ class RoomSyncRepository(
             replyToId = replyTo?.id.orEmpty(),
             replyToAuthor = replyTo?.senderName.orEmpty(),
             replyToText = replyTo?.let { target ->
-                val preview = if (target.sharedTrack != null && target.text.startsWith("Shared ")) {
-                    "🎵 ${target.sharedTrack.title}"
-                } else {
-                    target.text
-                }
-                preview.trim().take(120)
+                com.listen.samebeat.data.model.ChatMediaHelper.replyPreviewFor(target)
             }.orEmpty(),
             sharedTrack = sharedTrack,
+            mediaType = if (hasMedia) normalizedMediaType else if (sharedTrack != null) com.listen.samebeat.data.model.ChatMediaType.TRACK else com.listen.samebeat.data.model.ChatMediaType.TEXT,
+            mediaUrl = if (hasMedia) mediaUrl.trim() else "",
+            previewUrl = if (hasMedia && com.listen.samebeat.data.model.ChatMediaHelper.isValidPreviewUrl(previewUrl)) previewUrl.trim() else "",
+            mediaWidth = if (hasMedia) mediaWidth.coerceAtLeast(0) else 0,
+            mediaHeight = if (hasMedia) mediaHeight.coerceAtLeast(0) else 0,
             sendStatus = initialStatus,
             sendError = if (initialStatus == ChatSendStatus.FAILED) "Not connected to room" else ""
         )
@@ -1256,7 +1276,35 @@ class RoomSyncRepository(
             val sharedTrackSnap = c.child("sharedTrack")
             val sharedTrack = if (sharedTrackSnap.exists()) parseTrack(sharedTrackSnap) else null
             val text = c.child("text").safeString()
-            if (text.isBlank() && sharedTrack == null) return@mapNotNull null
+            val rawMediaType = c.child("mediaType").safeString()
+            val normalizedMediaType = com.listen.samebeat.data.model.ChatMediaHelper.normalizeMediaType(
+                raw = rawMediaType,
+                hasSharedTrack = sharedTrack != null
+            )
+            val rawMediaUrl = c.child("mediaUrl").safeString().trim()
+            val validMediaUrl = if (
+                normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.GIF ||
+                normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.STICKER
+            ) {
+                rawMediaUrl.takeIf {
+                    com.listen.samebeat.data.model.ChatMediaHelper.isValidMediaUrl(normalizedMediaType, it)
+                }.orEmpty()
+            } else {
+                ""
+            }
+            val validPreviewUrl = c.child("previewUrl").safeString().trim().takeIf {
+                com.listen.samebeat.data.model.ChatMediaHelper.isValidPreviewUrl(it)
+            }.orEmpty()
+            if (text.isBlank() && sharedTrack == null && validMediaUrl.isBlank()) return@mapNotNull null
+            val effectiveMediaType = if (
+                (normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.GIF ||
+                    normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.STICKER) &&
+                validMediaUrl.isBlank()
+            ) {
+                com.listen.samebeat.data.model.ChatMediaType.TEXT
+            } else {
+                normalizedMediaType
+            }
             val reactions = mutableMapOf<String, List<String>>()
             c.child("reactions").children.forEach { r ->
                 val emoji = r.key ?: return@forEach
@@ -1282,6 +1330,11 @@ class RoomSyncRepository(
                 replyToAuthor = c.child("replyToAuthor").safeString(),
                 replyToText = c.child("replyToText").safeString(),
                 sharedTrack = sharedTrack,
+                mediaType = effectiveMediaType,
+                mediaUrl = validMediaUrl,
+                previewUrl = validPreviewUrl,
+                mediaWidth = c.child("mediaWidth").safeInt(0).coerceAtLeast(0),
+                mediaHeight = c.child("mediaHeight").safeInt(0).coerceAtLeast(0),
                 editedAtMs = c.child("editedAtMs").safeLong(0L)
             )
         }.sortedBy { it.timestampMs }
@@ -1406,6 +1459,7 @@ class RoomSyncRepository(
         replyToAuthor.takeIf { it.isNotBlank() }?.let { put("replyToAuthor", it) }
         replyToText.takeIf { it.isNotBlank() }?.let { put("replyToText", it) }
         sharedTrack?.let { put("sharedTrack", it.toFirebaseMap()) }
+        putAll(com.listen.samebeat.data.model.ChatMediaHelper.toFirebaseMediaFields(this@toFirebaseMap))
     }
 
     private fun sanitizeKey(raw: String): String =

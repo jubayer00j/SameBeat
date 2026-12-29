@@ -33,6 +33,21 @@ val hasCustomKeystore = !envKeystorePath.isNullOrBlank() &&
     !envKeyAlias.isNullOrBlank() &&
     !envKeyPassword.isNullOrBlank()
 
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+fun resolveOptionalSecret(key: String): String {
+    val raw = System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: localProps.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: ""
+    return raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+}
+val giphyApiKey = resolveOptionalSecret("GIPHY_API_KEY")
+val tenorApiKey = resolveOptionalSecret("TENOR_API_KEY")
+
 android {
     namespace = "com.listen.samebeat"
     compileSdk = 36
@@ -43,6 +58,9 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+
+        buildConfigField("String", "GIPHY_API_KEY", "\"$giphyApiKey\"")
+        buildConfigField("String", "TENOR_API_KEY", "\"$tenorApiKey\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -139,6 +157,7 @@ dependencies {
 
     implementation(libs.androidx.palette.ktx)
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth.ktx)

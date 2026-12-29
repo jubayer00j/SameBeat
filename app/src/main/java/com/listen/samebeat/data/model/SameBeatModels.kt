@@ -201,6 +201,15 @@ enum class ChatSendStatus {
     FAILED
 }
 
+object ChatMediaType {
+    const val TEXT = "TEXT"
+    const val TRACK = "TRACK"
+    const val GIF = "GIF"
+    const val STICKER = "STICKER"
+
+    val ALL = setOf(TEXT, TRACK, GIF, STICKER)
+}
+
 data class ChatMessage(
     val id: String = "",
     val senderUid: String = "",
@@ -214,11 +223,122 @@ data class ChatMessage(
     val replyToAuthor: String = "",
     val replyToText: String = "",
     val sharedTrack: Track? = null,
+    val mediaType: String = ChatMediaType.TEXT,
+    val mediaUrl: String = "",
+    val previewUrl: String = "",
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
     val editedAtMs: Long = 0L,
     val sendStatus: ChatSendStatus = ChatSendStatus.SENT,
     val sendError: String = ""
 ) {
     val isEdited: Boolean get() = editedAtMs > 0L
+    val isGif: Boolean get() = mediaType == ChatMediaType.GIF && mediaUrl.isNotBlank()
+    val isSticker: Boolean get() = mediaType == ChatMediaType.STICKER && mediaUrl.isNotBlank()
+    val isMediaOnly: Boolean get() = isGif || isSticker
+}
+
+object ChatMediaHelper {
+    const val MAX_MEDIA_URL_LENGTH = 1024
+    private val STICKER_URI_REGEX = Regex("^sticker://[a-z0-9_]{1,48}$")
+
+    fun normalizeMediaType(raw: String?, hasSharedTrack: Boolean = false): String {
+        val upper = raw?.trim()?.uppercase().orEmpty()
+        if (upper in ChatMediaType.ALL) return upper
+        return if (hasSharedTrack) ChatMediaType.TRACK else ChatMediaType.TEXT
+    }
+
+    fun isValidMediaUrl(mediaType: String, url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_MEDIA_URL_LENGTH) return false
+        if (trimmed.any { it.isWhitespace() }) return false
+        return when (mediaType) {
+            ChatMediaType.GIF -> trimmed.startsWith("https://")
+            ChatMediaType.STICKER -> trimmed.startsWith("https://") || STICKER_URI_REGEX.matches(trimmed)
+            else -> true
+        }
+    }
+
+    fun isValidPreviewUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return true
+        return trimmed.length <= MAX_MEDIA_URL_LENGTH &&
+            trimmed.startsWith("https://") &&
+            trimmed.none { it.isWhitespace() }
+    }
+
+    fun fallbackTextFor(mediaType: String, label: String = ""): String {
+        val cleanLabel = label.trim().take(60)
+        return when (mediaType) {
+            ChatMediaType.GIF -> if (cleanLabel.isNotBlank()) "GIF: $cleanLabel" else "Sent a GIF"
+            ChatMediaType.STICKER -> if (cleanLabel.isNotBlank()) "Sticker: $cleanLabel" else "Sent a sticker"
+            else -> cleanLabel
+        }
+    }
+
+    fun replyPreviewFor(message: ChatMessage): String = when {
+        message.sharedTrack != null -> "🎵 ${message.sharedTrack.title}"
+        message.isGif -> "🎞️ GIF"
+        message.isSticker -> "✨ ${message.text.ifBlank { "Sticker" }}"
+        else -> message.text
+    }.trim().take(120)
+
+    fun toFirebaseMediaFields(message: ChatMessage): Map<String, Any> = buildMap {
+        val normalized = normalizeMediaType(message.mediaType, hasSharedTrack = message.sharedTrack != null)
+        if (normalized != ChatMediaType.TEXT) {
+            put("mediaType", normalized)
+        }
+        if (message.mediaUrl.isNotBlank() && isValidMediaUrl(normalized, message.mediaUrl)) {
+            put("mediaUrl", message.mediaUrl.trim())
+        }
+        if (message.previewUrl.isNotBlank() && isValidPreviewUrl(message.previewUrl)) {
+            put("previewUrl", message.previewUrl.trim())
+        }
+        if (message.mediaWidth > 0) put("mediaWidth", message.mediaWidth)
+        if (message.mediaHeight > 0) put("mediaHeight", message.mediaHeight)
+    }
+
+    fun fromRawMap(
+        id: String,
+        raw: Map<String, Any?>,
+        sharedTrack: Track? = null
+    ): ChatMessage? {
+        val rawMediaType = raw["mediaType"] as? String
+        val mediaType = normalizeMediaType(rawMediaType, hasSharedTrack = sharedTrack != null)
+        val rawMediaUrl = (raw["mediaUrl"] as? String).orEmpty().trim()
+        val rawPreviewUrl = (raw["previewUrl"] as? String).orEmpty().trim()
+        val validMediaUrl = if (mediaType == ChatMediaType.GIF || mediaType == ChatMediaType.STICKER) {
+            rawMediaUrl.takeIf { isValidMediaUrl(mediaType, it) }.orEmpty()
+        } else {
+            ""
+        }
+        val validPreviewUrl = rawPreviewUrl.takeIf { isValidPreviewUrl(it) }.orEmpty()
+        val text = (raw["text"] as? String).orEmpty()
+        if (text.isBlank() && sharedTrack == null && validMediaUrl.isBlank()) return null
+        val effectiveType = if ((mediaType == ChatMediaType.GIF || mediaType == ChatMediaType.STICKER) && validMediaUrl.isBlank()) {
+            ChatMediaType.TEXT
+        } else {
+            mediaType
+        }
+        return ChatMessage(
+            id = id.ifBlank { (raw["id"] as? String).orEmpty() },
+            senderUid = (raw["senderUid"] as? String).orEmpty(),
+            senderName = (raw["senderName"] as? String).orEmpty().ifBlank { "Listener" },
+            senderAvatar = (raw["senderAvatar"] as? String).orEmpty(),
+            text = text,
+            timestampMs = (raw["timestampMs"] as? Number)?.toLong() ?: 0L,
+            replyToId = (raw["replyToId"] as? String).orEmpty(),
+            replyToAuthor = (raw["replyToAuthor"] as? String).orEmpty(),
+            replyToText = (raw["replyToText"] as? String).orEmpty(),
+            sharedTrack = sharedTrack,
+            mediaType = effectiveType,
+            mediaUrl = validMediaUrl,
+            previewUrl = validPreviewUrl,
+            mediaWidth = (raw["mediaWidth"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            mediaHeight = (raw["mediaHeight"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            editedAtMs = (raw["editedAtMs"] as? Number)?.toLong() ?: 0L
+        )
+    }
 }
 
 object ChatValidation {
@@ -231,10 +351,14 @@ object ChatValidation {
         data class TooLong(val length: Int, val max: Int = MAX_CHAT_CHARS) : Result()
     }
 
-    fun validate(rawText: String, hasSharedTrack: Boolean = false): Result {
+    fun validate(
+        rawText: String,
+        hasSharedTrack: Boolean = false,
+        hasMedia: Boolean = false
+    ): Result {
         val trimmed = rawText.trim()
         return when {
-            trimmed.isEmpty() && !hasSharedTrack -> Result.Empty
+            trimmed.isEmpty() && !hasSharedTrack && !hasMedia -> Result.Empty
             trimmed.length > MAX_CHAT_CHARS -> Result.TooLong(trimmed.length)
             else -> Result.Valid(trimmed)
         }
@@ -245,6 +369,7 @@ object ChatPermissions {
     fun canEdit(message: ChatMessage, currentUid: String): Boolean {
         if (message.isSystemEvent || currentUid.isBlank()) return false
         if (message.sendStatus != ChatSendStatus.SENT) return false
+        if (message.isMediaOnly || message.sharedTrack != null) return false
         return message.senderUid == currentUid
     }
 
