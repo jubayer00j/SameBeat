@@ -50,10 +50,14 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -204,12 +208,12 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 18.dp,
-                top = 6.dp,
+                start = 16.dp,
+                end = 16.dp,
+                top = 4.dp,
                 bottom = if (hasMiniPlayer) 86.dp else 18.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (activeRoom != null) {
                 item {
@@ -226,7 +230,7 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(46.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Share,
@@ -253,7 +257,7 @@ fun SettingsScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(46.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
@@ -277,7 +281,11 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsSectionCard(title = "Account & Music Library") {
+                SettingsSectionCard(
+                    title = "Account & Music Library",
+                    icon = Icons.Rounded.Person,
+                    badge = if (ytMusicStatus == YtMusicStatus.CONNECTED) "Connected" else "Local"
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -540,7 +548,11 @@ fun SettingsScreen(
 
             // 2) Playback & Audio
             item {
-                SettingsSectionCard(title = "Playback & Audio") {
+                SettingsSectionCard(
+                    title = "Playback & Audio",
+                    icon = Icons.Rounded.GraphicEq,
+                    badge = if (equalizerSummary != "Off") equalizerSummary else null
+                ) {
                     SettingsNavRow(
                         icon = Icons.Rounded.GraphicEq,
                         iconTint = if (equalizerSummary != "Off") SameBeatColors.AuroraEmerald else SameBeatColors.AuroraCyan,
@@ -642,7 +654,11 @@ fun SettingsScreen(
 
             // 3) Lyrics
             item {
-                SettingsSectionCard(title = "Lyrics") {
+                SettingsSectionCard(
+                    title = "Lyrics",
+                    icon = Icons.Rounded.Lyrics,
+                    badge = if (preferences.karaokeSweepEnabled) "Word Sync" else "Line Sync"
+                ) {
                     Text(
                         text = "Default provider",
                         color = SameBeatColors.PrimaryText,
@@ -784,7 +800,11 @@ fun SettingsScreen(
                         (storageSummary.totalUsedBytes.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
                     }
 
-                    SettingsSectionCard(title = "Downloads & Storage") {
+                    SettingsSectionCard(
+                        title = "Downloads & Storage",
+                        icon = Icons.Rounded.Download,
+                        badge = com.listen.samebeat.data.download.DownloadStorageHelper.formatBytes(storageSummary.totalUsedBytes)
+                    ) {
                         SettingsNavRow(
                             icon = Icons.Rounded.Download,
                             iconTint = SameBeatColors.AuroraEmerald,
@@ -849,7 +869,10 @@ fun SettingsScreen(
 
             // 5) Rooms & Notifications
             item {
-                SettingsSectionCard(title = "Rooms & Notifications") {
+                SettingsSectionCard(
+                    title = "Rooms & Notifications",
+                    icon = Icons.Rounded.Notifications
+                ) {
                     SettingsToggleRow(
                         title = "Playback notification",
                         subtitle = "Colorized lock-screen & shade media controls",
@@ -902,7 +925,11 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsSectionCard(title = "Background Audio Reliability") {
+                SettingsSectionCard(
+                    title = "Background Audio Reliability",
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    badge = if (isBatteryExempt) "Unrestricted" else "Check"
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1103,34 +1130,82 @@ fun SettingsScreen(
 
             // 6) About
             item {
-                SettingsSectionCard(title = "About") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "SameBeat",
-                                color = SameBeatColors.PrimaryText,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                SettingsSectionCard(
+                    title = "About",
+                    icon = Icons.Rounded.Info,
+                    badge = "v${com.listen.samebeat.BuildConfig.VERSION_NAME} (b${com.listen.samebeat.BuildConfig.VERSION_CODE})"
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "SameBeat is a fast, private solo-first music player built for everyday listening — with real-time Listen Together rooms, offline downloads, and word-synced lyrics.",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = SameBeatColors.AuroraEmerald,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(16.dp)
                             )
                             Text(
-                                text = "Midnight Aurora • Audio-Only Music Sync",
+                                text = "Privacy first: connected account cookies stay strictly on this device and are never uploaded to Firebase or shared with room members.",
                                 color = SameBeatColors.SecondaryText,
                                 fontSize = 12.sp,
-                                maxLines = 1
+                                lineHeight = 17.sp
                             )
                         }
-                        Text(
-                            text = "v${com.listen.samebeat.BuildConfig.VERSION_NAME} (b${com.listen.samebeat.BuildConfig.VERSION_CODE})",
-                            color = SameBeatColors.AuroraCyan,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        HorizontalDivider(color = SameBeatColors.BorderSubtle.copy(alpha = 0.7f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jubayer00j/SameBeat"))
+                                        )
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Built by jubayer00j",
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "github.com/jubayer00j/SameBeat • Audio-only • Open source",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInNew,
+                                contentDescription = "Open repository",
+                                tint = SameBeatColors.AuroraCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1248,25 +1323,68 @@ fun SettingsScreen(
 @Composable
 private fun SettingsSectionCard(
     title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    badge: String? = null,
     content: @Composable () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(20.dp))
-            .padding(16.dp)
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(18.dp))
+            .padding(horizontal = 15.dp, vertical = 14.dp)
     ) {
-        Text(
-            text = title,
-            color = SameBeatColors.AuroraCyan,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SameBeatColors.AuroraCyan.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = SameBeatColors.AuroraCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Text(
+                text = title,
+                color = SameBeatColors.AuroraCyan,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!badge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(SameBeatColors.ElevatedSurface)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.5.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
         content()
     }
