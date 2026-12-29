@@ -3,6 +3,7 @@ package com.listen.samebeat.data.download
 import android.content.Context
 import android.os.Environment
 import android.os.StatFs
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.listen.samebeat.data.local.DownloadedTrackDao
 import com.listen.samebeat.data.local.DownloadedTrackEntity
@@ -11,11 +12,16 @@ import com.listen.samebeat.data.local.toTrack
 import com.listen.samebeat.data.model.DownloadStorageType
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.stream.StreamExtractor
+import com.listen.samebeat.playback.GoogleVideoChunkHelper
+import com.listen.samebeat.playback.MediaCacheManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,11 +37,16 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 object DownloadStatus {
@@ -277,6 +288,203 @@ object DownloadStorageHelper {
 }
 
 /**
+ * Pure, unit-testable helper for fast bounded `&range=start-end` offline downloading,
+ * 64 KB buffered I/O sizing, HTTP 403/416 single-request fallback policy, container MIME sniffing,
+ * and contiguous `SimpleCache` span verification.
+ */
+object OfflineDownloadChunkHelper {
+    const val DEFAULT_CHUNK_SIZE_BYTES: Long = 1024L * 1024L // 1 MB per bounded chunk (within GoogleVideoChunkHelper ceiling)
+    const val DEFAULT_PARALLEL_WORKERS: Int = 3               // 3 concurrent range workers for fast Wi-Fi fetch on 3 GB RAM
+    const val IO_BUFFER_SIZE_BYTES: Int = 64 * 1024           // 64 KB BufferedOutputStream & read buffer (fast on SD card)
+
+    data class ByteRangeChunk(
+        val index: Int,
+        val startByte: Long,
+        val endByte: Long
+    ) {
+        val expectedLength: Long get() = (endByte - startByte) + 1L
+    }
+
+    enum class DownloadFallbackAction {
+        SINGLE_REQUEST_FALLBACK,
+        FAIL
+    }
+
+    data class CacheSpanSlice(
+        val position: Long,
+        val length: Long,
+        val tag: String
+    )
+
+    data class PlannedSpanRead(
+        val tag: String,
+        val skipBytes: Long,
+        val copyBytes: Long
+    )
+
+    fun resolveTotalContentLength(url: String, probedContentLength: Long = -1L): Long {
+        if (probedContentLength > 0L) return probedContentLength
+        return GoogleVideoChunkHelper.extractContentLengthFromUrl(url)
+    }
+
+    fun parseContentRangeTotal(contentRangeHeader: String?): Long {
+        if (contentRangeHeader.isNullOrBlank()) return -1L
+        val slash = contentRangeHeader.lastIndexOf('/')
+        if (slash < 0 || slash >= contentRangeHeader.lastIndex) return -1L
+        val totalPart = contentRangeHeader.substring(slash + 1).trim()
+        if (totalPart == "*" || totalPart.isEmpty()) return -1L
+        return totalPart.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+    }
+
+    /**
+     * Uses bounded parallel `&range=start-end` chunks for non-`VISIONOS` `googlevideo.com` URLs
+     * when total content length is known (> 0). `c=VISIONOS` stays on a single full-track request
+     * (`&range=0-<clen-1>`) to avoid the known second-chunk HTTP 403 cutoff.
+     */
+    fun shouldUseRangedChunks(url: String, totalBytes: Long): Boolean {
+        if (totalBytes <= 0L) return false
+        if (!GoogleVideoChunkHelper.isGoogleVideoPlaybackUrl(url)) return false
+        val cParam = GoogleVideoChunkHelper.extractQueryParam(url, "c")
+        if (GoogleVideoChunkHelper.isVisionOsClientParam(cParam)) return false
+        return true
+    }
+
+    /**
+     * Partitions `[0, totalBytes - 1]` into contiguous inclusive [ByteRangeChunk] slices
+     * capped at [chunkSizeBytes] (clamped to `GoogleVideoChunkHelper.MAX_CHUNK_SIZE_BYTES`).
+     */
+    fun partitionRanges(
+        totalBytes: Long,
+        chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES
+    ): List<ByteRangeChunk> {
+        if (totalBytes <= 0L || chunkSizeBytes <= 0L) return emptyList()
+        val effectiveChunkSize = chunkSizeBytes.coerceIn(1L, GoogleVideoChunkHelper.MAX_CHUNK_SIZE_BYTES)
+        val chunks = ArrayList<ByteRangeChunk>(((totalBytes + effectiveChunkSize - 1L) / effectiveChunkSize).toInt())
+        var start = 0L
+        var index = 0
+        while (start < totalBytes) {
+            val end = GoogleVideoChunkHelper.computeBoundedChunkEnd(
+                startByte = start,
+                desiredChunkSize = effectiveChunkSize,
+                remainingRequested = -1L,
+                totalContentLength = totalBytes
+            )
+            if (end < start) break
+            chunks.add(ByteRangeChunk(index = index, startByte = start, endByte = end))
+            start = end + 1L
+            index += 1
+        }
+        return chunks
+    }
+
+    /**
+     * Decides whether a failed ranged chunk HTTP response should fall back to a single full-track
+     * request (e.g. HTTP 403 on `VISIONOS` / strict CDN nodes or HTTP 416 range mismatch) or fail.
+     */
+    fun decideFallbackOnChunkHttpError(
+        httpCode: Int,
+        isVisionOs: Boolean = false,
+        chunkIndex: Int = 0
+    ): DownloadFallbackAction {
+        return when {
+            httpCode == 403 -> DownloadFallbackAction.SINGLE_REQUEST_FALLBACK
+            httpCode == 416 -> DownloadFallbackAction.SINGLE_REQUEST_FALLBACK
+            isVisionOs && chunkIndex > 0 -> DownloadFallbackAction.SINGLE_REQUEST_FALLBACK
+            else -> DownloadFallbackAction.FAIL
+        }
+    }
+
+    fun computeProgressPct(completedBytes: Long, totalBytes: Long): Int {
+        if (totalBytes <= 0L || completedBytes <= 0L) return 0
+        return ((completedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+    }
+
+    fun isCompleteCacheEntry(cachedBytes: Long, totalContentLength: Long): Boolean {
+        return totalContentLength > 0L && cachedBytes >= totalContentLength
+    }
+
+    /**
+     * Verifies contiguous coverage of `[0, totalLength)` across cached spans (handling overlapping
+     * spans cleanly) and returns the ordered read plan, or `null` if any gap exists.
+     */
+    fun selectContiguousCacheSpans(
+        spans: List<CacheSpanSlice>,
+        totalLength: Long
+    ): List<PlannedSpanRead>? {
+        if (totalLength <= 0L || spans.isEmpty()) return null
+        val sorted = spans
+            .filter { it.length > 0L && it.position >= 0L }
+            .sortedWith(compareBy<CacheSpanSlice> { it.position }.thenByDescending { it.length })
+        val plan = ArrayList<PlannedSpanRead>(sorted.size)
+        var cursor = 0L
+        for (span in sorted) {
+            if (cursor >= totalLength) break
+            if (span.position > cursor) {
+                // Gap detected — cannot reconstruct complete file without network
+                return null
+            }
+            val spanEnd = span.position + span.length
+            if (spanEnd <= cursor) continue
+            val skip = cursor - span.position
+            val copy = minOf(spanEnd, totalLength) - cursor
+            if (copy > 0L) {
+                plan.add(PlannedSpanRead(tag = span.tag, skipBytes = skip, copyBytes = copy))
+                cursor += copy
+            }
+        }
+        return if (cursor == totalLength) plan else null
+    }
+
+    /**
+     * Sniffs audio container MIME type from the first bytes of a cached stream (`ftyp` -> `audio/mp4`,
+     * EBML `0x1A45DFA3` -> `audio/webm`, `OggS` -> `audio/ogg`, `ID3` / MPEG sync -> `audio/mpeg`),
+     * falling back to URL/query hints (`mime=`, `itag=`).
+     */
+    fun detectAudioMimeFromHeader(header: ByteArray, uriOrMimeHint: String = ""): String {
+        if (header.size >= 8 &&
+            header[4] == 'f'.code.toByte() &&
+            header[5] == 't'.code.toByte() &&
+            header[6] == 'y'.code.toByte() &&
+            header[7] == 'p'.code.toByte()
+        ) {
+            return "audio/mp4"
+        }
+        if (header.size >= 4 &&
+            (header[0].toInt() and 0xFF) == 0x1A &&
+            (header[1].toInt() and 0xFF) == 0x45 &&
+            (header[2].toInt() and 0xFF) == 0xDF &&
+            (header[3].toInt() and 0xFF) == 0xA3
+        ) {
+            return "audio/webm"
+        }
+        if (header.size >= 4 &&
+            header[0] == 'O'.code.toByte() &&
+            header[1] == 'g'.code.toByte() &&
+            header[2] == 'g'.code.toByte() &&
+            header[3] == 'S'.code.toByte()
+        ) {
+            return "audio/ogg"
+        }
+        if (header.size >= 3 &&
+            header[0] == 'I'.code.toByte() &&
+            header[1] == 'D'.code.toByte() &&
+            header[2] == '3'.code.toByte()
+        ) {
+            return "audio/mpeg"
+        }
+
+        val lower = uriOrMimeHint.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("audio/webm") || lower.contains("audio%2fwebm") ||
+                lower.contains("itag=251") || lower.contains("itag=250") || lower.contains("itag=249") -> "audio/webm"
+            lower.contains("audio/ogg") || lower.contains("audio%2fogg") -> "audio/ogg"
+            lower.contains("audio/mpeg") || lower.contains("audio%2fmpeg") -> "audio/mpeg"
+            else -> "audio/mp4"
+        }
+    }
+}
+
+/**
  * Pure per-track monotonic token guard ensuring a cancelled or stale download job's cleanup
  * can never overwrite or delete a newer retry job's active state, temp file, or DB row.
  */
@@ -437,11 +645,35 @@ class OfflineDownloadManager(
     private class ActiveDownloadHandle(
         val token: Long,
         @Volatile var job: Job? = null,
-        @Volatile var call: Call? = null,
         @Volatile var tempFile: File? = null,
         @Volatile var cancelled: Boolean = false,
         @Volatile var promotedToManual: Boolean = false
-    )
+    ) {
+        private val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+
+        fun registerCall(call: Call) {
+            if (cancelled) {
+                call.cancel()
+            } else {
+                activeCalls.add(call)
+                if (cancelled) {
+                    activeCalls.remove(call)
+                    call.cancel()
+                }
+            }
+        }
+
+        fun unregisterCall(call: Call) {
+            activeCalls.remove(call)
+        }
+
+        fun cancelAllCalls() {
+            cancelled = true
+            val snapshot = activeCalls.toList()
+            activeCalls.clear()
+            snapshot.forEach { runCatching { it.cancel() } }
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenGuard = DownloadJobTokenGuard()
@@ -655,14 +887,66 @@ class OfflineDownloadManager(
 
             val rootPath = chosenVolume.rootPath ?: context.filesDir.absolutePath
             val downloadsDir = File(rootPath, DOWNLOADS_DIR_NAME).apply { mkdirs() }
+            val totalStartMs = System.currentTimeMillis()
 
             var tempFile: File? = null
             try {
                 ensureActive()
                 if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
-                    throw CancellationException("Download cancelled before resolve")
+                    throw CancellationException("Download cancelled before start")
                 }
 
+                // 1) Fast path: reuse complete contiguous ExoPlayer SimpleCache entry ("${track.id}_a")
+                val cacheKey = "${track.id}_a"
+                val cachedMime = MediaCacheManager.inspectCompleteCachedMime(context, cacheKey)
+                if (cachedMime != null) {
+                    val cachedExt = DownloadStorageHelper.extensionForMime(cachedMime)
+                    val finalFile = File(downloadsDir, "${track.id}.$cachedExt")
+                    val candidateTemp = File(downloadsDir, "${track.id}.$cachedExt.$myToken.tmp")
+                    if (candidateTemp.exists()) candidateTemp.delete()
+                    tempFile = candidateTemp
+                    handle.tempFile = candidateTemp
+
+                    val copyResult = FileOutputStream(candidateTemp).use { out ->
+                        MediaCacheManager.tryCopyCompleteCachedTrack(
+                            context = context,
+                            cacheKey = cacheKey,
+                            outputStream = out,
+                            onCancelCheck = { !isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken) }
+                        )
+                    }
+                    if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
+                        throw CancellationException("Download cancelled during cache copy")
+                    }
+                    if (copyResult != null && copyResult.bytesCopied > 0L) {
+                        val elapsedMs = (System.currentTimeMillis() - totalStartMs).coerceAtLeast(1L)
+                        Log.i(
+                            TAG,
+                            "track=${track.id} source=media_cache bytes=${copyResult.bytesCopied} " +
+                                "mime=${copyResult.detectedMimeType} elapsedMs=$elapsedMs storage=${chosenVolume.type.name}"
+                        )
+                        commitCompletedDownload(
+                            track = track,
+                            tempFile = candidateTemp,
+                            finalFile = finalFile,
+                            chosenVolume = chosenVolume,
+                            durationMs = track.durationMs,
+                            mimeType = copyResult.detectedMimeType,
+                            effectiveIsAuto = effectiveIsAuto,
+                            handle = handle,
+                            myToken = myToken,
+                            mutex = mutex
+                        )
+                        return@launch
+                    } else {
+                        runCatching { candidateTemp.delete() }
+                        tempFile = null
+                        handle.tempFile = null
+                    }
+                }
+
+                // 2) Extract stream URL (reuses in-memory StreamExtractor cache when available)
+                val resolveStartMs = System.currentTimeMillis()
                 val dataSaver = preferencesRepository.preferences.value.dataSaver
                 val resolved = streamExtractor.resolve(
                     track = track,
@@ -670,111 +954,82 @@ class OfflineDownloadManager(
                     excludedClients = emptySet(),
                     bypassCache = false
                 ).getOrThrow()
+                val resolveMs = (System.currentTimeMillis() - resolveStartMs).coerceAtLeast(0L)
 
                 ensureActive()
                 if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
                     throw CancellationException("Download cancelled after resolve")
                 }
 
+                val resolvedUrl = resolved.audioUri.toString()
+                val cParam = GoogleVideoChunkHelper.extractQueryParam(resolvedUrl, "c").orEmpty()
+                val itag = GoogleVideoChunkHelper.extractQueryParam(resolvedUrl, "itag").orEmpty()
+                val urlClen = OfflineDownloadChunkHelper.resolveTotalContentLength(resolvedUrl)
+                Log.i(
+                    TAG,
+                    "track=${track.id} client=${resolved.clientId.label} c=$cParam itag=$itag " +
+                        "mime=${resolved.mimeType} clen=$urlClen resolveMs=$resolveMs storage=${chosenVolume.type.name}"
+                )
+
                 val ext = DownloadStorageHelper.extensionForMime(resolved.mimeType)
                 val finalFile = File(downloadsDir, "${track.id}.$ext")
                 // Token-scoped temp filename ensures an old job can never delete a newer job's temp file
-                tempFile = File(downloadsDir, "${track.id}.$ext.$myToken.tmp")
-                if (tempFile.exists()) tempFile.delete()
-                handle.tempFile = tempFile
+                val activeTemp = File(downloadsDir, "${track.id}.$ext.$myToken.tmp")
+                if (activeTemp.exists()) activeTemp.delete()
+                tempFile = activeTemp
+                handle.tempFile = activeTemp
 
-                val reqBuilder = Request.Builder()
-                    .url(resolved.audioUri.toString())
-                    .header("User-Agent", resolved.userAgent)
-                resolved.headers.forEach { (k, v) ->
-                    if (!k.equals("User-Agent", ignoreCase = true)) {
-                        reqBuilder.header(k, v)
+                val transferStartMs = System.currentTimeMillis()
+                val lastReportedPct = AtomicInteger(-1)
+                val transfer = downloadResolvedStreamToOutput(
+                    trackId = track.id,
+                    resolvedUrl = resolvedUrl,
+                    userAgent = resolved.userAgent,
+                    headers = resolved.headers,
+                    isCancelled = { !isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken) },
+                    registerCall = handle::registerCall,
+                    unregisterCall = handle::unregisterCall,
+                    outputProvider = { FileOutputStream(activeTemp, false) },
+                    onProgress = { pct, bytes ->
+                        val prev = lastReportedPct.get()
+                        if (pct != prev && (pct - prev >= 4 || prev < 0)) {
+                            if (lastReportedPct.compareAndSet(prev, pct) &&
+                                tokenGuard.isCurrent(track.id, myToken) &&
+                                !handle.cancelled
+                            ) {
+                                downloadedTrackDao.updateProgress(track.id, pct, bytes)
+                            }
+                        }
                     }
-                }
-
-                val call = httpClient.newCall(reqBuilder.build())
-                handle.call = call
+                )
+                val transferMs = (System.currentTimeMillis() - transferStartMs).coerceAtLeast(1L)
+                val totalMs = (System.currentTimeMillis() - totalStartMs).coerceAtLeast(1L)
+                val avgKBps = (transfer.bytesWritten * 1000L / 1024L) / transferMs
+                Log.i(
+                    TAG,
+                    "track=${track.id} mode=${transfer.mode} bytes=${transfer.bytesWritten} " +
+                        "transferMs=$transferMs totalMs=$totalMs avgKBps=$avgKBps"
+                )
 
                 if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
-                    call.cancel()
-                    throw CancellationException("Download cancelled before HTTP execute")
+                    throw CancellationException("Download cancelled before commit")
+                }
+                if (transfer.bytesWritten <= 0L) {
+                    throw IllegalStateException("Downloaded 0 bytes")
                 }
 
-                call.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("Download HTTP ${response.code}")
-                    }
-                    val body = response.body ?: throw IllegalStateException("Empty download body")
-                    val totalBytes = body.contentLength()
-                    var downloadedBytes = 0L
-                    var lastReportedProgress = -1
-
-                    body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            while (true) {
-                                if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
-                                    call.cancel()
-                                    throw CancellationException("Download cancelled mid-stream")
-                                }
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloadedBytes += read
-                                val pct = if (totalBytes > 0L) {
-                                    ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                                } else {
-                                    0
-                                }
-                                if (pct != lastReportedProgress && (pct - lastReportedProgress >= 4 || lastReportedProgress < 0)) {
-                                    lastReportedProgress = pct
-                                    if (tokenGuard.isCurrent(track.id, myToken) && !handle.cancelled) {
-                                        downloadedTrackDao.updateProgress(track.id, pct, downloadedBytes)
-                                    }
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-
-                    if (!isActive || handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
-                        throw CancellationException("Download cancelled before commit")
-                    }
-                    if (downloadedBytes <= 0L) {
-                        throw IllegalStateException("Downloaded 0 bytes")
-                    }
-
-                    // Atomically swap tempFile -> finalFile & commit DB under per-track mutex
-                    mutex.withLock {
-                        if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
-                            runCatching { tempFile.delete() }
-                            throw CancellationException("Download superseded before commit")
-                        }
-                        if (finalFile.exists()) finalFile.delete()
-                        if (!tempFile.renameTo(finalFile)) {
-                            tempFile.copyTo(finalFile, overwrite = true)
-                            tempFile.delete()
-                        }
-
-                        downloadedTrackDao.upsert(
-                            DownloadedTrackEntity(
-                                videoId = track.id,
-                                title = track.title.ifBlank { "Untitled" },
-                                artist = track.artist,
-                                durationMs = resolved.durationMs.takeIf { it > 0L } ?: track.durationMs,
-                                artworkUrl = track.thumbUrl,
-                                storageType = chosenVolume.type.name,
-                                localPath = finalFile.absolutePath,
-                                mimeType = resolved.mimeType.ifBlank { "audio/mp4" },
-                                sizeBytes = finalFile.length(),
-                                status = DownloadStatus.COMPLETED,
-                                progress = 100,
-                                downloadedAt = System.currentTimeMillis(),
-                                isAutoDownload = effectiveIsAuto && !handle.promotedToManual
-                            )
-                        )
-                    }
-                }
+                commitCompletedDownload(
+                    track = track,
+                    tempFile = activeTemp,
+                    finalFile = finalFile,
+                    chosenVolume = chosenVolume,
+                    durationMs = resolved.durationMs.takeIf { it > 0L } ?: track.durationMs,
+                    mimeType = resolved.mimeType.ifBlank { "audio/mp4" },
+                    effectiveIsAuto = effectiveIsAuto,
+                    handle = handle,
+                    myToken = myToken,
+                    mutex = mutex
+                )
             } catch (ce: CancellationException) {
                 runCatching { tempFile?.delete() }
                 // Only touch DB/orphans if no newer job/action superseded this token
@@ -787,7 +1042,8 @@ class OfflineDownloadManager(
                     }
                 }
                 throw ce
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                Log.w(TAG, "track=${track.id} failed: ${err.message ?: err.javaClass.simpleName}")
                 runCatching { tempFile?.delete() }
                 mutex.withLock {
                     if (tokenGuard.isCurrent(track.id, myToken)) {
@@ -807,6 +1063,383 @@ class OfflineDownloadManager(
         }
         handle.job = job
         return true
+    }
+
+    private suspend fun commitCompletedDownload(
+        track: Track,
+        tempFile: File,
+        finalFile: File,
+        chosenVolume: StorageVolumeInfo,
+        durationMs: Long,
+        mimeType: String,
+        effectiveIsAuto: Boolean,
+        handle: ActiveDownloadHandle,
+        myToken: Long,
+        mutex: Mutex
+    ) {
+        // Atomically swap tempFile -> finalFile & commit DB under per-track mutex
+        mutex.withLock {
+            if (handle.cancelled || !tokenGuard.isCurrent(track.id, myToken)) {
+                runCatching { tempFile.delete() }
+                throw CancellationException("Download superseded before commit")
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!tempFile.renameTo(finalFile)) {
+                tempFile.copyTo(finalFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            downloadedTrackDao.upsert(
+                DownloadedTrackEntity(
+                    videoId = track.id,
+                    title = track.title.ifBlank { "Untitled" },
+                    artist = track.artist,
+                    durationMs = durationMs,
+                    artworkUrl = track.thumbUrl,
+                    storageType = chosenVolume.type.name,
+                    localPath = finalFile.absolutePath,
+                    mimeType = mimeType.ifBlank { "audio/mp4" },
+                    sizeBytes = finalFile.length(),
+                    status = DownloadStatus.COMPLETED,
+                    progress = 100,
+                    downloadedAt = System.currentTimeMillis(),
+                    isAutoDownload = effectiveIsAuto && !handle.promotedToManual
+                )
+            )
+        }
+    }
+
+    private data class TransferResult(
+        val bytesWritten: Long,
+        val mode: String
+    )
+
+    private class ChunkFallbackException(
+        val httpCode: Int?,
+        val chunkIndex: Int,
+        message: String
+    ) : Exception(message)
+
+    /**
+     * Downloads a resolved audio stream using:
+     * 1) Fast parallel bounded `&range=start-end` chunks (up to 3 workers, 1 MB chunks) merged
+     *    sequentially into a 64 KB [BufferedOutputStream] for non-`VISIONOS` googlevideo streams
+     *    with known content length.
+     * 2) Clean single-request fallback (`&range=0-<clen-1>`, then un-ranged if 403/416) for
+     *    `c=VISIONOS`, unknown length, non-googlevideo URLs, or any chunk HTTP 403/416.
+     */
+    private suspend fun downloadResolvedStreamToOutput(
+        trackId: String,
+        resolvedUrl: String,
+        userAgent: String,
+        headers: Map<String, String>,
+        isCancelled: () -> Boolean,
+        registerCall: (Call) -> Unit,
+        unregisterCall: (Call) -> Unit,
+        outputProvider: () -> OutputStream,
+        onProgress: suspend (pct: Int, bytesWritten: Long) -> Unit = { _, _ -> }
+    ): TransferResult {
+        val knownTotalBytes = OfflineDownloadChunkHelper.resolveTotalContentLength(resolvedUrl)
+        val useParallelChunks = OfflineDownloadChunkHelper.shouldUseRangedChunks(resolvedUrl, knownTotalBytes)
+        val isVisionOs = GoogleVideoChunkHelper.isVisionOsClientParam(
+            GoogleVideoChunkHelper.extractQueryParam(resolvedUrl, "c")
+        )
+
+        if (useParallelChunks) {
+            val chunks = OfflineDownloadChunkHelper.partitionRanges(
+                totalBytes = knownTotalBytes,
+                chunkSizeBytes = OfflineDownloadChunkHelper.DEFAULT_CHUNK_SIZE_BYTES
+            )
+            if (chunks.isNotEmpty()) {
+                try {
+                    val bytes = downloadChunksSequentiallyMerged(
+                        chunks = chunks,
+                        baseUrl = resolvedUrl,
+                        totalBytes = knownTotalBytes,
+                        userAgent = userAgent,
+                        headers = headers,
+                        isVisionOs = isVisionOs,
+                        isCancelled = isCancelled,
+                        registerCall = registerCall,
+                        unregisterCall = unregisterCall,
+                        outputProvider = outputProvider,
+                        onProgress = onProgress
+                    )
+                    return TransferResult(bytesWritten = bytes, mode = "ranged_${minOf(chunks.size, OfflineDownloadChunkHelper.DEFAULT_PARALLEL_WORKERS)}x")
+                } catch (fb: ChunkFallbackException) {
+                    if (isCancelled()) throw CancellationException("Download cancelled during ranged chunk fallback")
+                    Log.w(
+                        TAG,
+                        "track=$trackId ranged chunk ${fb.chunkIndex} fallback (http=${fb.httpCode ?: -1}): ${fb.message}"
+                    )
+                }
+            }
+        }
+
+        val fallbackMode = if (useParallelChunks) "single_fallback" else if (isVisionOs) "single_visionos" else "single"
+        val isGoogleVideo = GoogleVideoChunkHelper.isGoogleVideoPlaybackUrl(resolvedUrl)
+        val singleUrl = if (isGoogleVideo) {
+            GoogleVideoChunkHelper.buildSingleFullTrackUrl(resolvedUrl, knownTotalBytes)
+        } else {
+            resolvedUrl
+        }
+        return try {
+            val bytes = downloadSingleRequestStream(
+                targetUrl = singleUrl,
+                expectedTotalBytes = knownTotalBytes,
+                userAgent = userAgent,
+                headers = headers,
+                isCancelled = isCancelled,
+                registerCall = registerCall,
+                unregisterCall = unregisterCall,
+                outputProvider = outputProvider,
+                onProgress = onProgress
+            )
+            TransferResult(bytesWritten = bytes, mode = fallbackMode)
+        } catch (fb: ChunkFallbackException) {
+            val unRangedUrl = GoogleVideoChunkHelper.stripRangeQueryParam(resolvedUrl)
+            if (!isGoogleVideo || unRangedUrl == singleUrl || isCancelled()) {
+                throw IllegalStateException(fb.message, fb)
+            }
+            Log.w(TAG, "track=$trackId single ranged request got HTTP ${fb.httpCode ?: -1}; retrying un-ranged")
+            val bytes = downloadSingleRequestStream(
+                targetUrl = unRangedUrl,
+                expectedTotalBytes = knownTotalBytes,
+                userAgent = userAgent,
+                headers = headers,
+                isCancelled = isCancelled,
+                registerCall = registerCall,
+                unregisterCall = unregisterCall,
+                outputProvider = outputProvider,
+                onProgress = onProgress
+            )
+            TransferResult(bytesWritten = bytes, mode = "single_unranged_fallback")
+        }
+    }
+
+    private suspend fun downloadChunksSequentiallyMerged(
+        chunks: List<OfflineDownloadChunkHelper.ByteRangeChunk>,
+        baseUrl: String,
+        totalBytes: Long,
+        userAgent: String,
+        headers: Map<String, String>,
+        isVisionOs: Boolean,
+        isCancelled: () -> Boolean,
+        registerCall: (Call) -> Unit,
+        unregisterCall: (Call) -> Unit,
+        outputProvider: () -> OutputStream,
+        onProgress: suspend (pct: Int, bytesWritten: Long) -> Unit
+    ): Long = coroutineScope {
+        val windowSize = minOf(OfflineDownloadChunkHelper.DEFAULT_PARALLEL_WORKERS, chunks.size)
+        val queue = ArrayDeque<Pair<OfflineDownloadChunkHelper.ByteRangeChunk, Deferred<ByteArray>>>(windowSize)
+        var nextLaunchIdx = 0
+
+        val localCalls = ConcurrentHashMap.newKeySet<Call>()
+        fun launchNext() {
+            val chunk = chunks[nextLaunchIdx++]
+            val deferred = async(Dispatchers.IO) {
+                fetchChunkBytes(
+                    chunk = chunk,
+                    baseUrl = baseUrl,
+                    userAgent = userAgent,
+                    headers = headers,
+                    isVisionOs = isVisionOs,
+                    isCancelled = isCancelled,
+                    registerCall = { call ->
+                        localCalls.add(call)
+                        registerCall(call)
+                    },
+                    unregisterCall = { call ->
+                        localCalls.remove(call)
+                        unregisterCall(call)
+                    }
+                )
+            }
+            queue.addLast(chunk to deferred)
+        }
+
+        try {
+            repeat(windowSize) { launchNext() }
+
+            var writtenTotal = 0L
+            outputProvider().use { rawOut ->
+                BufferedOutputStream(rawOut, OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES).use { buffered ->
+                    while (queue.isNotEmpty()) {
+                        if (isCancelled()) {
+                            throw CancellationException("Download cancelled during chunk merge")
+                        }
+                        val (_, deferred) = queue.removeFirst()
+                        val bytes = deferred.await()
+                        if (isCancelled()) {
+                            throw CancellationException("Download cancelled before chunk write")
+                        }
+                        buffered.write(bytes)
+                        writtenTotal += bytes.size
+                        val pct = OfflineDownloadChunkHelper.computeProgressPct(writtenTotal, totalBytes)
+                        onProgress(pct, writtenTotal)
+                        if (nextLaunchIdx < chunks.size) {
+                            launchNext()
+                        }
+                    }
+                    buffered.flush()
+                }
+            }
+            if (writtenTotal != totalBytes) {
+                throw ChunkFallbackException(
+                    httpCode = null,
+                    chunkIndex = chunks.lastIndex,
+                    message = "Incomplete ranged merge ($writtenTotal/$totalBytes bytes)"
+                )
+            }
+            writtenTotal
+        } catch (t: Throwable) {
+            queue.forEach { (_, d) -> d.cancel() }
+            localCalls.toList().forEach { runCatching { it.cancel() } }
+            throw t
+        }
+    }
+
+    private fun fetchChunkBytes(
+        chunk: OfflineDownloadChunkHelper.ByteRangeChunk,
+        baseUrl: String,
+        userAgent: String,
+        headers: Map<String, String>,
+        isVisionOs: Boolean,
+        isCancelled: () -> Boolean,
+        registerCall: (Call) -> Unit,
+        unregisterCall: (Call) -> Unit
+    ): ByteArray {
+        val chunkUrl = GoogleVideoChunkHelper.buildGoogleVideoRangeUrl(baseUrl, chunk.startByte, chunk.endByte)
+        val request = buildSanitizedRequest(chunkUrl, userAgent, headers)
+        val call = httpClient.newCall(request)
+        registerCall(call)
+        try {
+            if (isCancelled()) {
+                call.cancel()
+                throw CancellationException("Download cancelled before chunk ${chunk.index}")
+            }
+            call.execute().use { response ->
+                val code = response.code
+                if (code != 200 && code != 206) {
+                    val action = OfflineDownloadChunkHelper.decideFallbackOnChunkHttpError(
+                        httpCode = code,
+                        isVisionOs = isVisionOs,
+                        chunkIndex = chunk.index
+                    )
+                    if (action == OfflineDownloadChunkHelper.DownloadFallbackAction.SINGLE_REQUEST_FALLBACK) {
+                        throw ChunkFallbackException(code, chunk.index, "HTTP $code on ranged chunk")
+                    }
+                    throw IllegalStateException("Download chunk ${chunk.index} HTTP $code")
+                }
+                val body = response.body ?: throw IllegalStateException("Empty body on chunk ${chunk.index}")
+                val declaredLen = body.contentLength()
+                if (declaredLen > chunk.expectedLength) {
+                    throw ChunkFallbackException(code, chunk.index, "Server ignored range param ($declaredLen > ${chunk.expectedLength})")
+                }
+                val expectedInt = chunk.expectedLength.toInt()
+                val out = ByteArrayOutputStream(expectedInt.coerceAtMost(OfflineDownloadChunkHelper.DEFAULT_CHUNK_SIZE_BYTES.toInt()))
+                val buffer = ByteArray(OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES)
+                body.byteStream().use { input ->
+                    while (true) {
+                        if (isCancelled()) {
+                            call.cancel()
+                            throw CancellationException("Download cancelled reading chunk ${chunk.index}")
+                        }
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (out.size().toLong() + read > chunk.expectedLength) {
+                            throw ChunkFallbackException(code, chunk.index, "Chunk exceeded expected byte bound")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+                if (out.size().toLong() != chunk.expectedLength) {
+                    throw ChunkFallbackException(
+                        code,
+                        chunk.index,
+                        "Short read on chunk ${chunk.index} (${out.size()}/${chunk.expectedLength})"
+                    )
+                }
+                return out.toByteArray()
+            }
+        } finally {
+            unregisterCall(call)
+        }
+    }
+
+    private suspend fun downloadSingleRequestStream(
+        targetUrl: String,
+        expectedTotalBytes: Long,
+        userAgent: String,
+        headers: Map<String, String>,
+        isCancelled: () -> Boolean,
+        registerCall: (Call) -> Unit,
+        unregisterCall: (Call) -> Unit,
+        outputProvider: () -> OutputStream,
+        onProgress: suspend (pct: Int, bytesWritten: Long) -> Unit
+    ): Long {
+        val request = buildSanitizedRequest(targetUrl, userAgent, headers)
+        val call = httpClient.newCall(request)
+        registerCall(call)
+        try {
+            if (isCancelled()) {
+                call.cancel()
+                throw CancellationException("Download cancelled before HTTP execute")
+            }
+            call.execute().use { response ->
+                val code = response.code
+                if (code == 403 || code == 416) {
+                    throw ChunkFallbackException(code, 0, "Download HTTP $code")
+                }
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Download HTTP $code")
+                }
+                val body = response.body ?: throw IllegalStateException("Empty download body")
+                val totalBytes = body.contentLength().takeIf { it > 0L }
+                    ?: OfflineDownloadChunkHelper.parseContentRangeTotal(response.header("Content-Range")).takeIf { it > 0L }
+                    ?: expectedTotalBytes
+                var downloadedBytes = 0L
+                val buffer = ByteArray(OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES)
+                outputProvider().use { rawOut ->
+                    BufferedOutputStream(rawOut, OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES).use { buffered ->
+                        body.byteStream().use { input ->
+                            while (true) {
+                                if (isCancelled()) {
+                                    call.cancel()
+                                    throw CancellationException("Download cancelled mid-stream")
+                                }
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                buffered.write(buffer, 0, read)
+                                downloadedBytes += read
+                                val pct = OfflineDownloadChunkHelper.computeProgressPct(downloadedBytes, totalBytes)
+                                onProgress(pct, downloadedBytes)
+                            }
+                        }
+                        buffered.flush()
+                    }
+                }
+                return downloadedBytes
+            }
+        } finally {
+            unregisterCall(call)
+        }
+    }
+
+    private fun buildSanitizedRequest(
+        targetUrl: String,
+        fallbackUserAgent: String,
+        rawHeaders: Map<String, String>
+    ): Request {
+        val ua = GoogleVideoChunkHelper.resolveMatchingUserAgent(targetUrl, fallbackUserAgent)
+        val sanitized = GoogleVideoChunkHelper.sanitizeHeadersForUrl(targetUrl, rawHeaders)
+        val reqBuilder = Request.Builder()
+            .url(targetUrl)
+            .header("User-Agent", ua)
+        sanitized.forEach { (k, v) ->
+            reqBuilder.header(k, v)
+        }
+        return reqBuilder.build()
     }
 
     /**
@@ -964,8 +1597,7 @@ class OfflineDownloadManager(
         val cancelToken = tokenGuard.issueToken(videoId)
         val handle = activeDownloads.remove(videoId)
         if (handle != null) {
-            handle.cancelled = true
-            handle.call?.cancel()
+            handle.cancelAllCalls()
             handle.job?.cancel()
             handle.tempFile?.let { f -> runCatching { f.delete() } }
         }
@@ -988,8 +1620,7 @@ class OfflineDownloadManager(
         pendingDeletes.add(videoId)
         val handle = activeDownloads.remove(videoId)
         if (handle != null) {
-            handle.cancelled = true
-            handle.call?.cancel()
+            handle.cancelAllCalls()
             handle.job?.cancel()
             handle.tempFile?.let { f -> runCatching { f.delete() } }
         }
@@ -1013,8 +1644,7 @@ class OfflineDownloadManager(
         val handles = activeDownloads.values.toList()
         activeDownloads.clear()
         handles.forEach { handle ->
-            handle.cancelled = true
-            handle.call?.cancel()
+            handle.cancelAllCalls()
             handle.job?.cancel()
             handle.tempFile?.let { f -> runCatching { f.delete() } }
         }
@@ -1059,13 +1689,25 @@ class OfflineDownloadManager(
     suspend fun prepareExportSpec(track: Track): DeviceExportHelper.ExportSpec = withContext(Dispatchers.IO) {
         val existing = downloadedTrackDao.getByVideoId(track.id)
         val readable = existing?.localPath?.takeIf { it.isNotBlank() }?.let { isLocalFileReadable(it) } == true
-        DeviceExportHelper.buildExportSpec(track, existing, readable)
+        if (DownloadStorageHelper.shouldSkipCompletedDownload(existing, readable)) {
+            return@withContext DeviceExportHelper.buildExportSpec(track, existing, true)
+        }
+        val cachedMime = MediaCacheManager.inspectCompleteCachedMime(context, "${track.id}_a")
+        if (!cachedMime.isNullOrBlank()) {
+            val ext = DownloadStorageHelper.extensionForMime(cachedMime)
+            return@withContext DeviceExportHelper.ExportSpec(
+                suggestedFilename = DeviceExportHelper.sanitizeFilename(track.artist, track.title, ext),
+                mimeType = DeviceExportHelper.mimeTypeForExtension(ext)
+            )
+        }
+        DeviceExportHelper.buildExportSpec(track, existing, false)
     }
 
     /**
      * Exports [track] to a user-picked SAF [destinationUri].
      * - If an offline downloaded file already exists and is readable, copies it directly (zero extra data).
-     * - Otherwise stream-downloads directly to [destinationUri].
+     * - Else if a complete `SimpleCache` entry exists, copies it directly (zero extra data).
+     * - Otherwise downloads via fast bounded range chunks + 64 KB [BufferedOutputStream].
      * - Strictly separate from the app's offline Downloads DB and Smart prune logic.
      */
     suspend fun exportTrackToUri(
@@ -1080,65 +1722,83 @@ class OfflineDownloadManager(
                 ?.let { File(it) }
                 ?.takeIf { it.exists() && it.canRead() && it.length() > 0L }
 
-            val outputStream = context.contentResolver.openOutputStream(destinationUri, "w")
-                ?: throw IllegalStateException("Couldn't open destination file")
-
-            outputStream.use { out ->
-                if (localFile != null) {
-                    var copied = 0L
-                    localFile.inputStream().use { input ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            out.write(buffer, 0, read)
-                            copied += read
-                        }
-                    }
-                    out.flush()
-                    if (copied <= 0L) throw IllegalStateException("Source offline file is empty")
-                    copied
-                } else {
-                    val dataSaver = preferencesRepository.preferences.value.dataSaver
-                    val resolved = streamExtractor.resolve(
-                        track = track,
-                        dataSaver = dataSaver,
-                        excludedClients = emptySet(),
-                        bypassCache = false
-                    ).getOrThrow()
-
-                    val reqBuilder = Request.Builder()
-                        .url(resolved.audioUri.toString())
-                        .header("User-Agent", resolved.userAgent)
-                    resolved.headers.forEach { (k, v) ->
-                        if (!k.equals("User-Agent", ignoreCase = true)) {
-                            reqBuilder.header(k, v)
-                        }
-                    }
-
-                    httpClient.newCall(reqBuilder.build()).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw IllegalStateException("Export HTTP ${response.code}")
-                        }
-                        val body = response.body ?: throw IllegalStateException("Empty audio stream")
-                        var written = 0L
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(16 * 1024)
+            if (localFile != null) {
+                val outputStream = context.contentResolver.openOutputStream(destinationUri, "wt")
+                    ?: context.contentResolver.openOutputStream(destinationUri, "w")
+                    ?: throw IllegalStateException("Couldn't open destination file")
+                return@runCatching outputStream.use { rawOut ->
+                    BufferedOutputStream(rawOut, OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES).use { buffered ->
+                        var copied = 0L
+                        localFile.inputStream().use { input ->
+                            val buffer = ByteArray(OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES)
                             while (true) {
                                 ensureActive()
                                 val read = input.read(buffer)
                                 if (read <= 0) break
-                                out.write(buffer, 0, read)
-                                written += read
+                                buffered.write(buffer, 0, read)
+                                copied += read
                             }
                         }
-                        out.flush()
-                        if (written <= 0L) throw IllegalStateException("Downloaded stream was empty")
-                        written
+                        buffered.flush()
+                        if (copied <= 0L) throw IllegalStateException("Source offline file is empty")
+                        copied
                     }
                 }
             }
+
+            // Fast path: reuse complete SimpleCache entry if already cached during playback
+            val cacheKey = "${track.id}_a"
+            val cachedMime = MediaCacheManager.inspectCompleteCachedMime(context, cacheKey)
+            if (cachedMime != null) {
+                val outputStream = context.contentResolver.openOutputStream(destinationUri, "wt")
+                    ?: context.contentResolver.openOutputStream(destinationUri, "w")
+                if (outputStream != null) {
+                    val copied = outputStream.use { out ->
+                        MediaCacheManager.tryCopyCompleteCachedTrack(
+                            context = context,
+                            cacheKey = cacheKey,
+                            outputStream = out,
+                            onCancelCheck = { !coroutineContext.isActive }
+                        )
+                    }
+                    if (copied != null && copied.bytesCopied > 0L) {
+                        Log.i(TAG, "export track=${track.id} source=media_cache bytes=${copied.bytesCopied}")
+                        return@runCatching copied.bytesCopied
+                    }
+                }
+            }
+
+            val dataSaver = preferencesRepository.preferences.value.dataSaver
+            val resolved = streamExtractor.resolve(
+                track = track,
+                dataSaver = dataSaver,
+                excludedClients = emptySet(),
+                bypassCache = false
+            ).getOrThrow()
+
+            val exportCalls = ConcurrentHashMap.newKeySet<Call>()
+            val transfer = try {
+                downloadResolvedStreamToOutput(
+                    trackId = "export_${track.id}",
+                    resolvedUrl = resolved.audioUri.toString(),
+                    userAgent = resolved.userAgent,
+                    headers = resolved.headers,
+                    isCancelled = { !coroutineContext.isActive },
+                    registerCall = { exportCalls.add(it) },
+                    unregisterCall = { exportCalls.remove(it) },
+                    outputProvider = {
+                        context.contentResolver.openOutputStream(destinationUri, "wt")
+                            ?: context.contentResolver.openOutputStream(destinationUri, "w")
+                            ?: throw IllegalStateException("Couldn't open destination file")
+                    }
+                )
+            } catch (t: Throwable) {
+                exportCalls.toList().forEach { runCatching { it.cancel() } }
+                throw t
+            }
+            if (transfer.bytesWritten <= 0L) throw IllegalStateException("Downloaded stream was empty")
+            Log.i(TAG, "export track=${track.id} mode=${transfer.mode} bytes=${transfer.bytesWritten}")
+            transfer.bytesWritten
         }
     }
 
@@ -1150,6 +1810,7 @@ class OfflineDownloadManager(
     }
 
     companion object {
+        private const val TAG = "SameBeatDownload"
         private const val DOWNLOADS_DIR_NAME = "downloads"
     }
 }
