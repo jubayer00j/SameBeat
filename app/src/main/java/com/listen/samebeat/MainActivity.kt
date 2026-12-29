@@ -506,6 +506,7 @@ class MainActivity : ComponentActivity() {
                                         gifRepository = viewModel.chatGifRepository,
                                         onSendGif = { gif, replyTo -> viewModel.sendChatGif(gif, replyTo) },
                                         onSendSticker = { sticker, replyTo -> viewModel.sendChatSticker(sticker, replyTo) },
+                                        onSendRemoteSticker = { sticker, replyTo -> viewModel.sendChatRemoteSticker(sticker, replyTo) },
                                         onToggleReaction = viewModel::toggleReaction,
                                         onDeleteChatMessage = viewModel::deleteChatMessage,
                                         hiddenChatMessageIds = hiddenChatMessageIds,

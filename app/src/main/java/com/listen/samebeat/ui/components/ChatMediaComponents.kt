@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -70,6 +72,7 @@ import coil.request.ImageRequest
 import com.listen.samebeat.data.remote.BuiltInSticker
 import com.listen.samebeat.data.remote.BuiltInStickerCatalog
 import com.listen.samebeat.data.remote.ChatGifRepository
+import com.listen.samebeat.data.remote.ChatMediaItem
 import com.listen.samebeat.data.remote.GifItem
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.delay
@@ -96,6 +99,7 @@ fun DockedComposerMediaPanel(
     onSelectEmoji: (String) -> Unit,
     onSelectGif: (GifItem) -> Unit,
     onSelectSticker: (BuiltInSticker) -> Unit,
+    onSelectRemoteSticker: (ChatMediaItem) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -161,8 +165,11 @@ fun DockedComposerMediaPanel(
                 onSelectGif = onSelectGif,
                 modifier = Modifier.weight(1f)
             )
-            ComposerMediaTab.STICKER -> InlineStickerGrid(
-                onSelectSticker = onSelectSticker,
+            ComposerMediaTab.STICKER -> InlineStickerPicker(
+                gifRepository = gifRepository,
+                imageLoader = imageLoader,
+                onSelectBuiltInSticker = onSelectSticker,
+                onSelectRemoteSticker = onSelectRemoteSticker,
                 modifier = Modifier.weight(1f)
             )
             ComposerMediaTab.NONE -> Unit
@@ -209,6 +216,77 @@ private fun MediaTabChip(
             maxLines = 1
         )
     }
+}
+
+@Composable
+private fun MediaSearchBar(
+    query: String,
+    placeholder: String,
+    clearDescription: String,
+    onQueryChange: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SameBeatColors.ElevatedSurface)
+            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = SameBeatColors.SecondaryText,
+            modifier = Modifier.size(16.dp)
+        )
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = SameBeatColors.SecondaryText.copy(alpha = 0.7f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = { onQueryChange(it.take(60)) },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 13.sp
+                ),
+                cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = clearDescription,
+                tint = SameBeatColors.SecondaryText,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable { onQueryChange("") }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaSectionLabel(text: String) {
+    Text(
+        text = text,
+        color = SameBeatColors.SecondaryText,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.2.sp,
+        maxLines = 1,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp, start = 2.dp)
+    )
 }
 
 @Composable
@@ -302,30 +380,302 @@ private fun InlineEmojiGrid(
 }
 
 @Composable
-private fun InlineStickerGrid(
-    onSelectSticker: (BuiltInSticker) -> Unit,
+private fun InlineStickerPicker(
+    gifRepository: ChatGifRepository?,
+    imageLoader: ImageLoader,
+    onSelectBuiltInSticker: (BuiltInSticker) -> Unit,
+    onSelectRemoteSticker: (ChatMediaItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 96.dp),
+    val liveStickersEnabled = gifRepository?.isGiphyConfigured == true
+    var query by remember { mutableStateOf("") }
+    var remoteStickers by remember { mutableStateOf<List<ChatMediaItem>>(emptyList()) }
+    var isLoadingRemote by remember { mutableStateOf(false) }
+    var remoteError by remember { mutableStateOf<String?>(null) }
+
+    val matchingBuiltIn = remember(query) {
+        BuiltInStickerCatalog.filter(query)
+    }
+    val isBlankQuery = query.isBlank()
+
+    LaunchedEffect(query, gifRepository, liveStickersEnabled) {
+        if (!liveStickersEnabled || gifRepository == null) {
+            remoteStickers = emptyList()
+            isLoadingRemote = false
+            remoteError = null
+            return@LaunchedEffect
+        }
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) delay(320L)
+        isLoadingRemote = true
+        remoteError = null
+        val result = if (trimmed.isEmpty()) {
+            gifRepository.fetchTrendingStickers(24)
+        } else {
+            gifRepository.searchStickers(trimmed, 24)
+        }
+        result.onSuccess { list ->
+            remoteStickers = list
+        }.onFailure { err ->
+            remoteStickers = emptyList()
+            remoteError = err.localizedMessage ?: "Couldn't load live stickers"
+        }
+        isLoadingRemote = false
+    }
+
+    val context = LocalContext.current
+    Column(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(
-            items = BuiltInStickerCatalog.ALL,
-            key = { it.id }
-        ) { sticker ->
-            BuiltInStickerCard(
-                sticker = sticker,
-                size = 96.dp,
-                compact = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelectSticker(sticker) }
-            )
+        MediaSearchBar(
+            query = query,
+            placeholder = if (liveStickersEnabled) "Search GIPHY & built-in stickers..." else "Search built-in stickers...",
+            clearDescription = "Clear sticker search",
+            onQueryChange = { query = it }
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (isBlankQuery) {
+                // Blank query: 16 built-in offline Midnight Aurora stickers first
+                item(
+                    key = "hdr_builtin_all",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    MediaSectionLabel("Built-in Stickers")
+                }
+                items(
+                    items = BuiltInStickerCatalog.ALL,
+                    key = { "builtin_${it.id}" }
+                ) { sticker ->
+                    BuiltInStickerCard(
+                        sticker = sticker,
+                        size = 92.dp,
+                        compact = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectBuiltInSticker(sticker) }
+                    )
+                }
+
+                // Followed by live Trending Stickers from GIPHY
+                if (liveStickersEnabled) {
+                    item(
+                        key = "hdr_trending_stickers",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        MediaSectionLabel("Trending Stickers")
+                    }
+                    when {
+                        isLoadingRemote && remoteStickers.isEmpty() -> {
+                            item(
+                                key = "loading_trending_stickers",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = SameBeatColors.AuroraCyan,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                        remoteError != null && remoteStickers.isEmpty() -> {
+                            item(
+                                key = "err_trending_stickers",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Text(
+                                    text = "Couldn't load live stickers — built-in stickers still work offline.",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp, horizontal = 8.dp)
+                                )
+                            }
+                        }
+                        remoteStickers.isNotEmpty() -> {
+                            items(
+                                items = remoteStickers,
+                                key = { "remote_trend_${it.id}" }
+                            ) { item ->
+                                RemoteStickerPickerCell(
+                                    item = item,
+                                    imageLoader = imageLoader,
+                                    context = context,
+                                    onClick = { onSelectRemoteSticker(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Non-blank query: live matching GIPHY stickers first, then matching built-in stickers
+                if (liveStickersEnabled) {
+                    item(
+                        key = "hdr_remote_results",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        MediaSectionLabel("GIPHY Stickers")
+                    }
+                    when {
+                        isLoadingRemote && remoteStickers.isEmpty() -> {
+                            item(
+                                key = "loading_search_stickers",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = SameBeatColors.AuroraCyan,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                        remoteError != null && remoteStickers.isEmpty() -> {
+                            item(
+                                key = "err_search_stickers",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Text(
+                                    text = remoteError ?: "Couldn't search live stickers",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp)
+                                )
+                            }
+                        }
+                        remoteStickers.isNotEmpty() -> {
+                            items(
+                                items = remoteStickers,
+                                key = { "remote_search_${it.id}" }
+                            ) { item ->
+                                RemoteStickerPickerCell(
+                                    item = item,
+                                    imageLoader = imageLoader,
+                                    context = context,
+                                    onClick = { onSelectRemoteSticker(item) }
+                                )
+                            }
+                        }
+                        matchingBuiltIn.isNotEmpty() -> {
+                            item(
+                                key = "empty_remote_matches_only_builtin",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Text(
+                                    text = "No live sticker matches",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (matchingBuiltIn.isNotEmpty()) {
+                    item(
+                        key = "hdr_builtin_matches",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        MediaSectionLabel("Built-in Matches")
+                    }
+                    items(
+                        items = matchingBuiltIn,
+                        key = { "builtin_search_${it.id}" }
+                    ) { sticker ->
+                        BuiltInStickerCard(
+                            sticker = sticker,
+                            size = 92.dp,
+                            compact = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectBuiltInSticker(sticker) }
+                        )
+                    }
+                }
+
+                if (!isLoadingRemote && remoteStickers.isEmpty() && matchingBuiltIn.isEmpty() && remoteError == null) {
+                    item(
+                        key = "empty_all_stickers",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No stickers found",
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun RemoteStickerPickerCell(
+    item: ChatMediaItem,
+    imageLoader: ImageLoader,
+    context: android.content.Context,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(88.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SameBeatColors.ElevatedSurface.copy(alpha = 0.36f))
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        SubcomposeAsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(item.previewUrl.ifBlank { item.mediaUrl })
+                .crossfade(true)
+                .build(),
+            imageLoader = imageLoader,
+            contentDescription = item.title.ifBlank { "Sticker" },
+            contentScale = ContentScale.Fit,
+            loading = { FrostedShimmerPlaceholder(Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -336,8 +686,7 @@ private fun InlineGifPicker(
     onSelectGif: (GifItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val configured = gifRepository?.isConfigured == true
-    if (!configured) {
+    if (gifRepository == null || !gifRepository.isConfigured) {
         Box(
             modifier = modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
@@ -382,9 +731,9 @@ private fun InlineGifPicker(
         isLoading = true
         errorText = null
         val result = if (query.isBlank()) {
-            gifRepository!!.fetchTrending(24)
+            gifRepository.fetchTrending(24)
         } else {
-            gifRepository!!.search(query, 24)
+            gifRepository.search(query, 24)
         }
         result.onSuccess { list ->
             gifs = list
@@ -398,55 +747,12 @@ private fun InlineGifPicker(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Search bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(SameBeatColors.ElevatedSurface)
-                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = SameBeatColors.SecondaryText,
-                modifier = Modifier.size(16.dp)
-            )
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search ${gifRepository?.providerLabel.orEmpty()} GIFs...",
-                        color = SameBeatColors.SecondaryText.copy(alpha = 0.7f),
-                        fontSize = 13.sp,
-                        maxLines = 1
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it.take(60) },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 13.sp
-                    ),
-                    cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (query.isNotEmpty()) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Clear GIF search",
-                    tint = SameBeatColors.SecondaryText,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { query = "" }
-                )
-            }
-        }
+        MediaSearchBar(
+            query = query,
+            placeholder = "Search ${gifRepository.providerLabel} GIFs...",
+            clearDescription = "Clear GIF search",
+            onQueryChange = { query = it }
+        )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -577,6 +883,68 @@ fun BuiltInStickerCard(
                 )
             }
         }
+    }
+}
+
+/**
+ * Renders a remote transparent/animated sticker floating directly in chat with zero bubble
+ * background, border, or badge clutter.
+ */
+@Composable
+fun ChatRemoteStickerView(
+    mediaUrl: String,
+    width: Int,
+    height: Int,
+    contentDescription: String,
+    imageLoader: ImageLoader,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val aspect = remember(width, height) {
+        if (width > 0 && height > 0) (width.toFloat() / height.toFloat()).coerceIn(0.65f, 1.6f)
+        else 1f
+    }
+    Box(
+        modifier = modifier
+            .widthIn(min = 104.dp, max = 152.dp)
+            .heightIn(min = 96.dp, max = 152.dp)
+            .aspectRatio(aspect)
+            .background(Color.Transparent),
+        contentAlignment = Alignment.Center
+    ) {
+        SubcomposeAsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(mediaUrl)
+                .crossfade(true)
+                .build(),
+            imageLoader = imageLoader,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            loading = {
+                FrostedShimmerPlaceholder(
+                    Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(18.dp))
+                )
+            },
+            error = {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(SameBeatColors.SurfaceCard.copy(alpha = 0.85f))
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Sticker unavailable",
+                        color = SameBeatColors.SecondaryText,
+                        fontSize = 11.5.sp
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 

@@ -123,6 +123,7 @@ import com.listen.samebeat.data.model.TypingMember
 import com.listen.samebeat.data.remote.BuiltInSticker
 import com.listen.samebeat.data.remote.BuiltInStickerCatalog
 import com.listen.samebeat.data.remote.ChatGifRepository
+import com.listen.samebeat.data.remote.ChatMediaItem
 import com.listen.samebeat.data.remote.GifItem
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.delay
@@ -162,7 +163,8 @@ fun RoomChatView(
     canControlPlayback: Boolean = true,
     gifRepository: ChatGifRepository? = null,
     onSendGif: (GifItem, ChatMessage?) -> Unit = { _, _ -> },
-    onSendSticker: (BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> }
+    onSendSticker: (BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> },
+    onSendRemoteSticker: (ChatMediaItem, ChatMessage?) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -601,6 +603,11 @@ fun RoomChatView(
             },
             onSelectSticker = { sticker ->
                 onSendSticker(sticker, replyingTo)
+                replyingTo = null
+                activeMediaTab = ComposerMediaTab.NONE
+            },
+            onSelectRemoteSticker = { sticker ->
+                onSendRemoteSticker(sticker, replyingTo)
                 replyingTo = null
                 activeMediaTab = ComposerMediaTab.NONE
             },
@@ -1202,7 +1209,6 @@ private fun GroupedChatBubbleItem(
                         horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
                             .combinedClickable(
                                 onClick = {},
                                 onLongClick = onLongPress,
@@ -1225,7 +1231,7 @@ private fun GroupedChatBubbleItem(
                             if (builtIn != null) {
                                 BuiltInStickerCard(sticker = builtIn)
                             } else {
-                                ChatGifMediaView(
+                                ChatRemoteStickerView(
                                     mediaUrl = msg.mediaUrl,
                                     width = msg.mediaWidth.coerceAtLeast(160),
                                     height = msg.mediaHeight.coerceAtLeast(160),

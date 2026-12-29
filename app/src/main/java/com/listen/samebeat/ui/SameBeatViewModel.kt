@@ -1710,6 +1710,27 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         )
     }
 
+    fun sendChatRemoteSticker(
+        sticker: com.listen.samebeat.data.remote.ChatMediaItem,
+        replyTo: com.listen.samebeat.data.model.ChatMessage? = null
+    ) {
+        onChatTypingChanged(false)
+        container.roomSyncRepository.sendChatMessage(
+            text = com.listen.samebeat.data.model.ChatMediaHelper.fallbackTextFor(
+                com.listen.samebeat.data.model.ChatMediaType.STICKER,
+                sticker.title
+            ),
+            user = effectiveChatUser(),
+            replyTo = replyTo,
+            mediaType = com.listen.samebeat.data.model.ChatMediaType.STICKER,
+            mediaUrl = sticker.mediaUrl,
+            previewUrl = sticker.previewUrl,
+            mediaWidth = sticker.width,
+            mediaHeight = sticker.height,
+            onError = { msg -> _snackbarMessage.value = msg }
+        )
+    }
+
     fun retryChatMessage(messageId: String) {
         container.roomSyncRepository.retryChatMessage(
             messageId = messageId,

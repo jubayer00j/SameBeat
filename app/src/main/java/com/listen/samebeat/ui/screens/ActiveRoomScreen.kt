@@ -201,6 +201,7 @@ fun ActiveRoomScreen(
     gifRepository: com.listen.samebeat.data.remote.ChatGifRepository? = null,
     onSendGif: (com.listen.samebeat.data.remote.GifItem, ChatMessage?) -> Unit = { _, _ -> },
     onSendSticker: (com.listen.samebeat.data.remote.BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> },
+    onSendRemoteSticker: (com.listen.samebeat.data.remote.ChatMediaItem, ChatMessage?) -> Unit = { _, _ -> },
     onToggleReaction: (String, String) -> Unit,
     onDeleteChatMessage: (String) -> Unit = {},
     hiddenChatMessageIds: Set<String> = emptySet(),
@@ -454,7 +455,8 @@ fun ActiveRoomScreen(
                         canControlPlayback = true,
                         gifRepository = gifRepository,
                         onSendGif = onSendGif,
-                        onSendSticker = onSendSticker
+                        onSendSticker = onSendSticker,
+                        onSendRemoteSticker = onSendRemoteSticker
                     )
                 }
 

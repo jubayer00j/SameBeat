@@ -43,7 +43,11 @@ fun resolveOptionalSecret(key: String): String {
     val raw = System.getenv(key)?.takeIf { it.isNotBlank() }
         ?: localProps.getProperty(key)?.takeIf { it.isNotBlank() }
         ?: ""
-    return raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    return raw.trim()
+        .replace("\r", "")
+        .replace("\n", "")
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
 }
 val giphyApiKey = resolveOptionalSecret("GIPHY_API_KEY")
 val tenorApiKey = resolveOptionalSecret("TENOR_API_KEY")
