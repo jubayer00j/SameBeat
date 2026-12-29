@@ -3988,5 +3988,192 @@ class SameBeatCoreTest {
         assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify(""))
         assertEquals(com.listen.samebeat.data.model.EmojiMessageSize.NORMAL, helper.classify("   \n\t  "))
     }
+
+    @Test
+    fun chatMediaHelper_serializesParsesGifsStickersAndPreservesLegacyMessages() {
+        val helper = com.listen.samebeat.data.model.ChatMediaHelper
+        val mediaType = com.listen.samebeat.data.model.ChatMediaType
+
+        // Legacy text message without mediaType parses cleanly as TEXT
+        val legacyMsg = helper.fromRawMap(
+            id = "m_old",
+            raw = mapOf(
+                "senderUid" to "u1",
+                "senderName" to "Alex",
+                "text" to "hello room",
+                "timestampMs" to 1_700_000_000L
+            )
+        )
+        assertNotNull(legacyMsg)
+        assertEquals(mediaType.TEXT, legacyMsg!!.mediaType)
+        assertEquals("", legacyMsg.mediaUrl)
+        assertFalse(legacyMsg.isMediaOnly)
+        assertTrue(helper.toFirebaseMediaFields(legacyMsg).isEmpty())
+
+        // GIF message round-trip
+        val gifMsg = com.listen.samebeat.data.model.ChatMessage(
+            id = "m_gif",
+            senderUid = "u1",
+            senderName = "Alex",
+            text = "Sent a GIF",
+            timestampMs = 1_700_000_100L,
+            mediaType = mediaType.GIF,
+            mediaUrl = "https://media.giphy.com/media/abc123/200w.gif",
+            previewUrl = "https://media.giphy.com/media/abc123/100w.gif",
+            mediaWidth = 200,
+            mediaHeight = 150
+        )
+        val serializedGif = helper.toFirebaseMediaFields(gifMsg)
+        assertEquals(mediaType.GIF, serializedGif["mediaType"])
+        assertEquals("https://media.giphy.com/media/abc123/200w.gif", serializedGif["mediaUrl"])
+        assertEquals(200, serializedGif["mediaWidth"])
+        assertEquals(150, serializedGif["mediaHeight"])
+
+        val parsedGif = helper.fromRawMap(
+            id = "m_gif",
+            raw = mapOf(
+                "senderUid" to "u1",
+                "senderName" to "Alex",
+                "text" to "Sent a GIF",
+                "timestampMs" to 1_700_000_100L
+            ) + serializedGif
+        )
+        assertNotNull(parsedGif)
+        assertTrue(parsedGif!!.isGif)
+        assertTrue(parsedGif.isMediaOnly)
+        assertEquals(200, parsedGif.mediaWidth)
+        assertFalse(com.listen.samebeat.data.model.ChatPermissions.canEdit(parsedGif, "u1"))
+        assertTrue(com.listen.samebeat.data.model.ChatPermissions.canDeleteForEveryone(parsedGif, "u1"))
+        assertTrue(com.listen.samebeat.data.model.ChatPermissions.canDeleteForMe(parsedGif))
+
+        // Built-in offline sticker round-trip
+        val sticker = com.listen.samebeat.data.remote.BuiltInStickerCatalog.ALL.first()
+        val stickerMsg = com.listen.samebeat.data.model.ChatMessage(
+            id = "m_stk",
+            senderUid = "u1",
+            senderName = "Alex",
+            text = sticker.title,
+            timestampMs = 1_700_000_200L,
+            mediaType = mediaType.STICKER,
+            mediaUrl = sticker.uri
+        )
+        assertTrue(stickerMsg.isSticker)
+        assertEquals(sticker, com.listen.samebeat.data.remote.BuiltInStickerCatalog.findByUri(sticker.uri))
+        assertTrue(helper.isValidMediaUrl(mediaType.STICKER, sticker.uri))
+
+        // Unsafe / non-HTTPS GIF URLs rejected safely
+        assertFalse(helper.isValidMediaUrl(mediaType.GIF, "http://insecure.example/a.gif"))
+        assertFalse(helper.isValidMediaUrl(mediaType.GIF, "javascript:alert(1)"))
+        assertFalse(helper.isValidMediaUrl(mediaType.GIF, "https://example.com/with space.gif"))
+        assertFalse(helper.isValidMediaUrl(mediaType.STICKER, "sticker://UPPER-INVALID!"))
+
+        // Giphy & Tenor JSON parsers handle valid payloads and reject malformed payloads safely
+        val giphyJson = """
+            {"data":[{"id":"g1","title":"Dance","images":{"fixed_width":{"url":"https://media.giphy.com/g1.gif","width":"200","height":"120"},"fixed_width_small":{"url":"https://media.giphy.com/g1s.gif"}}}]}
+        """.trimIndent()
+        val giphyParsed = com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyResponse(giphyJson)
+        assertEquals(1, giphyParsed.size)
+        assertEquals("https://media.giphy.com/g1.gif", giphyParsed[0].mediaUrl)
+        assertEquals(200, giphyParsed[0].width)
+
+        val tenorJson = """
+            {"results":[{"id":"t1","content_description":"Vibe","media_formats":{"tinygif":{"url":"https://media.tenor.com/t1.gif","dims":[220,160]}}}]}
+        """.trimIndent()
+        val tenorParsed = com.listen.samebeat.data.remote.ChatGifRepository.parseTenorResponse(tenorJson)
+        assertEquals(1, tenorParsed.size)
+        assertEquals("https://media.tenor.com/t1.gif", tenorParsed[0].mediaUrl)
+        assertEquals(160, tenorParsed[0].height)
+        assertTrue(com.listen.samebeat.data.remote.ChatGifRepository.parseGiphyResponse("not-json").isEmpty())
+    }
+
+    @Test
+    fun deviceExportHelper_sanitizesFilenamesAndResolvesMimeTypes() {
+        val helper = com.listen.samebeat.data.download.DeviceExportHelper
+
+        // Standard Artist - Title
+        assertEquals(
+            "The Weeknd - Blinding Lights.m4a",
+            helper.sanitizeFilename("The Weeknd", "Blinding Lights", "m4a")
+        )
+
+        // Illegal filesystem characters stripped & whitespace collapsed
+        assertEquals(
+            "A R Rahman - Kun Faya Kun Live.m4a",
+            helper.sanitizeFilename("A:R/Rahman*", "Kun? \"Faya\" <Kun> | Live...", "m4a")
+        )
+
+        // Unknown / blank / YouTube Music artist falls back to title-only
+        assertEquals(
+            "Midnight City.webm",
+            helper.sanitizeFilename("YouTube Music", "Midnight City", "webm")
+        )
+        assertEquals(
+            "SameBeat Track.m4a",
+            helper.sanitizeFilename("", "///:::***", "m4a")
+        )
+
+        // Very long titles capped safely
+        val longName = helper.sanitizeFilename("Very Long Artist Name", "A".repeat(150), "m4a")
+        assertTrue(longName.endsWith(".m4a"))
+        assertTrue(longName.length <= 105)
+
+        // MIME mapping
+        assertEquals("audio/mp4", helper.mimeTypeForExtension("m4a"))
+        assertEquals("audio/webm", helper.mimeTypeForExtension("webm"))
+
+        // Reuses completed offline download container when readable
+        val track = com.listen.samebeat.data.model.Track(
+            id = "v123",
+            title = "Heat Waves",
+            artist = "Glass Animals"
+        )
+        val completedWebm = com.listen.samebeat.data.local.DownloadedTrackEntity(
+            videoId = "v123",
+            title = "Heat Waves",
+            artist = "Glass Animals",
+            artworkUrl = "",
+            durationMs = 238_000L,
+            localPath = "/tmp/v123.webm",
+            storageType = com.listen.samebeat.data.model.DownloadStorageType.INTERNAL.name,
+            sizeBytes = 4_200_000L,
+            status = com.listen.samebeat.data.download.DownloadStatus.COMPLETED,
+            progress = 100,
+            mimeType = "audio/webm",
+            downloadedAt = 1_700_000_000L
+        )
+        val spec = helper.buildExportSpec(track, completedWebm, fileReadable = true)
+        assertEquals("Glass Animals - Heat Waves.webm", spec.suggestedFilename)
+        assertEquals("audio/webm", spec.mimeType)
+    }
+
+    @Test
+    fun leaveRoomAndDownloadDeleteConfirmHelpers_enforceConfirmationDialogs() {
+        val leaveHelper = com.listen.samebeat.data.model.LeaveRoomConfirmHelper
+        assertFalse(leaveHelper.shouldConfirmBeforeLeaving(null))
+        assertFalse(leaveHelper.shouldConfirmBeforeLeaving(""))
+        assertTrue(leaveHelper.shouldConfirmBeforeLeaving("SB-7K2M9"))
+
+        val withTrack = leaveHelper.buildDialogConfig("SB-7K2M9", "Blinding Lights")
+        assertTrue(withTrack.showContinueSolo)
+        assertTrue(withTrack.message.contains("Blinding Lights"))
+        assertEquals("Continue solo", withTrack.continueSoloLabel)
+        assertEquals("Pause & leave", withTrack.leaveLabel)
+        assertEquals("Cancel", withTrack.cancelLabel)
+
+        val noTrack = leaveHelper.buildDialogConfig("SB-7K2M9", null)
+        assertFalse(noTrack.showContinueSolo)
+        assertTrue(noTrack.message.contains("SB-7K2M9"))
+
+        val deleteHelper = com.listen.samebeat.data.model.DownloadDeleteConfirmHelper
+        val withSize = deleteHelper.buildDialogConfig("Heat Waves", 4_500_000L)
+        assertTrue(withSize.message.contains("Heat Waves"))
+        assertTrue(withSize.message.contains("MB"))
+        assertEquals("Delete", withSize.confirmLabel)
+        assertEquals("Cancel", withSize.cancelLabel)
+
+        val unknownSize = deleteHelper.buildDialogConfig("Heat Waves", 0L)
+        assertTrue(unknownSize.message.contains("Heat Waves"))
+        assertFalse(unknownSize.message.contains("0 B"))
+    }
 }
 
