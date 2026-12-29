@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -1160,7 +1161,7 @@ private fun QueueTrackRow(
                     DropdownMenuItem(
                         leadingIcon = {
                             Icon(
-                                imageVector = androidx.compose.material.icons.rounded.SaveAlt,
+                                imageVector = Icons.Rounded.SaveAlt,
                                 contentDescription = null,
                                 tint = SameBeatColors.AuroraEmerald,
                                 modifier = Modifier.size(18.dp)
@@ -2083,7 +2084,7 @@ private fun DiscoverTabContent(
                 }
                 if (onSaveToDevice != null) {
                     SongOptionActionRow(
-                        icon = androidx.compose.material.icons.rounded.SaveAlt,
+                        icon = Icons.Rounded.SaveAlt,
                         label = "Save to device",
                         accent = SameBeatColors.AuroraEmerald,
                         onClick = {
@@ -2582,7 +2583,7 @@ private fun RoomLibraryTabContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = androidx.compose.material.icons.rounded.SaveAlt,
+                            imageVector = Icons.Rounded.SaveAlt,
                             contentDescription = null,
                             tint = SameBeatColors.AuroraEmerald,
                             modifier = Modifier.size(18.dp)

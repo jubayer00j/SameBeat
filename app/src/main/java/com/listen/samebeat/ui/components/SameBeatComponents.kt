@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -701,13 +703,13 @@ fun AuroraNowPlayingCard(
                             modifier = Modifier.size(18.dp)
                         )
                         isDownloaded -> Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Rounded.Check,
+                            imageVector = Icons.Rounded.Check,
                             contentDescription = "Downloaded offline",
                             tint = SameBeatColors.AuroraEmerald,
                             modifier = Modifier.size(20.dp)
                         )
                         else -> Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Rounded.Download,
+                            imageVector = Icons.Rounded.Download,
                             contentDescription = "Download offline",
                             tint = if (track != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
                             modifier = Modifier.size(20.dp)

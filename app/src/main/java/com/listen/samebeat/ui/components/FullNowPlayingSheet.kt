@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -810,7 +811,7 @@ fun NowPlayingOverflowMenuButton(
                     DropdownMenuItem(
                         leadingIcon = {
                             Icon(
-                                imageVector = androidx.compose.material.icons.rounded.SaveAlt,
+                                imageVector = Icons.Rounded.SaveAlt,
                                 contentDescription = null,
                                 tint = SameBeatColors.AuroraEmerald,
                                 modifier = Modifier.size(18.dp)

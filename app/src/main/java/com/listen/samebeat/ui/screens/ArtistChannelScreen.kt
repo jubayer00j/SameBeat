@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
@@ -697,7 +698,7 @@ fun ArtistChannelScreen(
                     }
                     if (onSaveToDevice != null) {
                         ArtistOptionActionRow(
-                            icon = androidx.compose.material.icons.rounded.SaveAlt,
+                            icon = Icons.Rounded.SaveAlt,
                             label = "Save to device",
                             accent = SameBeatColors.AuroraEmerald,
                             onClick = {

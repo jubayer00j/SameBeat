@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -656,7 +657,7 @@ fun SoloMainShellScreen(
                     }
                     if (onSaveToDevice != null) {
                         SoloTrackOptionRow(
-                            icon = androidx.compose.material.icons.rounded.SaveAlt,
+                            icon = Icons.Rounded.SaveAlt,
                             label = "Save to device",
                             tint = SameBeatColors.AuroraEmerald
                         ) {
