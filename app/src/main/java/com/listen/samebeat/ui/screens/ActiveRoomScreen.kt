@@ -355,6 +355,8 @@ fun ActiveRoomScreen(
                         onOpenArtist = onOpenArtist,
                         onShareToChat = onShareTrackToChat,
                         onSaveToDevice = onSaveToDevice,
+                        onDownloadTrack = onDownloadTrack,
+                        onRemoveDownload = onRemoveDownload,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds
                     )
@@ -695,6 +697,8 @@ private fun QueueTabContent(
     onOpenArtist: (Track) -> Unit = {},
     onShareToChat: ((Track) -> Unit)? = null,
     onSaveToDevice: ((Track) -> Unit)? = null,
+    onDownloadTrack: (Track) -> Unit = {},
+    onRemoveDownload: (Track) -> Unit = {},
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet()
 ) {
@@ -742,7 +746,9 @@ private fun QueueTabContent(
                 onToggleLike = onToggleSongLike,
                 onArtistClick = onOpenArtist,
                 isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
-                isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds
+                isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveDownload = onRemoveDownload
             )
             Spacer(modifier = Modifier.height(12.dp))
         }

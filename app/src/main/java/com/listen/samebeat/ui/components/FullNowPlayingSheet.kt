@@ -265,7 +265,9 @@ fun FullNowPlayingScreen(
                     onToggleLike = onToggleSongLike,
                     onArtistClick = onOpenArtist,
                     isDownloaded = currentTrack != null && currentTrack.id in completedDownloadIds,
-                    isDownloading = currentTrack != null && currentTrack.id in downloadingIds
+                    isDownloading = currentTrack != null && currentTrack.id in downloadingIds,
+                    onDownloadTrack = onDownloadTrack,
+                    onRemoveDownload = onRemoveDownload
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             }

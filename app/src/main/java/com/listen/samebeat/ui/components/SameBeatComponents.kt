@@ -265,9 +265,12 @@ fun AuroraNowPlayingCard(
     onArtistClick: ((Track) -> Unit)? = null,
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false,
+    onDownloadTrack: ((Track) -> Unit)? = null,
+    onRemoveDownload: ((Track) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showDeleteDownloadConfirm by remember(track?.id) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -658,28 +661,58 @@ fun AuroraNowPlayingCard(
                     }
                 }
 
+                // App Offline Download button (replaces Lyrics button since 3-line lyrics strip is directly below)
+                val downloadEnabled = track != null && !isDownloading &&
+                    ((isDownloaded && onRemoveDownload != null) || (!isDownloaded && onDownloadTrack != null))
                 Box(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(
-                            if (track != null) SameBeatColors.ElevatedSurface.copy(alpha = 0.85f)
-                            else Color.Transparent
+                            when {
+                                track == null -> Color.Transparent
+                                isDownloaded -> SameBeatColors.AuroraEmerald.copy(alpha = 0.16f)
+                                else -> SameBeatColors.ElevatedSurface.copy(alpha = 0.85f)
+                            }
                         )
                         .border(
                             width = 1.dp,
-                            color = if (track != null) SameBeatColors.CyanBorder else SameBeatColors.BorderSubtle.copy(alpha = 0.4f),
+                            color = when {
+                                track == null -> SameBeatColors.BorderSubtle.copy(alpha = 0.4f)
+                                isDownloaded -> SameBeatColors.AuroraEmerald.copy(alpha = 0.65f)
+                                else -> SameBeatColors.CyanBorder
+                            },
                             shape = CircleShape
                         )
-                        .clickable(enabled = track != null, onClick = onOpenLyrics),
+                        .clickable(enabled = downloadEnabled) {
+                            val current = track ?: return@clickable
+                            if (isDownloaded) {
+                                showDeleteDownloadConfirm = true
+                            } else {
+                                onDownloadTrack?.invoke(current)
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = "Lyrics",
-                        tint = if (track != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
-                        modifier = Modifier.size(20.dp)
-                    )
+                    when {
+                        isDownloading -> androidx.compose.material3.CircularProgressIndicator(
+                            color = SameBeatColors.AuroraCyan,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        isDownloaded -> Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Check,
+                            contentDescription = "Downloaded offline",
+                            tint = SameBeatColors.AuroraEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        else -> Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Download,
+                            contentDescription = "Download offline",
+                            tint = if (track != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -717,6 +750,43 @@ fun AuroraNowPlayingCard(
                 }
             }
         }
+    }
+
+    if (showDeleteDownloadConfirm && track != null) {
+        val config = com.listen.samebeat.data.model.DownloadDeleteConfirmHelper.buildDialogConfig(
+            trackTitle = track.title,
+            sizeBytes = 0L
+        )
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDeleteDownloadConfirm = false },
+            containerColor = SameBeatColors.SurfaceCard,
+            titleContentColor = SameBeatColors.PrimaryText,
+            textContentColor = SameBeatColors.SecondaryText,
+            title = {
+                ForceDarkDialogSystemBars()
+                Text(config.title, fontWeight = FontWeight.Bold)
+            },
+            text = { Text(config.message) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showDeleteDownloadConfirm = false
+                        onRemoveDownload?.invoke(track)
+                    }
+                ) {
+                    Text(
+                        text = config.confirmLabel,
+                        color = SameBeatColors.DangerCoral,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showDeleteDownloadConfirm = false }) {
+                    Text(config.cancelLabel, color = SameBeatColors.SecondaryText)
+                }
+            }
+        )
     }
 }
 
