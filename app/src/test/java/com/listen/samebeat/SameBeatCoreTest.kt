@@ -4320,5 +4320,112 @@ class SameBeatCoreTest {
         assertTrue(item.isBuiltIn)
         assertTrue(item.mediaUrl.startsWith("sticker://"))
     }
+
+    @Test
+    fun offlineDownloadChunkHelper_partitionsRangesPlansSequentialMergeAndDecidesFallbacks() {
+        val helper = com.listen.samebeat.data.download.OfflineDownloadChunkHelper
+        assertEquals(64 * 1024, helper.IO_BUFFER_SIZE_BYTES)
+        assertEquals(3, helper.DEFAULT_PARALLEL_WORKERS)
+
+        // Exact partitioning for a ~3.5 MB song (3,670,016 bytes) -> 4 contiguous 1 MB-capped chunks
+        val total = 3L * 1024L * 1024L + 512L * 1024L
+        val chunks = helper.partitionRanges(total, helper.DEFAULT_CHUNK_SIZE_BYTES)
+        assertEquals(4, chunks.size)
+        assertEquals(0L, chunks[0].startByte)
+        assertEquals(1_048_575L, chunks[0].endByte)
+        assertEquals(1_048_576L, chunks[1].startByte)
+        assertEquals(2_097_151L, chunks[1].endByte)
+        assertEquals(2_097_152L, chunks[2].startByte)
+        assertEquals(3_145_727L, chunks[2].endByte)
+        assertEquals(3_145_728L, chunks[3].startByte)
+        assertEquals(total - 1L, chunks[3].endByte)
+        assertEquals(total, chunks.sumOf { it.expectedLength })
+        for (i in 1 until chunks.size) {
+            assertEquals(chunks[i - 1].endByte + 1L, chunks[i].startByte)
+        }
+
+        // Edge cases
+        assertTrue(helper.partitionRanges(0L).isEmpty())
+        assertTrue(helper.partitionRanges(-10L).isEmpty())
+        assertEquals(1, helper.partitionRanges(42L).size)
+        assertEquals(41L, helper.partitionRanges(42L).first().endByte)
+
+        // Oversized desired chunk size clamped safely to GoogleVideoChunkHelper.MAX_CHUNK_SIZE_BYTES (1 MB)
+        val clamped = helper.partitionRanges(2_500_000L, chunkSizeBytes = 5_000_000L)
+        assertEquals(3, clamped.size)
+        assertEquals(com.listen.samebeat.playback.GoogleVideoChunkHelper.MAX_CHUNK_SIZE_BYTES, clamped[0].expectedLength)
+
+        // Ranged chunk eligibility: non-VISIONOS googlevideo with known clen -> true; VISIONOS / unknown / non-gv -> false
+        val androidVrUrl = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=9999&itag=140&c=ANDROID_VR&clen=3670016"
+        val visionOsUrl = "https://rr1---sn-abcd.googlevideo.com/videoplayback?expire=9999&itag=140&c=VISIONOS&clen=3670016"
+        val nonGvUrl = "https://cdn.example.com/audio.mp3"
+        assertTrue(helper.shouldUseRangedChunks(androidVrUrl, helper.resolveTotalContentLength(androidVrUrl)))
+        assertFalse(helper.shouldUseRangedChunks(visionOsUrl, helper.resolveTotalContentLength(visionOsUrl)))
+        assertFalse(helper.shouldUseRangedChunks(androidVrUrl, -1L))
+        assertFalse(helper.shouldUseRangedChunks(nonGvUrl, 3_670_016L))
+
+        // Content-Range parsing & progress clamping
+        assertEquals(3_456_789L, helper.parseContentRangeTotal("bytes 0-1048575/3456789"))
+        assertEquals(-1L, helper.parseContentRangeTotal("bytes 0-1048575/*"))
+        assertEquals(-1L, helper.parseContentRangeTotal(null))
+        assertEquals(0, helper.computeProgressPct(0L, total))
+        assertEquals(50, helper.computeProgressPct(total / 2L, total))
+        assertEquals(99, helper.computeProgressPct(total, total))
+
+        // Fallback policy for HTTP 403 / 416 / VISIONOS / 500
+        assertEquals(
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.DownloadFallbackAction.SINGLE_REQUEST_FALLBACK,
+            helper.decideFallbackOnChunkHttpError(403, isVisionOs = false, chunkIndex = 1)
+        )
+        assertEquals(
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.DownloadFallbackAction.SINGLE_REQUEST_FALLBACK,
+            helper.decideFallbackOnChunkHttpError(416, isVisionOs = false, chunkIndex = 0)
+        )
+        assertEquals(
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.DownloadFallbackAction.SINGLE_REQUEST_FALLBACK,
+            helper.decideFallbackOnChunkHttpError(400, isVisionOs = true, chunkIndex = 1)
+        )
+        assertEquals(
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.DownloadFallbackAction.FAIL,
+            helper.decideFallbackOnChunkHttpError(500, isVisionOs = false, chunkIndex = 0)
+        )
+
+        // Sequential SimpleCache span merge planner (unordered + overlapping spans vs gap)
+        val overlappingSpans = listOf(
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.CacheSpanSlice(1000L, 1000L, "p2"),
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.CacheSpanSlice(0L, 1200L, "p1"),
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.CacheSpanSlice(2000L, 600L, "p3")
+        )
+        val plan = helper.selectContiguousCacheSpans(overlappingSpans, totalLength = 2500L)
+        assertNotNull(plan)
+        assertEquals(listOf("p1", "p2", "p3"), plan!!.map { it.tag })
+        assertEquals(0L, plan[0].skipBytes)
+        assertEquals(1200L, plan[0].copyBytes)
+        assertEquals(200L, plan[1].skipBytes)
+        assertEquals(800L, plan[1].copyBytes)
+        assertEquals(0L, plan[2].skipBytes)
+        assertEquals(500L, plan[2].copyBytes)
+        assertEquals(2500L, plan.sumOf { it.copyBytes })
+
+        val gappedSpans = listOf(
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.CacheSpanSlice(0L, 500L, "p1"),
+            com.listen.samebeat.data.download.OfflineDownloadChunkHelper.CacheSpanSlice(600L, 400L, "p2")
+        )
+        assertNull(helper.selectContiguousCacheSpans(gappedSpans, totalLength = 1000L))
+        assertTrue(helper.isCompleteCacheEntry(2500L, 2500L))
+        assertFalse(helper.isCompleteCacheEntry(1024L, 2500L))
+
+        // Container MIME sniffing from magic bytes + URL hints
+        val mp4Header = byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+        val webmHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())
+        val oggHeader = byteArrayOf('O'.code.toByte(), 'g'.code.toByte(), 'g'.code.toByte(), 'S'.code.toByte())
+        val id3Header = byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte())
+        assertEquals("audio/mp4", helper.detectAudioMimeFromHeader(mp4Header))
+        assertEquals("audio/webm", helper.detectAudioMimeFromHeader(webmHeader))
+        assertEquals("audio/ogg", helper.detectAudioMimeFromHeader(oggHeader))
+        assertEquals("audio/mpeg", helper.detectAudioMimeFromHeader(id3Header))
+        assertEquals("audio/webm", helper.detectAudioMimeFromHeader(ByteArray(0), "https://rr.googlevideo.com/videoplayback?itag=251"))
+        assertEquals("audio/mp4", helper.detectAudioMimeFromHeader(ByteArray(0), "https://rr.googlevideo.com/videoplayback?itag=140"))
+    }
 }
 
