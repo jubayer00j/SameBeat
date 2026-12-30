@@ -34,6 +34,21 @@ object PlaybackHttpClient {
             .followSslRedirects(true)
             .build()
     }
+
+    /**
+     * Shares [shared]'s dispatcher (zero extra thread pools) while forcing a fresh HTTP/1.1
+     * socket with no pooled connection reuse, bypassing stale HTTP/2 streams on cold-start 403s.
+     */
+    val freshHttp1Client: OkHttpClient by lazy {
+        shared.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+            .build()
+    }
+
+    fun evictAllConnections() {
+        runCatching { shared.connectionPool.evictAll() }
+    }
 }
 
 /**
@@ -482,9 +497,12 @@ class ChunkedRangeHttpDataSource(
     private val streamMimeType: String = "",
     private val onChunkError: ((ChunkErrorDetails) -> Unit)? = null,
     private val baseUserAgent: String = StreamSource.DEFAULT_STREAM_USER_AGENT,
-    private val baseRequestHeaders: Map<String, String> = emptyMap()
+    private val baseRequestHeaders: Map<String, String> = emptyMap(),
+    private val freshConnectionUpstreamFactory: (() -> DataSource)? = null
 ) : DataSource {
 
+    private var activeUpstream: DataSource = upstream
+    private val transferListeners = mutableListOf<TransferListener>()
     private var rootSpec: DataSpec? = null
     private var nextPosition: Long = 0L
     private var remainingRequested: Long = C.LENGTH_UNSET.toLong()
@@ -493,6 +511,15 @@ class ChunkedRangeHttpDataSource(
     private var chunkedModeEnabled: Boolean = true
     private var isGoogleVideoStream: Boolean = false
     private var isOpen: Boolean = false
+
+    private fun switchToFreshUpstream(): DataSource? {
+        val factory = freshConnectionUpstreamFactory ?: return null
+        val fresh = factory.invoke()
+        transferListeners.forEach { fresh.addTransferListener(it) }
+        closeUpstreamOnly()
+        activeUpstream = fresh
+        return fresh
+    }
 
     private fun mergedHeaders(spec: DataSpec): Map<String, String> {
         if (baseRequestHeaders.isEmpty()) return spec.httpRequestHeaders
@@ -504,12 +531,14 @@ class ChunkedRangeHttpDataSource(
     }
 
     override fun addTransferListener(transferListener: TransferListener) {
+        transferListeners.add(transferListener)
         upstream.addTransferListener(transferListener)
     }
 
     @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
         closeQuietly()
+        activeUpstream = upstream
         rootSpec = dataSpec
         nextPosition = dataSpec.position.coerceAtLeast(0L)
         remainingRequested = dataSpec.length
@@ -551,59 +580,104 @@ class ChunkedRangeHttpDataSource(
                 .build()
             var activeUrl = primaryPrepared.url
             val openedLen = try {
-                upstream.open(singleSpec)
+                activeUpstream.open(singleSpec)
             } catch (e: IOException) {
                 val httpStatus = extractHttpStatusCode(e)
-                val fallbackUrl = if (httpStatus == 403) {
-                    GoogleVideoChunkHelper.buildSingleFullTrackFallbackUrl(
-                        originalUrl = urlString,
-                        failedUrl = primaryPrepared.url,
-                        contentLength = totalContentLength
-                    )
-                } else {
-                    null
+                var freshConnAttempted = false
+                var freshConnErr: IOException? = null
+                var recoveredLen: Long? = null
+                if (httpStatus == 403 && freshConnectionUpstreamFactory != null) {
+                    freshConnAttempted = true
+                    PlaybackHttpClient.evictAllConnections()
+                    val freshUpstream = switchToFreshUpstream()
+                    if (freshUpstream != null) {
+                        val freshHeaders = LinkedHashMap<String, String>(primaryPrepared.headers.size + 1).apply {
+                            putAll(primaryPrepared.headers)
+                            put("Connection", "close")
+                        }
+                        val freshSpec = singleSpec.buildUpon()
+                            .setHttpRequestHeaders(freshHeaders)
+                            .build()
+                        try {
+                            recoveredLen = freshUpstream.open(freshSpec)
+                            runCatching {
+                                val cParam = GoogleVideoChunkHelper.extractQueryParam(urlString, "c").orEmpty()
+                                val itag = GoogleVideoChunkHelper.extractQueryParam(urlString, "itag").orEmpty()
+                                Log.i(
+                                    TAG,
+                                    "[SameBeatChunkedDS] Recovered byte-0 HTTP 403 via fresh HTTP/1.1 connection " +
+                                        "client=$streamClientLabel c=$cParam itag=$itag"
+                                )
+                            }
+                        } catch (retryErr: IOException) {
+                            freshConnErr = retryErr
+                        }
+                    }
                 }
-                if (fallbackUrl != null) {
-                    closeUpstreamOnly()
-                    val fallbackHasRange = GoogleVideoChunkHelper.extractQueryParam(fallbackUrl, "range") != null &&
-                        totalContentLength > 0L
-                    val fallbackPrepared = GoogleVideoChunkHelper.prepareStreamRequest(
-                        url = urlString,
-                        fallbackUserAgent = baseUserAgent,
-                        rawHeaders = rawHeaders,
-                        useQueryRange = fallbackHasRange,
-                        rangeStartByte = if (fallbackHasRange) 0L else null,
-                        rangeEndByte = if (fallbackHasRange) totalContentLength - 1L else null
-                    )
-                    val fallbackSpec = dataSpec.buildUpon()
-                        .setUri(Uri.parse(fallbackPrepared.url))
-                        .setHttpRequestHeaders(fallbackPrepared.headers)
-                        .setPosition(0L)
-                        .setLength(C.LENGTH_UNSET.toLong())
-                        .setKey(null)
-                        .build()
-                    try {
-                        activeUrl = fallbackPrepared.url
-                        upstream.open(fallbackSpec)
-                    } catch (fallbackErr: IOException) {
+                if (recoveredLen != null) {
+                    recoveredLen
+                } else {
+                    val effectiveErr = freshConnErr ?: e
+                    val effectiveStatus = extractHttpStatusCode(effectiveErr)
+                    val fallbackUrl = if (effectiveStatus == 403) {
+                        GoogleVideoChunkHelper.buildSingleFullTrackFallbackUrl(
+                            originalUrl = urlString,
+                            failedUrl = primaryPrepared.url,
+                            contentLength = totalContentLength
+                        )
+                    } else {
+                        null
+                    }
+                    if (fallbackUrl != null) {
+                        closeUpstreamOnly()
+                        val fallbackHasRange = GoogleVideoChunkHelper.extractQueryParam(fallbackUrl, "range") != null &&
+                            totalContentLength > 0L
+                        val fallbackPrepared = GoogleVideoChunkHelper.prepareStreamRequest(
+                            url = urlString,
+                            fallbackUserAgent = baseUserAgent,
+                            rawHeaders = rawHeaders,
+                            useQueryRange = fallbackHasRange,
+                            rangeStartByte = if (fallbackHasRange) 0L else null,
+                            rangeEndByte = if (fallbackHasRange) totalContentLength - 1L else null
+                        )
+                        val fallbackHeaders = if (freshConnAttempted) {
+                            LinkedHashMap<String, String>(fallbackPrepared.headers.size + 1).apply {
+                                putAll(fallbackPrepared.headers)
+                                put("Connection", "close")
+                            }
+                        } else {
+                            fallbackPrepared.headers
+                        }
+                        val fallbackSpec = dataSpec.buildUpon()
+                            .setUri(Uri.parse(fallbackPrepared.url))
+                            .setHttpRequestHeaders(fallbackHeaders)
+                            .setPosition(0L)
+                            .setLength(C.LENGTH_UNSET.toLong())
+                            .setKey(null)
+                            .build()
+                        try {
+                            activeUrl = fallbackPrepared.url
+                            activeUpstream.open(fallbackSpec)
+                        } catch (fallbackErr: IOException) {
+                            val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
+                            reportChunkFailure(
+                                url = urlString,
+                                startByte = 0L,
+                                endByte = endByte,
+                                exception = fallbackErr
+                            )
+                            throw fallbackErr
+                        }
+                    } else {
                         val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
                         reportChunkFailure(
                             url = urlString,
                             startByte = 0L,
                             endByte = endByte,
-                            exception = fallbackErr
+                            exception = effectiveErr
                         )
-                        throw fallbackErr
+                        throw effectiveErr
                     }
-                } else {
-                    val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
-                    reportChunkFailure(
-                        url = urlString,
-                        startByte = 0L,
-                        endByte = endByte,
-                        exception = e
-                    )
-                    throw e
                 }
             }
             isOpen = true
@@ -652,7 +726,7 @@ class ChunkedRangeHttpDataSource(
                 .setKey(null)
                 .build()
             val openedLen = try {
-                upstream.open(seekSpec)
+                activeUpstream.open(seekSpec)
             } catch (e: IOException) {
                 reportChunkFailure(
                     url = urlString,
@@ -682,7 +756,7 @@ class ChunkedRangeHttpDataSource(
             } else {
                 dataSpec
             }
-            val len = upstream.open(sanitizedSpec)
+            val len = activeUpstream.open(sanitizedSpec)
             isOpen = true
             return len
         }
@@ -702,7 +776,7 @@ class ChunkedRangeHttpDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (!chunkedModeEnabled) {
-            return upstream.read(buffer, offset, length)
+            return activeUpstream.read(buffer, offset, length)
         }
         if (remainingRequested == 0L) return C.RESULT_END_OF_INPUT
 
@@ -722,7 +796,7 @@ class ChunkedRangeHttpDataSource(
                 length
             }
 
-            val bytesRead = upstream.read(buffer, offset, maxToRead)
+            val bytesRead = activeUpstream.read(buffer, offset, maxToRead)
             if (bytesRead == C.RESULT_END_OF_INPUT) {
                 // Chunk completed cleanly; advance to next chunk if more content remains
                 currentChunkRemaining = 0L
@@ -745,16 +819,16 @@ class ChunkedRangeHttpDataSource(
         }
     }
 
-    override fun getUri(): Uri? = upstream.uri ?: rootSpec?.uri
+    override fun getUri(): Uri? = activeUpstream.uri ?: rootSpec?.uri
 
-    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+    override fun getResponseHeaders(): Map<String, List<String>> = activeUpstream.responseHeaders
 
     @Throws(IOException::class)
     override fun close() {
         isOpen = false
         rootSpec = null
         currentChunkRemaining = 0L
-        upstream.close()
+        activeUpstream.close()
     }
 
     private fun shouldChunk(dataSpec: DataSpec, isGoogleVideo: Boolean): Boolean {
@@ -824,7 +898,7 @@ class ChunkedRangeHttpDataSource(
         }
 
         val openedLen = try {
-            upstream.open(chunkSpec)
+            activeUpstream.open(chunkSpec)
         } catch (e: IOException) {
             reportChunkFailure(
                 url = baseUrl,
@@ -837,7 +911,7 @@ class ChunkedRangeHttpDataSource(
 
         if (!isGoogleVideoStream) {
             // Discover total stream length from HTTP 206 Content-Range header (e.g. "bytes 0-524287/9450120")
-            val parsedTotal = parseTotalLengthFromHeaders(upstream.responseHeaders)
+            val parsedTotal = parseTotalLengthFromHeaders(activeUpstream.responseHeaders)
             if (parsedTotal != C.LENGTH_UNSET.toLong()) {
                 totalContentLength = parsedTotal
             } else if (isInitialOpen && openedLen != C.LENGTH_UNSET.toLong() && openedLen > effectiveChunkLen) {
@@ -922,7 +996,7 @@ class ChunkedRangeHttpDataSource(
     }
 
     private fun closeUpstreamOnly() {
-        runCatching { upstream.close() }
+        runCatching { activeUpstream.close() }
     }
 
     private fun closeQuietly() {
@@ -963,6 +1037,18 @@ class ChunkedRangeHttpDataSource(
             if (prepared.headers.isNotEmpty()) {
                 okHttpFactory.setDefaultRequestProperties(prepared.headers)
             }
+            val freshFactory: (() -> DataSource)? = if (okHttpClient === PlaybackHttpClient.shared) {
+                {
+                    val f = OkHttpDataSource.Factory(PlaybackHttpClient.freshHttp1Client)
+                        .setUserAgent(prepared.userAgent)
+                    if (prepared.headers.isNotEmpty()) {
+                        f.setDefaultRequestProperties(prepared.headers)
+                    }
+                    f.createDataSource()
+                }
+            } else {
+                null
+            }
             return ChunkedRangeHttpDataSource(
                 upstream = okHttpFactory.createDataSource(),
                 initialChunkSizeBytes = initialChunkSizeBytes,
@@ -971,7 +1057,8 @@ class ChunkedRangeHttpDataSource(
                 streamMimeType = streamMimeType,
                 onChunkError = onChunkError,
                 baseUserAgent = prepared.userAgent,
-                baseRequestHeaders = prepared.headers
+                baseRequestHeaders = prepared.headers,
+                freshConnectionUpstreamFactory = freshFactory
             )
         }
     }

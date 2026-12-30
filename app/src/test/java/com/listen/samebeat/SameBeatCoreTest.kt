@@ -5544,8 +5544,8 @@ class SameBeatCoreTest {
         val policy = com.listen.samebeat.playback.ByteZeroPlaybackRecoveryPolicy
         val visionUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2000000"
 
-        // c=VISIONOS HTTP 403 @ byte 0 with fallback clients remaining
-        val visionByte0 = policy.decide(
+        // 1st NEWPIPE_WEB c=VISIONOS HTTP 403 @ byte 0 -> 1 immediate 400ms alternate-format retry, NO breaker/exclude yet
+        val visionByte0First = policy.decide(
             failedClient = StreamClientId.NEWPIPE_WEB,
             failedUrl = visionUrl,
             failedCParam = "VISIONOS",
@@ -5556,15 +5556,43 @@ class SameBeatCoreTest {
             alreadyRetriedNewPipeMidSong = false,
             retryCountSoFar = 0,
             maxSilentRetries = 5,
-            hasRemainingFallbackClients = true
+            hasRemainingFallbackClients = true,
+            alreadyRetriedNewPipeByteZero = false
         )
-        assertTrue(visionByte0.shouldRetrySilently)
-        assertTrue(visionByte0.shouldTripVisionOsCircuitBreaker)
-        assertTrue(visionByte0.shouldEvictMediaCache)
-        assertFalse(visionByte0.shouldAllowFreshSameClientRetry)
-        assertTrue(visionByte0.shouldExcludeFailedClient)
-        assertEquals(0L, visionByte0.retryDelayMs)
-        assertTrue(visionByte0.suppressDeadErrorState)
+        assertTrue(visionByte0First.shouldRetrySilently)
+        assertFalse(visionByte0First.shouldTripVisionOsCircuitBreaker)
+        assertTrue(visionByte0First.shouldEvictMediaCache)
+        assertTrue(visionByte0First.shouldEvictHttpConnections)
+        assertTrue(visionByte0First.shouldAllowFreshSameClientRetry)
+        assertFalse(visionByte0First.shouldExcludeFailedClient)
+        assertTrue(visionByte0First.preferAlternateAudioFormat)
+        assertEquals(policy.NEWPIPE_BYTE_ZERO_RETRY_DELAY_MS, visionByte0First.retryDelayMs)
+        assertTrue(visionByte0First.suppressDeadErrorState)
+
+        // 2nd NEWPIPE_WEB c=VISIONOS HTTP 403 @ byte 0 -> trip breaker, exclude client, switch immediately
+        val visionByte0Second = policy.decide(
+            failedClient = StreamClientId.NEWPIPE_WEB,
+            failedUrl = visionUrl,
+            failedCParam = "VISIONOS",
+            effectiveHttpStatus = 403,
+            isRecoverableIo = true,
+            savedPositionMs = 0L,
+            failedByteOffset = 0L,
+            alreadyRetriedNewPipeMidSong = false,
+            retryCountSoFar = 1,
+            maxSilentRetries = 5,
+            hasRemainingFallbackClients = true,
+            alreadyRetriedNewPipeByteZero = true
+        )
+        assertTrue(visionByte0Second.shouldRetrySilently)
+        assertTrue(visionByte0Second.shouldTripVisionOsCircuitBreaker)
+        assertTrue(visionByte0Second.shouldEvictMediaCache)
+        assertFalse(visionByte0Second.shouldEvictHttpConnections)
+        assertFalse(visionByte0Second.shouldAllowFreshSameClientRetry)
+        assertTrue(visionByte0Second.shouldExcludeFailedClient)
+        assertFalse(visionByte0Second.preferAlternateAudioFormat)
+        assertEquals(0L, visionByte0Second.retryDelayMs)
+        assertTrue(visionByte0Second.suppressDeadErrorState)
 
         // Non-VISIONOS HTTP 403 @ byte 0 switches immediately without tripping VISIONOS breaker
         val vrByte0 = policy.decide(
@@ -6368,6 +6396,116 @@ class SameBeatCoreTest {
             "Stream probe rejected (HTTP 404)",
             com.listen.samebeat.playback.PlaybackErrorFormatter.formatUserFacingFailureReason("Stream probe rejected (HTTP 404)")
         )
+    }
+
+    @Test
+    fun rankAudioCandidates_prefersAlternateFormatAndDeprioritizesFailedItag() {
+        val aac140 = com.listen.samebeat.data.stream.AudioCandidate(
+            url = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2000000",
+            mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+            bitrate = 128_000
+        )
+        val aac139 = com.listen.samebeat.data.stream.AudioCandidate(
+            url = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=139&c=VISIONOS&clen=1000000",
+            mimeType = "audio/mp4; codecs=\"mp4a.40.5\"",
+            bitrate = 48_000
+        )
+        val aac141 = com.listen.samebeat.data.stream.AudioCandidate(
+            url = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=141&c=VISIONOS&clen=4000000",
+            mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+            bitrate = 256_000
+        )
+        val opus251 = com.listen.samebeat.data.stream.AudioCandidate(
+            url = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=251&c=VISIONOS&clen=2200000",
+            mimeType = "audio/webm; codecs=\"opus\"",
+            bitrate = 160_000
+        )
+        val candidates = listOf(opus251, aac140, aac139, aac141)
+
+        // Default ranking keeps AAC (audio/mp4) ahead of Opus (audio/webm)
+        val defaultRanked = YouTubeStreamExtractor.rankAudioCandidates(candidates, dataSaver = false)
+        assertEquals("141", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(defaultRanked[0].url, "itag"))
+        assertEquals("140", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(defaultRanked[1].url, "itag"))
+        assertEquals("139", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(defaultRanked[2].url, "itag"))
+        assertEquals("251", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(defaultRanked[3].url, "itag"))
+
+        // selectProbeCandidates ensures Opus 251 is included within top 3 even when 3 AAC streams rank first
+        val probeBatch = YouTubeStreamExtractor.selectProbeCandidates(defaultRanked, maxCount = 3)
+        assertEquals(3, probeBatch.size)
+        assertTrue(probeBatch.any { com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(it.url, "itag") == "251" })
+        assertEquals("141", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(probeBatch[0].url, "itag"))
+
+        // Alternate ranking avoiding itag=140 promotes Opus 251 to index 0 and moves itag=140 to the end
+        val altRanked = YouTubeStreamExtractor.rankAudioCandidates(
+            candidates = candidates,
+            dataSaver = false,
+            preferAlternateFormat = true,
+            avoidItag = "140"
+        )
+        assertEquals("251", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(altRanked.first().url, "itag"))
+        assertEquals("140", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(altRanked.last().url, "itag"))
+
+        // Alternate ranking avoiding Opus 251 promotes AAC ahead of WebM and moves 251 to the end
+        val altFromOpus = YouTubeStreamExtractor.rankAudioCandidates(
+            candidates = candidates,
+            dataSaver = false,
+            preferAlternateFormat = true,
+            avoidItag = "251"
+        )
+        assertEquals("141", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(altFromOpus.first().url, "itag"))
+        assertEquals("251", com.listen.samebeat.playback.GoogleVideoChunkHelper.extractQueryParam(altFromOpus.last().url, "itag"))
+    }
+
+    @Test
+    fun immediateNewPipe403RetryPolicy_retriesTransient403OnceAndSkipsBotCheck() {
+        val probe403Msg = "NewPipe stream probe rejected (HTTP 403, contentType=text/plain, bytes=0)"
+
+        assertTrue(
+            YouTubeStreamExtractor.shouldRunImmediateNewPipe403Retry(
+                clientId = StreamClientId.NEWPIPE_WEB,
+                errorMessage = probe403Msg,
+                allowImmediateRetry = true,
+                alreadyRetriedImmediately = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunImmediateNewPipe403Retry(
+                clientId = StreamClientId.NEWPIPE_WEB,
+                errorMessage = probe403Msg,
+                allowImmediateRetry = true,
+                alreadyRetriedImmediately = true
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunImmediateNewPipe403Retry(
+                clientId = StreamClientId.NEWPIPE_WEB,
+                errorMessage = probe403Msg,
+                allowImmediateRetry = false,
+                alreadyRetriedImmediately = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunImmediateNewPipe403Retry(
+                clientId = StreamClientId.NEWPIPE_WEB,
+                errorMessage = "HTTP 403 LOGIN_REQUIRED: Sign in to confirm you're not a bot",
+                allowImmediateRetry = true,
+                alreadyRetriedImmediately = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunImmediateNewPipe403Retry(
+                clientId = StreamClientId.ANDROID_VR,
+                errorMessage = probe403Msg,
+                allowImmediateRetry = true,
+                alreadyRetriedImmediately = false
+            )
+        )
+
+        assertTrue(YouTubeStreamExtractor.isTransientEmpty403Probe(403, "text/plain", 0))
+        assertTrue(YouTubeStreamExtractor.isTransientEmpty403Probe(403, null, 0))
+        assertTrue(YouTubeStreamExtractor.isTransientEmpty403Probe(403, "application/octet-stream", 0))
+        assertFalse(YouTubeStreamExtractor.isTransientEmpty403Probe(403, "text/plain", 64))
+        assertFalse(YouTubeStreamExtractor.isTransientEmpty403Probe(200, "audio/mp4", 1024))
     }
 }
 

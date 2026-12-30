@@ -9,8 +9,10 @@ import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.remote.InnerTubeClient
 import com.listen.samebeat.playback.GoogleVideoChunkHelper
 import com.listen.samebeat.playback.PlaybackHttpClient
+import com.listen.samebeat.playback.PreparedStreamRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -124,7 +126,9 @@ interface StreamExtractor {
         bypassCache: Boolean = false,
         allowWebView: Boolean = true,
         recordDiagnostics: Boolean = true,
-        allowNewPipeFreshReExtract: Boolean = true
+        allowNewPipeFreshReExtract: Boolean = true,
+        preferAlternateAudioFormat: Boolean = false,
+        avoidAudioItag: String? = null
     ): Result<StreamSource>
 
     fun invalidateCache(trackId: String)
@@ -385,10 +389,12 @@ class YouTubeStreamExtractor(
         streamCache.clear()
         cachedVisitorData = null
         lastVisitorBootstrapMs = 0L
+        PlaybackHttpClient.evictAllConnections()
+        runCatching { newPipeHttpClient.connectionPool.evictAll() }
         runCatching {
             Log.i(
                 TAG,
-                "[SameBeatPlayback] Cleared session cooldowns, VisionOS breaker, and IP-bound cache ($reason)"
+                "[SameBeatPlayback] Cleared session cooldowns, VisionOS breaker, connection pools, and IP-bound cache ($reason)"
             )
         }
     }
@@ -445,7 +451,9 @@ class YouTubeStreamExtractor(
         bypassCache: Boolean,
         allowWebView: Boolean,
         recordDiagnostics: Boolean,
-        allowNewPipeFreshReExtract: Boolean
+        allowNewPipeFreshReExtract: Boolean,
+        preferAlternateAudioFormat: Boolean,
+        avoidAudioItag: String?
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
         val totalStartNs = System.nanoTime()
         val totalProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
@@ -740,6 +748,7 @@ class YouTubeStreamExtractor(
         val attemptedClients = mutableSetOf<StreamClientId>()
         var triedVisionOs = false
         var newPipeAttemptedThisResolve = false
+        var newPipeImmediate403RetryUsed = false
         var newPipeHitBotBlock = false
         var newPipeFailedWithFlaky403 = false
         var anyApiClientHitBotBlock = false
@@ -760,6 +769,11 @@ class YouTubeStreamExtractor(
                     stickyWorkingClient = activeSticky,
                     bypassCache = bypassCache
                 )
+                val failedItagRef = if (clientId == StreamClientId.NEWPIPE_WEB) {
+                    java.util.concurrent.atomic.AtomicReference<String?>(null)
+                } else {
+                    null
+                }
                 if (clientId == StreamClientId.NEWPIPE_WEB) {
                     newPipeAttemptedThisResolve = true
                     if (allowVisionOs) {
@@ -775,7 +789,12 @@ class YouTubeStreamExtractor(
                         allowVisionOs = allowVisionOs,
                         skipProbe = skipProbe,
                         probeTimeAccMs = attemptProbeMsAcc,
-                        recordDiagnostics = recordDiagnostics
+                        recordDiagnostics = recordDiagnostics,
+                        preferAlternateFormat = preferAlternateAudioFormat,
+                        avoidItag = avoidAudioItag,
+                        useFreshConnectionForProbe = bypassCache,
+                        tripVisionOsBreakerOn403 = false,
+                        failedItagOut = failedItagRef
                     )
                     StreamClientId.WEBVIEW_INTERCEPT -> resolveViaHiddenWebView(
                         videoId = rawId,
@@ -839,7 +858,7 @@ class YouTubeStreamExtractor(
                     }
                     return stamped
                 } else {
-                    val msg = failure?.message ?: "failed"
+                    var msg = failure?.message ?: "failed"
                     attemptTimings.add(
                         ClientAttemptTiming(
                             clientLabel = clientId.label,
@@ -848,8 +867,119 @@ class YouTubeStreamExtractor(
                             outcome = classifyTimingFailureTag(msg)
                         )
                     )
-                    runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId (${attemptElapsedMs}ms): $msg") }
-                    errors.add("${clientId.label}: $msg")
+                    if (shouldRunImmediateNewPipe403Retry(
+                            clientId = clientId,
+                            errorMessage = msg,
+                            allowImmediateRetry = allowNewPipeFreshReExtract,
+                            alreadyRetriedImmediately = newPipeImmediate403RetryUsed
+                        )
+                    ) {
+                        newPipeImmediate403RetryUsed = true
+                        runCatching {
+                            Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId (${attemptElapsedMs}ms): $msg")
+                        }
+                        errors.add("${clientId.label}: $msg")
+                        streamCache.remove(key)
+                        PlaybackHttpClient.evictAllConnections()
+                        runCatching { newPipeHttpClient.connectionPool.evictAll() }
+                        runCatching {
+                            org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.clearAllCaches()
+                        }
+                        val nextAvoidItag = failedItagRef?.get() ?: avoidAudioItag
+                        runCatching {
+                            Log.i(
+                                TAG,
+                                "[SameBeatPlayback] NewPipeExtractor hit transient 403 for $rawId " +
+                                    "(avoidItag=${nextAvoidItag.orEmpty()}); waiting ${NEWPIPE_IMMEDIATE_403_RETRY_DELAY_MS}ms for immediate fresh re-extract"
+                            )
+                        }
+                        delay(NEWPIPE_IMMEDIATE_403_RETRY_DELAY_MS)
+                        ensureActive()
+                        val retryStartNs = System.nanoTime()
+                        val retryProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
+                        val retryRes = resolveViaNewPipe(
+                            videoId = rawId,
+                            dataSaver = dataSaver,
+                            allowVisionOs = allowVisionOs,
+                            skipProbe = false,
+                            probeTimeAccMs = retryProbeMsAcc,
+                            recordDiagnostics = recordDiagnostics,
+                            preferAlternateFormat = true,
+                            avoidItag = nextAvoidItag,
+                            useFreshConnectionForProbe = true,
+                            tripVisionOsBreakerOn403 = false
+                        )
+                        val retryElapsedMs = ((System.nanoTime() - retryStartNs) / 1_000_000L).coerceAtLeast(0L)
+                        val retryProbeMs = retryProbeMsAcc.get()
+                        totalProbeMsAcc.addAndGet(retryProbeMs)
+                        val retryFailure = retryRes.exceptionOrNull()
+                        if (retryFailure is CancellationException) {
+                            throw retryFailure
+                        }
+                        if (retryRes.isSuccess) {
+                            val retrySource = retryRes.getOrThrow()
+                            val retryOutcome = retrySource.probeHttpCode?.let { "OK($it)" } ?: "OK"
+                            attemptTimings.add(
+                                ClientAttemptTiming("NewPipeExtractor(retry)", retryElapsedMs, retryProbeMs, retryOutcome)
+                            )
+                            val totalResolveMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+                            val snap = ResolveTimingSnapshot(
+                                totalResolveMs = totalResolveMs,
+                                totalProbeMs = totalProbeMsAcc.get(),
+                                cacheHit = false,
+                                attempts = attemptTimings.toList()
+                            )
+                            val stamped = retrySource.copy(
+                                verifiedAtMs = System.currentTimeMillis(),
+                                timingSnapshot = snap
+                            )
+                            streamCache[key] = stamped
+                            if (recordDiagnostics) {
+                                lastProbeError = null
+                                lastResolveTiming = snap
+                            }
+                            runCatching {
+                                Log.i(
+                                    TAG,
+                                    "[SameBeatPlayback] Immediate NewPipeExtractor retry succeeded track=$rawId " +
+                                        "mime=${stamped.mimeType} http=${stamped.probeHttpCode} ${snap.toCompactSummary()}"
+                                )
+                            }
+                            return stamped
+                        }
+                        val retryMsg = retryFailure?.message ?: "failed"
+                        attemptTimings.add(
+                            ClientAttemptTiming(
+                                clientLabel = "NewPipeExtractor(retry)",
+                                elapsedMs = retryElapsedMs,
+                                probeMs = retryProbeMs,
+                                outcome = classifyTimingFailureTag(retryMsg)
+                            )
+                        )
+                        runCatching {
+                            Log.w(TAG, "[SameBeatPlayback] Immediate NewPipeExtractor retry failed for $rawId (${retryElapsedMs}ms): $retryMsg")
+                        }
+                        errors.add("NewPipeExtractor(retry): $retryMsg")
+                        msg = retryMsg
+                        if (msg.contains("403", ignoreCase = true) && lastNewPipeReturnedOnlyVisionOs) {
+                            tripVisionOsCircuitBreaker(
+                                System.currentTimeMillis(),
+                                "probe HTTP 403 after immediate retry (c=VISIONOS)"
+                            )
+                        }
+                    } else {
+                        runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId (${attemptElapsedMs}ms): $msg") }
+                        errors.add("${clientId.label}: $msg")
+                        if (clientId == StreamClientId.NEWPIPE_WEB &&
+                            msg.contains("403", ignoreCase = true) &&
+                            lastNewPipeReturnedOnlyVisionOs
+                        ) {
+                            tripVisionOsCircuitBreaker(
+                                System.currentTimeMillis(),
+                                "probe HTTP 403 (c=VISIONOS)"
+                            )
+                        }
+                    }
                     demoteLastWorkingClient(clientId)
                     recordSessionCooldownIfDeterministic(clientId, msg, System.currentTimeMillis())
                     val hitBotCheck = isBotCheckOrLoginRequired(msg)
@@ -918,7 +1048,7 @@ class YouTubeStreamExtractor(
 
         // Safety-net re-extract: never lock out NewPipeExtractor on a single flaky c=VISIONOS 403.
         if (shouldRunNewPipeSafetyNetReExtract(
-                allowNewPipeFreshReExtract = allowNewPipeFreshReExtract,
+                allowNewPipeFreshReExtract = allowNewPipeFreshReExtract && !newPipeImmediate403RetryUsed,
                 newPipeHitBotBlock = newPipeHitBotBlock,
                 newPipeAttemptedThisResolve = newPipeAttemptedThisResolve,
                 newPipeFailedWithFlaky403 = newPipeFailedWithFlaky403,
@@ -1473,7 +1603,12 @@ class YouTubeStreamExtractor(
         allowVisionOs: Boolean,
         skipProbe: Boolean = false,
         probeTimeAccMs: java.util.concurrent.atomic.AtomicLong? = null,
-        recordDiagnostics: Boolean = true
+        recordDiagnostics: Boolean = true,
+        preferAlternateFormat: Boolean = false,
+        avoidItag: String? = null,
+        useFreshConnectionForProbe: Boolean = false,
+        tripVisionOsBreakerOn403: Boolean = false,
+        failedItagOut: java.util.concurrent.atomic.AtomicReference<String?>? = null
     ): Result<StreamSource> = runCatching {
         ensureNewPipeInitialized()
         val url = "https://www.youtube.com/watch?v=$videoId"
@@ -1521,7 +1656,9 @@ class YouTubeStreamExtractor(
         val rankedAudio = rankAudioCandidates(
             candidates = candidates,
             dataSaver = dataSaver,
-            excludeVisionOs = !allowVisionOs
+            excludeVisionOs = !allowVisionOs,
+            preferAlternateFormat = preferAlternateFormat,
+            avoidItag = avoidItag
         )
         if (rankedAudio.isEmpty()) {
             if (!allowVisionOs && supportedRaw.isNotEmpty()) {
@@ -1555,7 +1692,8 @@ class YouTubeStreamExtractor(
                 chosenHeaders = prepared.headers
             }
         } else {
-            for (candidate in rankedAudio.take(3)) {
+            val probeBatch = selectProbeCandidates(rankedAudio, maxCount = 3)
+            for (candidate in probeBatch) {
                 if (!allowVisionOs && GoogleVideoChunkHelper.isVisionOsUrl(candidate.url)) {
                     lastFailure = "c=VISIONOS deferred (session circuit breaker active)"
                     continue
@@ -1570,7 +1708,9 @@ class YouTubeStreamExtractor(
                     url = candidate.url,
                     userAgent = prepared.userAgent,
                     headers = prepared.headers,
-                    recordDiagnostics = recordDiagnostics
+                    recordDiagnostics = recordDiagnostics,
+                    tripVisionOsBreakerOn403 = tripVisionOsBreakerOn403,
+                    useFreshConnection = useFreshConnectionForProbe
                 )
                 probeTimeAccMs?.addAndGet(((System.nanoTime() - probeStartNs) / 1_000_000L).coerceAtLeast(0L))
                 if (probe.isPlayable) {
@@ -1580,6 +1720,13 @@ class YouTubeStreamExtractor(
                     chosenHeaders = prepared.headers
                     break
                 } else {
+                    if (probe.httpCode == 403) {
+                        val failedItag = GoogleVideoChunkHelper.extractQueryParam(candidate.url, "itag")
+                            ?.takeIf { it.isNotBlank() }
+                        if (failedItag != null) {
+                            failedItagOut?.compareAndSet(null, failedItag)
+                        }
+                    }
                     lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
                 }
             }
@@ -1603,16 +1750,70 @@ class YouTubeStreamExtractor(
         )
     }
 
+    private fun executeProbeRequest(
+        prepared: PreparedStreamRequest,
+        client: OkHttpClient,
+        forceConnectionClose: Boolean
+    ): ProbeResult {
+        val reqBuilder = Request.Builder()
+            .url(prepared.url)
+            .get()
+            .header("User-Agent", prepared.userAgent)
+        prepared.headers.forEach { (k, v) ->
+            if (!k.equals("User-Agent", ignoreCase = true) &&
+                !k.equals("Range", ignoreCase = true) &&
+                !(forceConnectionClose && k.equals("Connection", ignoreCase = true))
+            ) {
+                reqBuilder.header(k, v)
+            }
+        }
+        if (forceConnectionClose) {
+            reqBuilder.header("Connection", "close")
+        }
+        prepared.httpRangeHeader?.let { reqBuilder.header("Range", it) }
+
+        val isUnbounded = prepared.httpRangeHeader == null &&
+            GoogleVideoChunkHelper.extractQueryParam(prepared.url, "range") == null
+        val call = client.newCall(reqBuilder.build())
+        call.timeout().timeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        return call.execute().use { resp ->
+            val code = resp.code
+            val contentType = resp.header("Content-Type")
+            val buf = ByteArray(1024)
+            val bytesRead = if (code == 200 || code == 206) {
+                runCatching { resp.body?.byteStream()?.read(buf) ?: 0 }.getOrDefault(0)
+            } else 0
+            if (isUnbounded) {
+                runCatching { call.cancel() }
+            }
+            val playable = isValidProbeResponse(code, contentType, bytesRead)
+            val reason = if (playable) null else {
+                "HTTP $code, contentType=${contentType ?: "none"}, bytes=$bytesRead"
+            }
+            ProbeResult(
+                isPlayable = playable,
+                httpCode = code,
+                contentType = contentType,
+                bytesRead = bytesRead,
+                failureReason = reason
+            )
+        }
+    }
+
     /**
      * Probes the resolved URL using the exact same [PlaybackHttpClient.shared] OkHttpClient and
      * [GoogleVideoChunkHelper.prepareProbeRequest] strategy used by ExoPlayer playback so
      * `c=VISIONOS` streams never pass a synthetic HTTP 206 `Range:` probe only to 403 at byte 0.
+     * Retries empty HTTP 403 responses once over a fresh HTTP/1.1 connection to rule out stale
+     * pooled HTTP/2 streams.
      */
     private fun probeStreamUrl(
         url: String,
         userAgent: String,
         headers: Map<String, String>,
-        recordDiagnostics: Boolean = true
+        recordDiagnostics: Boolean = true,
+        tripVisionOsBreakerOn403: Boolean = true,
+        useFreshConnection: Boolean = false
     ): ProbeResult {
         return try {
             val prepared = GoogleVideoChunkHelper.prepareProbeRequest(
@@ -1620,56 +1821,60 @@ class YouTubeStreamExtractor(
                 fallbackUserAgent = userAgent,
                 rawHeaders = headers
             )
-            val reqBuilder = Request.Builder()
-                .url(prepared.url)
-                .get()
-                .header("User-Agent", prepared.userAgent)
-            prepared.headers.forEach { (k, v) ->
-                if (!k.equals("User-Agent", ignoreCase = true) &&
-                    !k.equals("Range", ignoreCase = true)
-                ) {
-                    reqBuilder.header(k, v)
-                }
+            val primaryClient = if (useFreshConnection) {
+                PlaybackHttpClient.freshHttp1Client
+            } else {
+                streamHttpClient
             }
-            prepared.httpRangeHeader?.let { reqBuilder.header("Range", it) }
-
-            val isUnbounded = prepared.httpRangeHeader == null &&
-                GoogleVideoChunkHelper.extractQueryParam(prepared.url, "range") == null
-            val call = streamHttpClient.newCall(reqBuilder.build())
-            call.timeout().timeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            call.execute().use { resp ->
-                val code = resp.code
-                val contentType = resp.header("Content-Type")
-                val buf = ByteArray(1024)
-                val bytesRead = if (code == 200 || code == 206) {
-                    runCatching { resp.body?.byteStream()?.read(buf) ?: 0 }.getOrDefault(0)
-                } else 0
-                if (isUnbounded) {
-                    runCatching { call.cancel() }
-                }
-                if (code == 403 && GoogleVideoChunkHelper.isVisionOsUrl(url)) {
-                    tripVisionOsCircuitBreaker(
-                        nowMs = System.currentTimeMillis(),
-                        reason = "probe HTTP 403 @ byte 0 (c=VISIONOS)"
+            val primary = executeProbeRequest(
+                prepared = prepared,
+                client = primaryClient,
+                forceConnectionClose = useFreshConnection
+            )
+            val finalProbe = if (!useFreshConnection &&
+                primary.httpCode == 403 &&
+                primary.bytesRead == 0 &&
+                streamHttpClient === PlaybackHttpClient.shared
+            ) {
+                PlaybackHttpClient.evictAllConnections()
+                val retried = try {
+                    executeProbeRequest(
+                        prepared = prepared,
+                        client = PlaybackHttpClient.freshHttp1Client,
+                        forceConnectionClose = true
                     )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    primary
                 }
+                if (retried.isPlayable) {
+                    runCatching {
+                        Log.i(
+                            TAG,
+                            "[SameBeatPlayback] Probe rescued cold-start HTTP 403 via fresh HTTP/1.1 connection"
+                        )
+                    }
+                }
+                retried
+            } else {
+                primary
+            }
 
-                val playable = isValidProbeResponse(code, contentType, bytesRead)
-                val reason = if (playable) null else {
-                    "HTTP $code, contentType=${contentType ?: "none"}, bytes=$bytesRead"
-                }
-                if (recordDiagnostics) {
-                    lastProbeHttpCode = code
-                    lastProbeError = reason
-                }
-                ProbeResult(
-                    isPlayable = playable,
-                    httpCode = code,
-                    contentType = contentType,
-                    bytesRead = bytesRead,
-                    failureReason = reason
+            if (tripVisionOsBreakerOn403 &&
+                finalProbe.httpCode == 403 &&
+                GoogleVideoChunkHelper.isVisionOsUrl(url)
+            ) {
+                tripVisionOsCircuitBreaker(
+                    nowMs = System.currentTimeMillis(),
+                    reason = "probe HTTP 403 @ byte 0 (c=VISIONOS)"
                 )
             }
+            if (recordDiagnostics) {
+                lastProbeHttpCode = finalProbe.httpCode
+                lastProbeError = finalProbe.failureReason
+            }
+            finalProbe
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -1874,12 +2079,32 @@ class YouTubeStreamExtractor(
     companion object {
         private const val TAG = "SameBeatStreamExtractor"
         const val NEWPIPE_COOLDOWN_MS = 5_000L
+        const val NEWPIPE_IMMEDIATE_403_RETRY_DELAY_MS = 400L
         const val BOT_BLOCK_COOLDOWN_MS = 5_000L
         const val OTHER_CLIENT_COOLDOWN_MS = 60_000L
         const val STICKY_CLIENT_TTL_MS = 25L * 60L * 1000L
         const val DETERMINISTIC_FAILURE_COOLDOWN_MS = 8L * 60L * 1000L
         const val FRESH_CACHE_SKIP_PROBE_MS = 10L * 60L * 1000L
         const val VISIONOS_CIRCUIT_BREAKER_MS = 25L * 60L * 1000L
+
+        fun isTransientEmpty403Probe(httpCode: Int?, contentType: String?, bytesRead: Int): Boolean {
+            if (httpCode != 403 || bytesRead > 0) return false
+            val ct = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            return ct.isEmpty() || ct.startsWith("text/") || ct == "application/octet-stream"
+        }
+
+        fun shouldRunImmediateNewPipe403Retry(
+            clientId: StreamClientId,
+            errorMessage: String?,
+            allowImmediateRetry: Boolean,
+            alreadyRetriedImmediately: Boolean
+        ): Boolean {
+            if (clientId != StreamClientId.NEWPIPE_WEB) return false
+            if (!allowImmediateRetry || alreadyRetriedImmediately) return false
+            if (errorMessage.isNullOrBlank()) return false
+            if (isBotCheckOrLoginRequired(errorMessage)) return false
+            return errorMessage.contains("403", ignoreCase = true)
+        }
         private const val PROBE_TIMEOUT_SECONDS = 4L
         private const val ANDROID_MUSIC_CLIENT_VERSION = "7.16.53"
         private const val FALLBACK_WEB_REMIX_VERSION = "1.20260804.16.00"
@@ -2218,13 +2443,27 @@ class YouTubeStreamExtractor(
         fun rankAudioCandidates(
             candidates: List<AudioCandidate>,
             dataSaver: Boolean,
-            excludeVisionOs: Boolean = false
+            excludeVisionOs: Boolean = false,
+            preferAlternateFormat: Boolean = false,
+            avoidItag: String? = null
         ): List<AudioCandidate> {
             val supported = candidates.filter {
                 isSupportedAndroidAudioCodec(it.mimeType, it.audioChannels) &&
                     (!excludeVisionOs || !GoogleVideoChunkHelper.isVisionOsUrl(it.url))
             }
             if (supported.isEmpty()) return emptyList()
+
+            val avoidNormalized = avoidItag?.trim()?.takeIf { it.isNotEmpty() }
+            val useAlternateOrder = preferAlternateFormat || avoidNormalized != null
+            val preferWebmFirst = if (useAlternateOrder) {
+                when (avoidNormalized) {
+                    "251", "250", "249", "171" -> false
+                    "140", "139", "141", "18" -> true
+                    else -> true
+                }
+            } else {
+                false
+            }
 
             fun tierOf(c: AudioCandidate): Int {
                 val m = c.mimeType.lowercase()
@@ -2234,15 +2473,27 @@ class YouTubeStreamExtractor(
                     (m.startsWith("audio/webm") || m.startsWith("audio/ogg") || m.startsWith("audio/mpeg"))
                 val isVision = GoogleVideoChunkHelper.isVisionOsUrl(c.url)
                 val hasPot = GoogleVideoChunkHelper.hasPoToken(c.url)
-                return when {
-                    !isVision && isMp4Audio -> 0
-                    !isVision && isOtherAudio -> 1
+                val baseTier = when {
+                    !isVision && !preferWebmFirst && isMp4Audio -> 0
+                    !isVision && !preferWebmFirst && isOtherAudio -> 1
+                    !isVision && preferWebmFirst && isOtherAudio -> 0
+                    !isVision && preferWebmFirst && isMp4Audio -> 1
                     !isVision -> 2
-                    isVision && hasPot && isMp4Audio -> 3
-                    isVision && hasPot -> 4
-                    isVision && isMp4Audio -> 5
-                    else -> 6
+                    isVision && hasPot && !preferWebmFirst && isMp4Audio -> 3
+                    isVision && hasPot && !preferWebmFirst && isOtherAudio -> 4
+                    isVision && hasPot && preferWebmFirst && isOtherAudio -> 3
+                    isVision && hasPot && preferWebmFirst && isMp4Audio -> 4
+                    isVision && hasPot -> 5
+                    isVision && !preferWebmFirst && isMp4Audio -> 6
+                    isVision && !preferWebmFirst && isOtherAudio -> 7
+                    isVision && preferWebmFirst && isOtherAudio -> 6
+                    isVision && preferWebmFirst && isMp4Audio -> 7
+                    else -> 8
                 }
+                val isAvoided = avoidNormalized != null &&
+                    GoogleVideoChunkHelper.extractQueryParam(c.url, "itag")
+                        .equals(avoidNormalized, ignoreCase = true)
+                return if (isAvoided) baseTier + 20 else baseTier
             }
 
             return supported
@@ -2258,6 +2509,50 @@ class YouTubeStreamExtractor(
                         tierList.sortedByDescending { it.bitrate }
                     }
                 }
+        }
+
+        /**
+         * Selects up to [maxCount] candidates to probe, keeping index 0 as the top-ranked stream
+         * while prioritizing at least one alternate container/itag family (e.g. Opus `audio/webm`
+         * alongside AAC `audio/mp4`) so a single StreamInfo doesn't burn all probe slots on
+         * identical container variants.
+         */
+        fun selectProbeCandidates(
+            rankedAudio: List<AudioCandidate>,
+            maxCount: Int = 3
+        ): List<AudioCandidate> {
+            if (rankedAudio.size <= 1 || maxCount <= 1) return rankedAudio.take(maxCount.coerceAtLeast(0))
+            val result = mutableListOf<AudioCandidate>()
+            val first = rankedAudio.first()
+            result.add(first)
+
+            fun containerFamily(c: AudioCandidate): String {
+                val m = c.mimeType.lowercase()
+                return when {
+                    m.startsWith("audio/mp4") || m.startsWith("audio/m4a") || m.startsWith("audio/aac") -> "mp4"
+                    m.startsWith("audio/webm") || m.startsWith("audio/ogg") -> "webm"
+                    m.startsWith("audio/mpeg") -> "mpeg"
+                    else -> "other"
+                }
+            }
+
+            val firstFamily = containerFamily(first)
+            val firstItag = GoogleVideoChunkHelper.extractQueryParam(first.url, "itag")
+            val altCandidate = rankedAudio.drop(1).firstOrNull { containerFamily(it) != firstFamily }
+                ?: rankedAudio.drop(1).firstOrNull {
+                    val itag = GoogleVideoChunkHelper.extractQueryParam(it.url, "itag")
+                    !itag.isNullOrBlank() && !itag.equals(firstItag, ignoreCase = true)
+                }
+            if (altCandidate != null && result.size < maxCount) {
+                result.add(altCandidate)
+            }
+            for (candidate in rankedAudio) {
+                if (result.size >= maxCount) break
+                if (candidate !in result) {
+                    result.add(candidate)
+                }
+            }
+            return result
         }
 
         /**

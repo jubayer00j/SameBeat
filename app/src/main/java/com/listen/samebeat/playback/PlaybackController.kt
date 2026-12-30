@@ -71,12 +71,14 @@ class PlaybackController(
     private var consecutiveFailedTracks: Int = 0
     private val failedClientsForCurrentTrack = mutableSetOf<StreamClientId>()
     private var newPipeMidSongRetryUsed: Boolean = false
+    private var newPipeByteZeroRetryUsed: Boolean = false
     private var newPipeFreshReExtractUsed: Boolean = false
 
     private fun resetTrackRetryState() {
         retryCountForCurrentTrack = 0
         failedClientsForCurrentTrack.clear()
         newPipeMidSongRetryUsed = false
+        newPipeByteZeroRetryUsed = false
         newPipeFreshReExtractUsed = false
     }
 
@@ -159,6 +161,8 @@ class PlaybackController(
     private var lastChunkErrorHttpCode: Int? = null
     @Volatile
     private var lastChunkErrorCParam: String? = null
+    @Volatile
+    private var lastChunkErrorItag: String? = null
     private var lastKnownGoodPositionMs: Long = 0L
     private var lastKnownGoodPositionTrackId: String? = null
     private var lastAutoplaySeedTrackId: String? = null
@@ -966,6 +970,7 @@ class PlaybackController(
         lastChunkErrorByteOffset = details.byteOffset
         lastChunkErrorHttpCode = details.httpStatusCode
         lastChunkErrorCParam = details.cParam
+        lastChunkErrorItag = details.itag.takeIf { it.isNotBlank() }
         scope.launch {
             publishLiveStateAndDiagnostics()
         }
@@ -973,10 +978,11 @@ class PlaybackController(
 
     /**
      * Automatic silent recovery on HTTP 403 / 410 / 416 / IO timeout / unsupported audio track:
-     * Trips the session-level `c=VISIONOS` circuit breaker on byte-0 HTTP 403, evicts partial
-     * SimpleCache spans (`"${track.id}_a"`), excludes the failing client, suppresses any dead
-     * `IDLE` error state while fallback clients remain, and switches immediately (0ms delay on
-     * byte-0 403/410) preserving `roomSync` target position and `isPlaying`.
+     * Gives NewPipeExtractor one immediate ~400ms fresh retry (preferring an alternate audio format
+     * and fresh connection) on byte-0 403/410 BEFORE tripping the `c=VISIONOS` breaker or falling
+     * back to other clients. Otherwise trips the breaker, evicts partial SimpleCache spans
+     * (`"${track.id}_a"`), excludes the failing client, suppresses dead `IDLE` error state while
+     * fallback clients remain, and preserves `roomSync` target position and `isPlaying`.
      */
     fun onPlayerError(errorInfo: PlaybackErrorInfo) {
         val chunkSummary = lastChunkErrorMsg
@@ -992,6 +998,7 @@ class PlaybackController(
         val track = room?.currentTrack ?: _soloState.value.currentTrack
         val failedClient = cachedSource?.clientId
         val failedUrl = cachedSource?.audioUri?.toString()
+        val failedItag = lastChunkErrorItag ?: failedUrl?.let { GoogleVideoChunkHelper.extractQueryParam(it, "itag") }
         val isHttpAccessDenied = effectiveHttpStatus == 403 || effectiveHttpStatus == 410
         val isByteZero = failedByteOffset == 0L || errorInfo.savedPositionMs <= 0L
 
@@ -1002,17 +1009,22 @@ class PlaybackController(
 
         val isVisionOs = GoogleVideoChunkHelper.isVisionOsClientParam(failedCParam) ||
             (!failedUrl.isNullOrBlank() && GoogleVideoChunkHelper.isVisionOsUrl(failedUrl))
-        val willTripVisionOs = isVisionOs && effectiveHttpStatus == 403 && isByteZero
+        val willTripVisionOs = isVisionOs && effectiveHttpStatus == 403 && isByteZero &&
+            (failedClient != StreamClientId.NEWPIPE_WEB || newPipeByteZeroRetryUsed)
         val prospectiveExcluded = if (failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
             failedClientsForCurrentTrack + failedClient
         } else {
             failedClientsForCurrentTrack.toSet()
         }
 
+        val allowByteZeroNewPipeRetry = failedClient == StreamClientId.NEWPIPE_WEB &&
+            isHttpAccessDenied &&
+            isByteZero &&
+            !newPipeByteZeroRetryUsed
         val allowFreshReExtractFallback = failedClient == StreamClientId.NEWPIPE_WEB &&
             isHttpAccessDenied &&
             !newPipeFreshReExtractUsed
-        val hasRemainingClients = allowFreshReExtractFallback ||
+        val hasRemainingClients = allowByteZeroNewPipeRetry || allowFreshReExtractFallback ||
             com.listen.samebeat.data.stream.YouTubeStreamExtractor
                 .buildOrderedClientPlan(
                     preferredClient = null,
@@ -1034,17 +1046,24 @@ class PlaybackController(
             alreadyRetriedNewPipeMidSong = newPipeMidSongRetryUsed,
             retryCountSoFar = retryCountForCurrentTrack,
             maxSilentRetries = MAX_SILENT_RETRIES,
-            hasRemainingFallbackClients = hasRemainingClients
+            hasRemainingFallbackClients = hasRemainingClients,
+            alreadyRetriedNewPipeByteZero = newPipeByteZeroRetryUsed
         )
 
         if (decision.shouldTripVisionOsCircuitBreaker) {
             streamExtractor.tripVisionOsCircuitBreaker("HTTP 403 @ byte 0 (c=VISIONOS)")
         }
+        if (decision.shouldEvictHttpConnections) {
+            PlaybackHttpClient.evictAllConnections()
+        }
 
         if (track != null && failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
             if (decision.shouldAllowFreshSameClientRetry) {
-                // Allow ONE fresh NewPipeExtractor re-resolution ONLY on genuine mid-song non-VISIONOS 403/410
-                newPipeMidSongRetryUsed = true
+                if (isByteZero) {
+                    newPipeByteZeroRetryUsed = true
+                } else {
+                    newPipeMidSongRetryUsed = true
+                }
                 streamExtractor.invalidateCache(track.id)
             } else if (decision.shouldExcludeFailedClient) {
                 failedClientsForCurrentTrack.add(failedClient)
@@ -1088,7 +1107,9 @@ class PlaybackController(
                 TAG,
                 "[SameBeatPlayback] Silent recovery #$currentRetry/$MAX_SILENT_RETRIES " +
                     "track=${track.id} http=$effectiveHttpStatus c=${failedCParam.orEmpty()} " +
-                    "byteOffset=$failedByteOffset visionOsTripped=${decision.shouldTripVisionOsCircuitBreaker} " +
+                    "byteOffset=$failedByteOffset sameClientRetry=${decision.shouldAllowFreshSameClientRetry} " +
+                    "altFmt=${decision.preferAlternateAudioFormat} avoidItag=${failedItag.orEmpty()} " +
+                    "visionOsTripped=${decision.shouldTripVisionOsCircuitBreaker} " +
                     "delayMs=${decision.retryDelayMs} resumePosMs=$resumePositionMs " +
                     "excluded=${failedClientsForCurrentTrack.map { it.label }} err=$combinedMessage"
             )
@@ -1126,7 +1147,10 @@ class PlaybackController(
                         shouldPlayLocally = shouldPlayLocally,
                         bypassCache = true,
                         attemptNumber = currentRetry,
-                        requestGeneration = gen
+                        requestGeneration = gen,
+                        preferAlternateAudioFormat = decision.preferAlternateAudioFormat,
+                        avoidAudioItag = if (decision.preferAlternateAudioFormat) failedItag else null,
+                        allowNewPipeFreshReExtract = !newPipeFreshReExtractUsed && !decision.shouldAllowFreshSameClientRetry
                     )
                 } finally {
                     if (gen == activeLoadGeneration) {
@@ -1671,7 +1695,10 @@ class PlaybackController(
         shouldPlayLocally: Boolean,
         bypassCache: Boolean,
         attemptNumber: Int,
-        requestGeneration: Long
+        requestGeneration: Long,
+        preferAlternateAudioFormat: Boolean = false,
+        avoidAudioItag: String? = null,
+        allowNewPipeFreshReExtract: Boolean = !newPipeFreshReExtractUsed
     ) {
         if (requestGeneration != activeLoadGeneration) return
         val liveService = service ?: return
@@ -1750,11 +1777,13 @@ class PlaybackController(
             if (attemptNumber == 0) {
                 lastSelectedAudioMime = null
                 lastChunkErrorCParam = null
+                lastChunkErrorItag = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
                 streamExtractor.resetDiagnostics()
             } else {
                 lastChunkErrorCParam = null
+                lastChunkErrorItag = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
             }
@@ -1766,7 +1795,9 @@ class PlaybackController(
                     dataSaver = prefs.dataSaver,
                     excludedClients = failedClientsForCurrentTrack.toSet(),
                     bypassCache = bypassCache,
-                    allowNewPipeFreshReExtract = !newPipeFreshReExtractUsed
+                    allowNewPipeFreshReExtract = allowNewPipeFreshReExtract,
+                    preferAlternateAudioFormat = preferAlternateAudioFormat,
+                    avoidAudioItag = avoidAudioItag
                 )
             }
         } finally {
@@ -2354,16 +2385,24 @@ data class PlaybackRecoveryDecision(
     val shouldAllowFreshSameClientRetry: Boolean,
     val shouldExcludeFailedClient: Boolean,
     val retryDelayMs: Long,
-    val suppressDeadErrorState: Boolean
+    val suppressDeadErrorState: Boolean,
+    val preferAlternateAudioFormat: Boolean = false,
+    val shouldEvictHttpConnections: Boolean = false
 )
 
 /**
  * Pure, unit-testable recovery policy for byte-0 HTTP 403 and mid-stream failures:
- *  - Trips the session-level `c=VISIONOS` circuit breaker on byte-0 HTTP 403.
- *  - Switches immediately (`retryDelayMs = 0L`) on byte-0 403/410 while fallback clients remain.
+ *  - On the FIRST `NEWPIPE_WEB` byte-0 HTTP 403/410, grants 1 immediate ~400ms retry preferring
+ *    an alternate audio format and fresh HTTP/1.1 connection WITHOUT tripping the `c=VISIONOS`
+ *    breaker or excluding `NEWPIPE_WEB`.
+ *  - On the SECOND `NEWPIPE_WEB` byte-0 HTTP 403 (or other clients), trips the `c=VISIONOS`
+ *    circuit breaker (when applicable), excludes the failing client, and switches immediately
+ *    (`retryDelayMs = 0L`) while fallback clients remain.
  *  - Suppresses dead `IDLE` error state whenever a silent fallback retry will run.
  */
 object ByteZeroPlaybackRecoveryPolicy {
+    const val NEWPIPE_BYTE_ZERO_RETRY_DELAY_MS = 400L
+
     fun decide(
         failedClient: StreamClientId?,
         failedUrl: String?,
@@ -2375,12 +2414,31 @@ object ByteZeroPlaybackRecoveryPolicy {
         alreadyRetriedNewPipeMidSong: Boolean,
         retryCountSoFar: Int,
         maxSilentRetries: Int,
-        hasRemainingFallbackClients: Boolean
+        hasRemainingFallbackClients: Boolean,
+        alreadyRetriedNewPipeByteZero: Boolean = false
     ): PlaybackRecoveryDecision {
         val isHttpAccessDenied = effectiveHttpStatus == 403 || effectiveHttpStatus == 410
         val isByteZero = failedByteOffset == 0L || savedPositionMs <= 0L
         val isVisionOs = GoogleVideoChunkHelper.isVisionOsClientParam(failedCParam) ||
             (!failedUrl.isNullOrBlank() && GoogleVideoChunkHelper.isVisionOsUrl(failedUrl))
+        val allowByteZeroNewPipeRetry = failedClient == StreamClientId.NEWPIPE_WEB &&
+            isHttpAccessDenied &&
+            isByteZero &&
+            !alreadyRetriedNewPipeByteZero
+        if (allowByteZeroNewPipeRetry) {
+            val canRetry = retryCountSoFar < maxSilentRetries
+            return PlaybackRecoveryDecision(
+                shouldRetrySilently = canRetry,
+                shouldTripVisionOsCircuitBreaker = false,
+                shouldEvictMediaCache = true,
+                shouldAllowFreshSameClientRetry = true,
+                shouldExcludeFailedClient = false,
+                retryDelayMs = NEWPIPE_BYTE_ZERO_RETRY_DELAY_MS,
+                suppressDeadErrorState = canRetry,
+                preferAlternateAudioFormat = true,
+                shouldEvictHttpConnections = true
+            )
+        }
         val shouldTripVisionOsCircuitBreaker = isVisionOs && effectiveHttpStatus == 403 && isByteZero
         val allowFreshNewPipe = !isVisionOs && NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
             failedClient = failedClient,
@@ -2409,7 +2467,9 @@ object ByteZeroPlaybackRecoveryPolicy {
             shouldAllowFreshSameClientRetry = allowFreshNewPipe,
             shouldExcludeFailedClient = shouldExcludeFailedClient,
             retryDelayMs = retryDelayMs,
-            suppressDeadErrorState = canRetry
+            suppressDeadErrorState = canRetry,
+            preferAlternateAudioFormat = false,
+            shouldEvictHttpConnections = false
         )
     }
 }
