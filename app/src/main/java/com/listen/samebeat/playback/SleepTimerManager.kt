@@ -50,7 +50,35 @@ enum class EndOfTrackTransitionAction {
 
 object SleepTimerMath {
     val PRESET_MINUTES: List<Int> = listOf(5, 10, 15, 30, 45, 60)
+    const val MIN_CUSTOM_MINUTES: Int = 1
+    const val MAX_CUSTOM_MINUTES: Int = 480
+    const val MAX_CUSTOM_HOURS: Int = 8
     const val NATURAL_END_WINDOW_MS: Long = 3_000L
+
+    fun validateCustomDuration(hours: Int, minutes: Int): Int? {
+        if (hours < 0 || hours > MAX_CUSTOM_HOURS) return null
+        if (minutes < 0 || minutes > 59) return null
+        val total = hours * 60 + minutes
+        return total.takeIf { it in MIN_CUSTOM_MINUTES..MAX_CUSTOM_MINUTES }
+    }
+
+    fun parseCustomMinutes(rawInput: String): Int? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty() || trimmed.any { !it.isDigit() }) return null
+        val value = trimmed.toIntOrNull() ?: return null
+        return value.takeIf { it in MIN_CUSTOM_MINUTES..MAX_CUSTOM_MINUTES }
+    }
+
+    fun formatDurationShort(totalMinutes: Int): String {
+        val safe = totalMinutes.coerceAtLeast(0)
+        val h = safe / 60
+        val m = safe % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "$m min"
+        }
+    }
 
     fun computeRemainingMs(targetEpochMs: Long, nowEpochMs: Long): Long =
         (targetEpochMs - nowEpochMs).coerceAtLeast(0L)
@@ -165,11 +193,12 @@ class SleepTimerManager(context: Context) {
             cancel()
             return
         }
+        val safeMinutes = minutes.coerceIn(SleepTimerMath.MIN_CUSTOM_MINUTES, SleepTimerMath.MAX_CUSTOM_MINUTES)
         val now = System.currentTimeMillis()
-        val target = now + minutes * 60_000L
-        persist(MODE_TIMED, target, minutes, "")
+        val target = now + safeMinutes * 60_000L
+        persist(MODE_TIMED, target, safeMinutes, "")
         _state.value = SleepTimerState(
-            mode = SleepTimerMode.Timed(targetEpochMs = target, durationMinutes = minutes),
+            mode = SleepTimerMode.Timed(targetEpochMs = target, durationMinutes = safeMinutes),
             remainingMs = SleepTimerMath.computeRemainingMs(target, now)
         )
         startCountdownLoop()
