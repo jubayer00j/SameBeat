@@ -35,7 +35,8 @@ data class DiscoverCatalog(
     val listenAgain: List<Track>,
     val isFromYouTubeMusic: Boolean,
     val sectionErrors: Map<String, String> = emptyMap(),
-    val authExpired: Boolean = false
+    val authExpired: Boolean = false,
+    val likedSyncComplete: Boolean = true
 )
 
 /**
@@ -85,14 +86,30 @@ class InnerTubeClient(
         val sectionErrors = linkedMapOf<String, String>()
         var authExpired = false
 
-        // 1. Liked songs (independent)
-        val liked: List<Track> = runCatching {
-            browseTracks("FEmusic_liked_videos", creds.rawCookieHeader, creds.sapisid)
+        // 1. Liked songs (independent, paginated across all pages up to MAX_PAGINATION_PAGES)
+        val likedFetch: InnerTubePaginationHelper.PaginatedFetchResult<Track> = runCatching {
+            val primary = browseTracksPaginated(
+                browseId = "FEmusic_liked_videos",
+                cookieHeader = creds.rawCookieHeader,
+                sapisid = creds.sapisid,
+                maxPages = MAX_PAGINATION_PAGES
+            )
+            if (primary.items.isNotEmpty()) {
+                primary
+            } else {
+                browseTracksPaginated(
+                    browseId = "VLLM",
+                    cookieHeader = creds.rawCookieHeader,
+                    sapisid = creds.sapisid,
+                    maxPages = MAX_PAGINATION_PAGES
+                )
+            }
         }.onFailure { err ->
             Log.w(TAG, "Liked songs sync failed: ${err.message}", err)
             if (err is AuthExpiredException) authExpired = true
             else sectionErrors["liked"] = err.message ?: "Liked songs failed"
-        }.getOrDefault(emptyList())
+        }.getOrDefault(InnerTubePaginationHelper.PaginatedFetchResult(emptyList(), 0, isComplete = false))
+        val liked = likedFetch.items
 
         // 2. User playlists (independent, with fallback browseId if FEmusic_library_playlists returns 400)
         val playlists: List<PlaylistSummary> = runCatching {
@@ -122,10 +139,23 @@ class InnerTubeClient(
 
         if (liked.isNotEmpty()) {
             runCatching {
-                likedSongDao.clearAll()
-                likedSongDao.upsertAll(
-                    liked.map { LikedSongEntity(it.id, it.title, it.artist, it.thumbUrl, it.durationMs) }
-                )
+                val baseTs = System.currentTimeMillis()
+                val entities = liked.mapIndexed { idx, track ->
+                    LikedSongEntity(
+                        id = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        thumbUrl = track.thumbUrl,
+                        durationMs = track.durationMs,
+                        cachedAtMs = baseTs - idx
+                    )
+                }
+                // Only clear & replace local cache when ALL continuation pages completed cleanly;
+                // on a partial fetch, upsert fetched pages without wiping older cached likes.
+                if (likedFetch.isComplete) {
+                    likedSongDao.clearAll()
+                }
+                likedSongDao.upsertAll(entities)
             }
         }
         if (history.isNotEmpty()) {
@@ -151,9 +181,36 @@ class InnerTubeClient(
                 listenAgain = history,
                 isFromYouTubeMusic = true,
                 sectionErrors = sectionErrors,
-                authExpired = authExpired && !loadedAnything
+                authExpired = authExpired && !loadedAnything,
+                likedSyncComplete = likedFetch.isComplete
             )
         )
+    }
+
+    /**
+     * Fetches the signed-in user's full Liked Songs playlist (`FEmusic_liked_videos` / `VLLM`),
+     * following InnerTube continuation tokens across up to [maxPages] pages.
+     */
+    suspend fun fetchLikedSongs(
+        maxPages: Int = MAX_PAGINATION_PAGES
+    ): Result<InnerTubePaginationHelper.PaginatedFetchResult<Track>> = withContext(Dispatchers.IO) {
+        val creds = cookieStore.getCredentials()
+            ?: return@withContext Result.failure(AuthExpiredException("Connect your music account to sync liked songs."))
+        ensureWebRemixBootstrap(creds.rawCookieHeader)
+        try {
+            val primary = browseTracksPaginated("FEmusic_liked_videos", creds.rawCookieHeader, creds.sapisid, maxPages)
+            val result = if (primary.items.isNotEmpty()) {
+                primary
+            } else {
+                browseTracksPaginated("VLLM", creds.rawCookieHeader, creds.sapisid, maxPages)
+            }
+            Result.success(result)
+        } catch (e: AuthExpiredException) {
+            cookieStore.markExpired()
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun fetchPlaylistTracks(browseId: String): Result<List<Track>> = withContext(Dispatchers.IO) {
@@ -371,13 +428,17 @@ class InnerTubeClient(
     }
 
     /**
-     * Fetches the signed-in user's subscribed / library artists via InnerTube `WEB_REMIX`
-     * (`FEmusic_library_corpus_artists` -> `FEmusic_library_corpus_track_artists` -> `FEmusic_liked_artists`)
-     * using local on-device cookies + `SAPISIDHASH`.
+     * Fetches ALL of the signed-in user's subscribed / library artists via InnerTube `WEB_REMIX`
+     * (`FEmusic_library_corpus_artists` -> `FEmusic_library_corpus_track_artists` -> `FEmusic_liked_artists`),
+     * following InnerTube continuation tokens across up to [maxPages] pages.
      */
-    suspend fun fetchSubscribedArtists(): Result<List<SimilarArtistItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchSubscribedArtistsPaginated(
+        maxPages: Int = MAX_PAGINATION_PAGES
+    ): Result<InnerTubePaginationHelper.PaginatedFetchResult<SimilarArtistItem>> = withContext(Dispatchers.IO) {
         val creds = cookieStore.getCredentials()
-            ?: return@withContext Result.success(emptyList())
+            ?: return@withContext Result.success(
+                InnerTubePaginationHelper.PaginatedFetchResult(emptyList(), 0, isComplete = false)
+            )
         ensureWebRemixBootstrap(creds.rawCookieHeader)
 
         val browseIds = listOf(
@@ -386,20 +447,39 @@ class InnerTubeClient(
             "FEmusic_liked_artists"
         )
         var lastError: Exception? = null
+        var anySucceeded = false
         for (browseId in browseIds) {
             try {
-                val payload = buildBrowsePayload(buildInnerTubeContext(), browseId)
-                val responseJson = postInnerTube(
-                    endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
-                    operationLabel = "browse($browseId)",
-                    payload = payload,
-                    cookieHeader = creds.rawCookieHeader,
-                    sapisid = creds.sapisid,
-                    requireAuthenticated = true
+                val pageResult = InnerTubePaginationHelper.paginate(
+                    maxPages = maxPages,
+                    maxItems = MAX_PAGINATION_ITEMS,
+                    fetchInitial = {
+                        val payload = buildBrowsePayload(buildInnerTubeContext(), browseId)
+                        postInnerTube(
+                            endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                            operationLabel = "browse($browseId)",
+                            payload = payload,
+                            cookieHeader = creds.rawCookieHeader,
+                            sapisid = creds.sapisid,
+                            requireAuthenticated = true
+                        )
+                    },
+                    fetchContinuation = { token, pageIndex ->
+                        postBrowseContinuation(
+                            browseId = browseId,
+                            continuationToken = token,
+                            pageIndex = pageIndex,
+                            cookieHeader = creds.rawCookieHeader,
+                            sapisid = creds.sapisid
+                        )
+                    },
+                    extractItems = { json -> parseLibraryArtistsJson(json) },
+                    extractNextToken = { json -> extractContinuationToken(json) },
+                    keyOf = { it.channelId }
                 )
-                val artists = parseLibraryArtistsJson(responseJson)
-                if (artists.isNotEmpty()) {
-                    return@withContext Result.success(artists)
+                anySucceeded = true
+                if (pageResult.items.isNotEmpty()) {
+                    return@withContext Result.success(pageResult)
                 }
             } catch (e: AuthExpiredException) {
                 cookieStore.markExpired()
@@ -408,8 +488,15 @@ class InnerTubeClient(
                 lastError = e
             }
         }
-        if (lastError != null) Result.failure(lastError) else Result.success(emptyList())
+        if (lastError != null && !anySucceeded) {
+            Result.failure(lastError)
+        } else {
+            Result.success(InnerTubePaginationHelper.PaginatedFetchResult(emptyList(), 1, isComplete = anySucceeded))
+        }
     }
+
+    suspend fun fetchSubscribedArtists(): Result<List<SimilarArtistItem>> =
+        fetchSubscribedArtistsPaginated().map { it.items }
 
     /**
      * Removes a like on the signed-in user's YouTube Music account (`POST youtubei/v1/like/removelike`).
@@ -712,62 +799,82 @@ class InnerTubeClient(
         return extractTracksFromJson(json).distinctBy { it.id }
     }
 
+    private fun postBrowseContinuation(
+        browseId: String,
+        continuationToken: String,
+        pageIndex: Int,
+        cookieHeader: String,
+        sapisid: String
+    ): JsonObject {
+        val contPayload = JsonObject().apply {
+            add("context", buildInnerTubeContext())
+            addProperty("continuation", continuationToken)
+        }
+        val encoded = java.net.URLEncoder.encode(continuationToken, "UTF-8")
+        return postInnerTube(
+            endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&ctoken=$encoded&continuation=$encoded&type=next",
+            operationLabel = "$browseId#p$pageIndex",
+            payload = contPayload,
+            cookieHeader = cookieHeader,
+            sapisid = sapisid,
+            requireAuthenticated = true
+        )
+    }
+
     /**
-     * Loads a playlist's first page plus any InnerTube `continuation` pages (up to [MAX_PLAYLIST_PAGES])
+     * Loads a playlist/liked feed's first page plus ALL InnerTube `continuation` pages
+     * (up to [maxPages] / [MAX_PAGINATION_ITEMS]) and reports whether pagination completed cleanly.
+     */
+    private fun browseTracksPaginated(
+        browseId: String,
+        cookieHeader: String,
+        sapisid: String,
+        maxPages: Int = MAX_PAGINATION_PAGES
+    ): InnerTubePaginationHelper.PaginatedFetchResult<Track> {
+        return InnerTubePaginationHelper.paginate(
+            maxPages = maxPages,
+            maxItems = MAX_PAGINATION_ITEMS,
+            fetchInitial = {
+                val initialPayload = JsonObject().apply {
+                    add("context", buildInnerTubeContext())
+                    addProperty("browseId", browseId)
+                }
+                postInnerTube(
+                    endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                    operationLabel = browseId,
+                    payload = initialPayload,
+                    cookieHeader = cookieHeader,
+                    sapisid = sapisid,
+                    requireAuthenticated = true
+                )
+            },
+            fetchContinuation = { token, pageIndex ->
+                postBrowseContinuation(
+                    browseId = browseId,
+                    continuationToken = token,
+                    pageIndex = pageIndex,
+                    cookieHeader = cookieHeader,
+                    sapisid = sapisid
+                )
+            },
+            extractItems = { json -> extractTracksFromJson(json) },
+            extractNextToken = { json -> extractContinuationToken(json) },
+            keyOf = { it.id },
+            onContinuationError = { pageIndex, err ->
+                Log.w(TAG, "Continuation page $pageIndex failed for $browseId: ${err.message}")
+            }
+        )
+    }
+
+    /**
+     * Loads a playlist's first page plus any InnerTube `continuation` pages (up to [MAX_PAGINATION_PAGES])
      * so long playlists display all tracks cleanly without failing if a trailing continuation fails.
      */
     private fun browseTracksWithContinuations(
         browseId: String,
         cookieHeader: String,
         sapisid: String
-    ): List<Track> {
-        val initialPayload = JsonObject().apply {
-            add("context", buildInnerTubeContext())
-            addProperty("browseId", browseId)
-        }
-        val firstJson = postInnerTube(
-            endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
-            operationLabel = browseId,
-            payload = initialPayload,
-            cookieHeader = cookieHeader,
-            sapisid = sapisid,
-            requireAuthenticated = true
-        )
-
-        val collected = LinkedHashMap<String, Track>()
-        extractTracksFromJson(firstJson).forEach { collected.putIfAbsent(it.id, it) }
-
-        val seenTokens = HashSet<String>()
-        var nextToken = extractContinuationToken(firstJson)
-        var page = 1
-
-        while (!nextToken.isNullOrBlank() && page < MAX_PLAYLIST_PAGES && seenTokens.add(nextToken)) {
-            val contPayload = JsonObject().apply {
-                add("context", buildInnerTubeContext())
-                addProperty("continuation", nextToken)
-            }
-            val contJson = runCatching {
-                postInnerTube(
-                    endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&ctoken=$nextToken&continuation=$nextToken&type=next",
-                    operationLabel = "$browseId#p$page",
-                    payload = contPayload,
-                    cookieHeader = cookieHeader,
-                    sapisid = sapisid,
-                    requireAuthenticated = true
-                )
-            }.onFailure { err ->
-                Log.w(TAG, "Playlist continuation page $page failed for $browseId: ${err.message}")
-            }.getOrNull() ?: break
-
-            val beforeSize = collected.size
-            extractTracksFromJson(contJson).forEach { collected.putIfAbsent(it.id, it) }
-            nextToken = extractContinuationToken(contJson)
-            page += 1
-            if (collected.size == beforeSize) break
-        }
-
-        return collected.values.toList()
-    }
+    ): List<Track> = browseTracksPaginated(browseId, cookieHeader, sapisid, MAX_PAGINATION_PAGES).items
 
     private fun browsePlaylists(browseId: String, cookieHeader: String, sapisid: String): List<PlaylistSummary> {
         val payload = JsonObject().apply {
@@ -999,7 +1106,8 @@ class InnerTubeClient(
         private const val TAG = "SameBeatInnerTube"
         private const val ORIGIN = "https://music.youtube.com"
         private const val FALLBACK_CLIENT_VERSION = "1.20250317.01.00"
-        private const val MAX_PLAYLIST_PAGES = 10
+        private const val MAX_PAGINATION_PAGES = 20
+        private const val MAX_PAGINATION_ITEMS = 2000
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
@@ -2276,3 +2384,122 @@ object SearchRankingEngine {
         )
     }
 }
+
+/**
+ * Pure, unit-testable InnerTube continuation pagination & reconciliation helper.
+ *
+ * Guarantees:
+ *  - Traverses `continuationItemRenderer` / `nextContinuationData` across all pages up to
+ *    [DEFAULT_MAX_PAGES] (20) and [DEFAULT_MAX_ITEMS] (2000), guarding against duplicate tokens.
+ *  - Tracks [PaginatedFetchResult.isComplete]: `true` only when pagination terminates cleanly
+ *    without a mid-stream error.
+ *  - [reconcileFetchedSet] NEVER wipes existing cached items on a partial/failed fetch — it
+ *    only replaces the full set after a complete fetch, and merges fetched pages on partial failure.
+ */
+object InnerTubePaginationHelper {
+    const val DEFAULT_MAX_PAGES = 20
+    const val DEFAULT_MAX_ITEMS = 2000
+
+    data class PaginatedFetchResult<T>(
+        val items: List<T>,
+        val pagesFetched: Int,
+        val isComplete: Boolean
+    )
+
+    fun <T> paginate(
+        maxPages: Int = DEFAULT_MAX_PAGES,
+        maxItems: Int = DEFAULT_MAX_ITEMS,
+        fetchInitial: () -> JsonObject,
+        fetchContinuation: (token: String, pageIndex: Int) -> JsonObject,
+        extractItems: (JsonObject) -> List<T>,
+        extractNextToken: (JsonObject) -> String?,
+        keyOf: (T) -> String,
+        onContinuationError: ((pageIndex: Int, error: Throwable) -> Unit)? = null
+    ): PaginatedFetchResult<T> {
+        val safeMaxPages = maxPages.coerceAtLeast(1)
+        val safeMaxItems = maxItems.coerceAtLeast(1)
+        val firstJson = fetchInitial()
+
+        val collected = LinkedHashMap<String, T>()
+        extractItems(firstJson).forEach { item ->
+            val key = keyOf(item).trim()
+            if (key.isNotEmpty() && collected.size < safeMaxItems) {
+                collected.putIfAbsent(key, item)
+            }
+        }
+
+        val seenTokens = HashSet<String>()
+        var nextToken = extractNextToken(firstJson)?.takeIf { it.isNotBlank() }
+        var pagesFetched = 1
+        var isComplete = true
+
+        while (!nextToken.isNullOrBlank() &&
+            pagesFetched < safeMaxPages &&
+            collected.size < safeMaxItems &&
+            seenTokens.add(nextToken)
+        ) {
+            val contJson = try {
+                fetchContinuation(nextToken, pagesFetched)
+            } catch (auth: InnerTubeClient.AuthExpiredException) {
+                throw auth
+            } catch (t: Throwable) {
+                isComplete = false
+                onContinuationError?.invoke(pagesFetched, t)
+                break
+            }
+
+            val beforeSize = collected.size
+            extractItems(contJson).forEach { item ->
+                val key = keyOf(item).trim()
+                if (key.isNotEmpty() && collected.size < safeMaxItems) {
+                    collected.putIfAbsent(key, item)
+                }
+            }
+            pagesFetched += 1
+            nextToken = extractNextToken(contJson)?.takeIf { it.isNotBlank() }
+            if (collected.size == beforeSize && nextToken == null) break
+            if (collected.size == beforeSize) break
+        }
+
+        return PaginatedFetchResult(
+            items = collected.values.toList(),
+            pagesFetched = pagesFetched,
+            isComplete = isComplete
+        )
+    }
+
+    /**
+     * Safely reconciles [existing] cached items with a paginated [fetched] result:
+     *  - Complete non-empty fetch -> authoritative replacement with [fetched.items].
+     *  - Complete empty fetch -> keeps [existing] unless [allowEmptyReplacement] is true.
+     *  - Partial/incomplete fetch -> merges [fetched.items] ahead of [existing] without dropping
+     *    unreached cached items.
+     */
+    fun <T> reconcileFetchedSet(
+        existing: List<T>,
+        fetched: PaginatedFetchResult<T>,
+        keyOf: (T) -> String,
+        allowEmptyReplacement: Boolean = false
+    ): List<T> {
+        if (fetched.isComplete) {
+            if (fetched.items.isNotEmpty() || allowEmptyReplacement || existing.isEmpty()) {
+                return fetched.items
+            }
+            return existing
+        }
+        if (fetched.items.isEmpty()) {
+            return existing
+        }
+        val merged = LinkedHashMap<String, T>(fetched.items.size + existing.size)
+        fetched.items.forEach { item ->
+            val key = keyOf(item).trim()
+            if (key.isNotEmpty()) merged.putIfAbsent(key, item)
+        }
+        existing.forEach { item ->
+            val key = keyOf(item).trim()
+            if (key.isNotEmpty()) merged.putIfAbsent(key, item)
+        }
+        return merged.values.toList()
+    }
+}
+

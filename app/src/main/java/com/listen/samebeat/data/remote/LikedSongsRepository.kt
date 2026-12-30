@@ -60,9 +60,18 @@ class LikedSongsRepository(
         return videoId in likedTrackIds.value
     }
 
-    fun applyRefreshedLikedSongs(fetched: List<Track>) {
+    fun applyRefreshedLikedSongs(fetched: List<Track>, isComplete: Boolean = true) {
+        val base = InnerTubePaginationHelper.reconcileFetchedSet(
+            existing = _likedSongs.value,
+            fetched = InnerTubePaginationHelper.PaginatedFetchResult(
+                items = fetched,
+                pagesFetched = 1,
+                isComplete = isComplete
+            ),
+            keyOf = { it.id }
+        )
         _likedSongs.value = LikedSongsReconciler.mergeRefreshWithInFlight(
-            refreshedList = fetched,
+            refreshedList = base,
             inFlightDesired = inFlightLikeToggles
         )
     }

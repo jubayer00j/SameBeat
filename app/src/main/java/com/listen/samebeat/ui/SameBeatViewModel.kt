@@ -121,7 +121,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private val _playlists = MutableStateFlow<List<PlaylistSummary>>(emptyList())
     val playlists: StateFlow<List<PlaylistSummary>> = _playlists.asStateFlow()
 
-    private val _subscribedArtists = MutableStateFlow<List<SimilarArtistItem>>(emptyList())
+    private val _subscribedArtists = MutableStateFlow(
+        container.preferencesRepository.loadCachedSubscribedArtists()
+    )
     val subscribedArtists: StateFlow<List<SimilarArtistItem>> = _subscribedArtists.asStateFlow()
 
     private val _listenAgain = MutableStateFlow<List<Track>>(emptyList())
@@ -1132,7 +1134,24 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             errorMessage = null
         )
         val result = container.innerTubeClient.getArtistChannel(channelId)
-        result.onSuccess { details ->
+        result.onSuccess { rawDetails ->
+            val hydratedSubscribed = rawDetails.isSubscribed ||
+                (ytMusicStatus.value == YtMusicStatus.CONNECTED &&
+                    _subscribedArtists.value.any { it.channelId == channelId } &&
+                    rawDetails.subscriberText.isBlank())
+            val details = rawDetails.copy(isSubscribed = hydratedSubscribed)
+            if (details.isSubscribed && _subscribedArtists.value.none { it.channelId == details.channelId }) {
+                val updated = listOf(
+                    SimilarArtistItem(
+                        channelId = details.channelId,
+                        name = details.name,
+                        subscriberText = details.subscriberText,
+                        thumbUrl = details.avatarUrl.ifBlank { details.bannerUrl }
+                    )
+                ) + _subscribedArtists.value
+                _subscribedArtists.value = updated
+                container.preferencesRepository.saveCachedSubscribedArtists(updated)
+            }
             _artistChannelState.value = ArtistChannelUiState(
                 channelId = channelId,
                 artistNameHint = details.name,
@@ -1189,7 +1208,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     _artistChannelState.value = latest.copy(isUpdatingSubscription = false)
                 }
                 val currentSubs = _subscribedArtists.value
-                _subscribedArtists.value = if (targetSubscribed) {
+                val updatedSubs = if (targetSubscribed) {
                     val item = SimilarArtistItem(
                         channelId = details.channelId,
                         name = details.name,
@@ -1200,6 +1219,8 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                 } else {
                     currentSubs.filterNot { it.channelId == details.channelId }
                 }
+                _subscribedArtists.value = updatedSubs
+                container.preferencesRepository.saveCachedSubscribedArtists(updatedSubs)
                 _snackbarMessage.value = if (targetSubscribed) {
                     "Subscribed to ${details.name}"
                 } else {
@@ -1625,6 +1646,9 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     fun isLocalFileReadable(localPath: String): Boolean =
         container.offlineDownloadManager.isLocalFileReadable(localPath)
 
+    private val _hapticFeedbackTick = MutableStateFlow(0L)
+    val hapticFeedbackTick: StateFlow<Long> = _hapticFeedbackTick.asStateFlow()
+
     fun requestSaveTrackToDevice(
         track: Track,
         onReadyToLaunchPicker: (Track, com.listen.samebeat.data.download.DeviceExportHelper.ExportSpec) -> Unit
@@ -1639,11 +1663,14 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         viewModelScope.launch {
             _snackbarMessage.value = "Saving \"${track.title}\" to device…"
             val result = container.offlineDownloadManager.exportTrackToUri(track, destinationUri)
-            result.onSuccess { bytes ->
-                val sizeLabel = com.listen.samebeat.data.download.DownloadStorageHelper.formatBytes(bytes)
-                _snackbarMessage.value = "Saved \"${track.title}\" ($sizeLabel)"
+            result.onSuccess {
+                _hapticFeedbackTick.value += 1L
+                _snackbarMessage.value = com.listen.samebeat.data.download.DeviceExportHelper
+                    .formatSavedSnackbarMessage(track)
             }.onFailure { err ->
-                _snackbarMessage.value = "Save failed: ${err.localizedMessage ?: "Couldn't export audio"}"
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't export audio"
+                _snackbarMessage.value = "Couldn't save \"${track.title}\": $reason"
             }
         }
     }
@@ -1920,9 +1947,17 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             loadMusicNotifications(isRefresh = false, silent = true)
         }
         viewModelScope.launch {
-            container.innerTubeClient.fetchSubscribedArtists().onSuccess { artists ->
-                if (artists.isNotEmpty() || _subscribedArtists.value.isEmpty()) {
-                    _subscribedArtists.value = artists
+            container.innerTubeClient.fetchSubscribedArtistsPaginated().onSuccess { pageResult ->
+                val reconciled = com.listen.samebeat.data.remote.InnerTubePaginationHelper.reconcileFetchedSet(
+                    existing = _subscribedArtists.value,
+                    fetched = pageResult,
+                    keyOf = { it.channelId }
+                )
+                if (reconciled != _subscribedArtists.value) {
+                    _subscribedArtists.value = reconciled
+                }
+                if (reconciled.isNotEmpty() || (pageResult.isComplete && _subscribedArtists.value.isEmpty())) {
+                    container.preferencesRepository.saveCachedSubscribedArtists(reconciled)
                 }
             }
         }
@@ -1935,7 +1970,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             result.onSuccess { catalog ->
                 if (catalog.isFromYouTubeMusic) {
                     if (catalog.likedSongs.isNotEmpty()) {
-                        container.likedSongsRepository.applyRefreshedLikedSongs(catalog.likedSongs)
+                        container.likedSongsRepository.applyRefreshedLikedSongs(
+                            fetched = catalog.likedSongs,
+                            isComplete = catalog.likedSyncComplete
+                        )
                     }
                     if (catalog.playlists.isNotEmpty()) {
                         val refreshedIds = catalog.playlists.mapTo(HashSet()) {
@@ -2166,6 +2204,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         container.likedSongsRepository.clearAll()
         _playlists.value = emptyList()
         _subscribedArtists.value = emptyList()
+        container.preferencesRepository.saveCachedSubscribedArtists(emptyList())
         _homeFeedState.value = HomeFeedUiState()
         _notificationsState.value = com.listen.samebeat.ui.components.MusicNotificationsUiState()
         _ytMusicError.value = null
