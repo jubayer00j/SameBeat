@@ -268,8 +268,8 @@ fun DownloadedTrackBadge(
 /**
  * Soft blurred album art ambient glow for Liquid Glass Now Playing & LyricsSheet.
  * Uses upscaled artwork + RenderEffect blur on API 31+, and a fast one-time off-main-thread
- * StackBlur on a ~120x120 bitmap (cached in memory per URL) before bilinear upscaling on
- * API 26–30 (Android 8.1) so there is zero blocky silhouette and smooth 60fps scrolling.
+ * StackBlur on a ~180x180 bitmap (cached in memory per URL/size/radius) before bilinear upscaling on
+ * API 26–30 (Android 8.1) so album art stays softly recognizable with smooth 60fps scrolling.
  */
 @Composable
 fun LiquidGlassAlbumBackdrop(
@@ -309,11 +309,12 @@ fun LiquidGlassAlbumBackdrop(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(36.dp)
+                        .blur(22.dp)
                 )
             } else {
-                val blurRadius = 12
-                val cacheKey = "${primaryUrl}_$blurRadius"
+                val blurRadius = 7
+                val workDim = 180
+                val cacheKey = "${primaryUrl}_${workDim}_$blurRadius"
                 var blurredBitmap by remember(cacheKey) {
                     mutableStateOf<android.graphics.Bitmap?>(FastStackBlur.getCached(cacheKey))
                 }
@@ -327,7 +328,7 @@ fun LiquidGlassAlbumBackdrop(
                         suspend fun loadSmall(target: String): android.graphics.Bitmap? {
                             val req = ImageRequest.Builder(context)
                                 .data(target)
-                                .size(120, 120)
+                                .size(workDim, workDim)
                                 .allowHardware(false)
                                 .build()
                             val res = imageLoader.execute(req) as? SuccessResult
@@ -337,7 +338,7 @@ fun LiquidGlassAlbumBackdrop(
                             val src = loadSmall(primaryUrl)
                                 ?: fallbackUrl?.let { loadSmall(it) }
                                 ?: return@runCatching null
-                            FastStackBlur.blur(src, radius = blurRadius, maxDim = 120)
+                            FastStackBlur.blur(src, radius = blurRadius, maxDim = workDim)
                         }.getOrNull()
                     }
                     if (computed != null) {
@@ -357,16 +358,16 @@ fun LiquidGlassAlbumBackdrop(
                 }
             }
         }
-        // Soft atmospheric tint + dark frosted scrim so glass cards and white text stay razor crisp
+        // Soft atmospheric tint + dark frosted scrim so album colors pop gently while glass cards and white text stay crisp
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            Color(0xFF081424).copy(alpha = (scrimAlpha * 0.78f).coerceIn(0.35f, 0.85f)),
-                            Color(0xFF07101C).copy(alpha = scrimAlpha.coerceIn(0.45f, 0.90f)),
-                            Color(0xFF060E1A).copy(alpha = (scrimAlpha + 0.14f).coerceIn(0.55f, 0.94f))
+                            Color(0xFF081424).copy(alpha = (scrimAlpha * 0.74f).coerceIn(0.32f, 0.82f)),
+                            Color(0xFF07101C).copy(alpha = (scrimAlpha * 0.94f).coerceIn(0.42f, 0.88f)),
+                            Color(0xFF060E1A).copy(alpha = (scrimAlpha + 0.08f).coerceIn(0.50f, 0.92f))
                         )
                     )
                 )

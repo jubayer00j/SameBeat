@@ -8,8 +8,8 @@ import kotlin.math.min
 
 /**
  * Fast, zero-dependency in-memory StackBlur for API 26–30 (Android 8.1) Liquid Glass
- * album backdrops. Runs on a small ~120x120 bitmap off the main thread (<3ms) and
- * caches the blurred result per URL so re-opens and sheet transitions are instant.
+ * album backdrops. Runs on a small ~180x180 bitmap off the main thread and
+ * caches the blurred result per URL/size/radius so re-opens and sheet transitions are instant.
  */
 object FastStackBlur {
 
@@ -29,7 +29,7 @@ object FastStackBlur {
      * Produces a blurred ARGB_8888 copy of [source] using Mario Klingemann's StackBlur.
      * Downscales if larger than [maxDim] so CPU and memory remain tiny on 3 GB RAM devices.
      */
-    fun blur(source: Bitmap, radius: Int = 12, maxDim: Int = 120): Bitmap {
+    fun blur(source: Bitmap, radius: Int = 7, maxDim: Int = 180): Bitmap {
         val safeRadius = radius.coerceIn(2, 24)
         val w0 = source.width.coerceAtLeast(1)
         val h0 = source.height.coerceAtLeast(1)
