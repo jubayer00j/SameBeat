@@ -66,7 +66,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import coil.ImageLoader
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.playback.SleepTimerState
@@ -919,13 +923,13 @@ fun ThreeLineLyricsStripCard(
         }
         val extracted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                val req = coil.request.ImageRequest.Builder(context)
+                val req = ImageRequest.Builder(context)
                     .data(url)
                     .size(96, 96)
                     .allowHardware(false)
                     .build()
-                val res = imageLoader.execute(req) as? coil.request.SuccessResult
-                val bmp = (res?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                val res = imageLoader.execute(req) as? SuccessResult
+                val bmp = res?.image?.toBitmap()
                     ?: return@runCatching null
                 val palette = androidx.palette.graphics.Palette.from(bmp).maximumColorCount(12).generate()
                 val rgb = palette.vibrantSwatch?.rgb

@@ -4,24 +4,24 @@ kotlin = "2.5.0"
 ksp = "2.3.16"
 googleServices = "4.6.0"
 
-coreKtx = "1.15.0"
+coreKtx = "1.20.0"
 coreSplashscreen = "1.2.0"
-lifecycle = "2.8.7"
+lifecycle = "2.11.1"
 activityCompose = "1.13.1"
-composeBom = "2024.12.01"
-navigationCompose = "2.8.5"
+composeBom = "2026.12.00"
+navigationCompose = "2.10.2"
 material = "1.14.0"
 
 coroutines = "1.11.0"
 room = "2.8.5"
 media3 = "1.11.2"
 palette = "1.0.0"
-coil = "2.7.0"
+coil = "3.7.0"
 firebaseBom = "35.3.0"
 credentials = "1.6.0"
 googleid = "1.2.1"
 securityCrypto = "1.1.0"
-okhttp = "4.12.0"
+okhttp = "5.5.1"
 gson = "2.15.0"
 newpipeExtractor = "v0.27.2"
 desugarJdkLibsNio = "2.1.5"
@@ -60,8 +60,9 @@ androidx-media3-session = { group = "androidx.media3", name = "media3-session", 
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 
 androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", version.ref = "palette" }
-coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
-coil-gif = { group = "io.coil-kt", name = "coil-gif", version.ref = "coil" }
+coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
+coil-gif = { group = "io.coil-kt.coil3", name = "coil-gif", version.ref = "coil" }
+coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }

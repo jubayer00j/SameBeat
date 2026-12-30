@@ -3,11 +3,13 @@ package com.listen.samebeat
 import android.app.Application
 import android.content.Context
 import android.os.Build
-import coil.ImageLoader
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
+import coil3.ImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
+import coil3.memory.MemoryCache
+import coil3.request.crossfade
 import com.listen.samebeat.data.local.PreferencesRepository
 import com.listen.samebeat.data.local.SameBeatDatabase
 import com.listen.samebeat.data.local.SecureCookieStore
@@ -40,14 +42,14 @@ class SameBeatContainer(context: Context) {
         .crossfade(true)
         .components {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                add(ImageDecoderDecoder.Factory())
+                add(AnimatedImageDecoder.Factory())
             } else {
                 add(GifDecoder.Factory())
             }
         }
         .memoryCache {
-            MemoryCache.Builder(appContext)
-                .maxSizePercent(0.18)
+            MemoryCache.Builder()
+                .maxSizePercent(appContext, 0.18)
                 .build()
         }
         .diskCache {
@@ -56,7 +58,6 @@ class SameBeatContainer(context: Context) {
                 .maxSizeBytes(48L * 1024L * 1024L)
                 .build()
         }
-        .respectCacheHeaders(false)
         .build()
 
     val firebaseManager: FirebaseManager = FirebaseManager(appContext)

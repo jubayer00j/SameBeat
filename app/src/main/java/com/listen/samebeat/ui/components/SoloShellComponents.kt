@@ -5,7 +5,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
-import android.graphics.drawable.BitmapDrawable
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -66,9 +65,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
@@ -436,7 +437,7 @@ fun PersistentMiniPlayerBar(
                     .allowHardware(false)
                     .build()
                 val res = imageLoader.execute(req) as? SuccessResult
-                val bmp = (res?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                val bmp = res?.image?.toBitmap() ?: return@runCatching null
                 val palette = Palette.from(bmp).maximumColorCount(10).generate()
                 val rgb = palette.vibrantSwatch?.rgb
                     ?: palette.lightVibrantSwatch?.rgb

@@ -79,10 +79,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.ImageLoader
-import coil.compose.SubcomposeAsyncImage
+import coil3.ImageLoader
+import coil3.compose.SubcomposeAsyncImage
 import java.io.File
-import coil.request.ImageRequest
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.listen.samebeat.data.remote.BuiltInSticker
 import com.listen.samebeat.data.remote.BuiltInStickerCatalog
 import com.listen.samebeat.data.remote.ChatGifRepository

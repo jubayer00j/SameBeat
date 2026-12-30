@@ -1,6 +1,5 @@
 package com.listen.samebeat.ui.components
 
-import android.graphics.drawable.BitmapDrawable
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -88,10 +87,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.request.crossfade
+import coil3.toBitmap
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
 import com.listen.samebeat.ui.theme.sameBeatCardSurface
@@ -328,7 +330,7 @@ fun LiquidGlassAlbumBackdrop(
                                 .allowHardware(false)
                                 .build()
                             val res = imageLoader.execute(req) as? SuccessResult
-                            return (res?.drawable as? BitmapDrawable)?.bitmap
+                            return res?.image?.toBitmap()
                         }
                         runCatching {
                             val src = loadSmall(primaryUrl)
@@ -399,7 +401,7 @@ fun MinimalProAlbumTintBackdrop(
                     .allowHardware(false)
                     .build()
                 val res = imageLoader.execute(req) as? SuccessResult
-                val bmp = (res?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                val bmp = res?.image?.toBitmap() ?: return@runCatching null
                 val palette = Palette.from(bmp).maximumColorCount(10).generate()
                 val rgb = palette.darkMutedSwatch?.rgb
                     ?: palette.mutedSwatch?.rgb
@@ -756,7 +758,7 @@ fun AuroraNowPlayingCard(
                             .allowHardware(false)
                             .build()
                         val res = imageLoader.execute(req) as? SuccessResult
-                        val bmp = (res?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                        val bmp = res?.image?.toBitmap() ?: return@runCatching null
                         val palette = Palette.from(bmp).maximumColorCount(12).generate()
                         val swatchRgb = palette.vibrantSwatch?.rgb
                             ?: palette.lightVibrantSwatch?.rgb

@@ -53,7 +53,11 @@ val tenorApiKey = resolveOptionalSecret("TENOR_API_KEY")
 
 android {
     namespace = "com.listen.samebeat"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.listen.samebeat"
@@ -161,6 +165,7 @@ dependencies {
     implementation(libs.androidx.palette.ktx)
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
+    implementation(libs.coil.network.okhttp)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)

@@ -66,7 +66,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import coil.ImageLoader
+import coil3.ImageLoader
 import com.listen.samebeat.data.download.DownloadStatus
 import com.listen.samebeat.data.local.DownloadedTrackEntity
 import com.listen.samebeat.data.local.LocalPlaylistTrackEntity

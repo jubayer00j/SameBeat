@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -44,9 +43,11 @@ import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.ImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -645,7 +646,7 @@ class SameBeatPlaybackService : MediaSessionService() {
                 .allowHardware(false)
                 .build()
             val result = runCatching { imageLoader.execute(req) }.getOrNull()
-            val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+            val bitmap = (result as? SuccessResult)?.image?.toBitmap()
             if (bitmap != null && !bitmap.isRecycled) {
                 val safeCopy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return@launch
                 val palette = runCatching { Palette.from(safeCopy).generate() }.getOrNull()

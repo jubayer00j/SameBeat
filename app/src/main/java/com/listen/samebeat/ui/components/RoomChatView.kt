@@ -127,7 +127,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.ImageLoader
+import coil3.ImageLoader
 import com.listen.samebeat.data.local.ChatImageCompressor
 import com.listen.samebeat.data.model.ChatHelpers
 import com.listen.samebeat.data.model.ChatMediaHelper

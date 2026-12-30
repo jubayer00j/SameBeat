@@ -64,8 +64,8 @@
 -dontwarn androidx.room.paging.**
 
 # --- Coil Image Loading ---
--keep class coil.** { *; }
--dontwarn coil.**
+-keep class coil3.** { *; }
+-dontwarn coil3.**
 
 # --- OkHttp & Okio ---
 -keep class okhttp3.** { *; }

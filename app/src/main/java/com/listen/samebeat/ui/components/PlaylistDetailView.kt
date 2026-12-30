@@ -49,7 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.ImageLoader
+import coil3.ImageLoader
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.PlaylistDetailState
 import com.listen.samebeat.ui.theme.LocalSameBeatTheme
