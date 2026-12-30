@@ -206,8 +206,9 @@ object ChatMediaType {
     const val TRACK = "TRACK"
     const val GIF = "GIF"
     const val STICKER = "STICKER"
+    const val IMAGE = "IMAGE"
 
-    val ALL = setOf(TEXT, TRACK, GIF, STICKER)
+    val ALL = setOf(TEXT, TRACK, GIF, STICKER, IMAGE)
 }
 
 data class ChatMessage(
@@ -226,6 +227,7 @@ data class ChatMessage(
     val mediaType: String = ChatMediaType.TEXT,
     val mediaUrl: String = "",
     val previewUrl: String = "",
+    val localMediaPath: String = "",
     val mediaWidth: Int = 0,
     val mediaHeight: Int = 0,
     val editedAtMs: Long = 0L,
@@ -235,7 +237,8 @@ data class ChatMessage(
     val isEdited: Boolean get() = editedAtMs > 0L
     val isGif: Boolean get() = mediaType == ChatMediaType.GIF && mediaUrl.isNotBlank()
     val isSticker: Boolean get() = mediaType == ChatMediaType.STICKER && mediaUrl.isNotBlank()
-    val isMediaOnly: Boolean get() = isGif || isSticker
+    val isImage: Boolean get() = mediaType == ChatMediaType.IMAGE && (localMediaPath.isNotBlank() || mediaUrl.isNotBlank())
+    val isMediaOnly: Boolean get() = isGif || isSticker || isImage
 }
 
 object ChatMediaHelper {
@@ -272,6 +275,7 @@ object ChatMediaHelper {
         return when (mediaType) {
             ChatMediaType.GIF -> if (cleanLabel.isNotBlank()) "GIF: $cleanLabel" else "Sent a GIF"
             ChatMediaType.STICKER -> if (cleanLabel.isNotBlank()) "Sticker: $cleanLabel" else "Sent a sticker"
+            ChatMediaType.IMAGE -> if (cleanLabel.isNotBlank()) cleanLabel else "Sent a photo"
             else -> cleanLabel
         }
     }
@@ -280,6 +284,7 @@ object ChatMediaHelper {
         message.sharedTrack != null -> "🎵 ${message.sharedTrack.title}"
         message.isGif -> "🎞️ GIF"
         message.isSticker -> "✨ ${message.text.ifBlank { "Sticker" }}"
+        message.isImage -> "📷 Photo"
         else -> message.text
     }.trim().take(120)
 

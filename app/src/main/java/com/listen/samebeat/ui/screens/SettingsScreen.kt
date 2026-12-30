@@ -1439,7 +1439,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Built by jubayer00j",
+                                    text = "Built by Jubayer Hossain",
                                     color = SameBeatColors.PrimaryText,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,

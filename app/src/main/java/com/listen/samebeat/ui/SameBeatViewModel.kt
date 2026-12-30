@@ -310,6 +310,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     private var playlistDetailJob: Job? = null
     private var bannerAdvanceJob: Job? = null
     private var initialUsernamePromptChecked = false
+    private var orphanChatCleanupTriggered = false
     private var unregisterWifiObserver: (() -> Unit)? = null
 
     private fun activeCurrentTrack(): Track? =
@@ -615,6 +616,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     return@collect
                 }
                 container.roomSyncRepository.observeUserActiveRoom(profile.uid)
+                if (!orphanChatCleanupTriggered) {
+                    orphanChatCleanupTriggered = true
+                    container.roomSyncRepository.cleanupOrphanedLocalRoomChats()
+                }
                 val remoteUsername = container.usernameRepository.fetchUsernameForUser(profile.uid)
                 if (!remoteUsername.isNullOrBlank()) {
                     _claimedUsername.value = remoteUsername
@@ -1756,6 +1761,35 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             mediaHeight = sticker.height,
             onError = { msg -> _snackbarMessage.value = msg }
         )
+    }
+
+    fun sendChatImageUri(
+        uri: android.net.Uri,
+        replyTo: com.listen.samebeat.data.model.ChatMessage? = null
+    ) {
+        if (activeRoom.value == null) return
+        onChatTypingChanged(false)
+        viewModelScope.launch {
+            when (val outcome = com.listen.samebeat.data.local.ChatImageCompressor.compressFromUri(container.appContext, uri)) {
+                is com.listen.samebeat.data.local.ChatImageCompressor.ImageCompressOutcome.VideoRejected -> {
+                    _snackbarMessage.value = com.listen.samebeat.data.local.ChatImageCompressor.VIDEO_REJECTED_MESSAGE
+                }
+                is com.listen.samebeat.data.local.ChatImageCompressor.ImageCompressOutcome.Error -> {
+                    _snackbarMessage.value = outcome.message
+                }
+                is com.listen.samebeat.data.local.ChatImageCompressor.ImageCompressOutcome.Success -> {
+                    val res = outcome.result
+                    container.roomSyncRepository.sendChatImage(
+                        webpBytes = res.webpBytes,
+                        width = res.width,
+                        height = res.height,
+                        user = effectiveChatUser(),
+                        replyTo = replyTo,
+                        onError = { msg -> _snackbarMessage.value = msg }
+                    )
+                }
+            }
+        }
     }
 
     fun retryChatMessage(messageId: String) {

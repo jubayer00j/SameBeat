@@ -87,6 +87,19 @@
               }
             }
           }
+        },
+        "chatRelay": {
+          ".write": "auth != null && data.exists() && !newData.exists() && (root.child('rooms').child($roomCode).child('hostUid').val() === auth.uid || !root.child('rooms').child($roomCode).child('members').exists())",
+          "$relayId": {
+            ".write": "auth != null && (root.child('rooms').child($roomCode).child('hostUid').val() === auth.uid || root.child('rooms').child($roomCode).child('members').child(auth.uid).exists()) && ((!data.exists() && newData.exists() && newData.child('senderUid').val() === auth.uid) || (data.exists() && !newData.exists()))",
+            ".validate": "newData.hasChildren(['id', 'op', 'senderUid', 'iv', 'ct', 'createdAtMs']) && newData.child('id').isString() && newData.child('id').val().length <= 96 && newData.child('op').isString() && newData.child('op').val().matches(/^(MSG|EDIT|DELETE|REACT)$/) && newData.child('senderUid').isString() && newData.child('senderUid').val().length <= 128 && newData.child('iv').isString() && newData.child('iv').val().length >= 12 && newData.child('iv').val().length <= 32 && newData.child('ct').isString() && newData.child('ct').val().length >= 1 && newData.child('ct').val().length <= 140000 && newData.child('createdAtMs').isNumber() && (!newData.child('targetMsgId').exists() || (newData.child('targetMsgId').isString() && newData.child('targetMsgId').val().length <= 96))",
+            "acks": {
+              "$uid": {
+                ".write": "auth != null && $uid === auth.uid && (root.child('rooms').child($roomCode).child('hostUid').val() === auth.uid || root.child('rooms').child($roomCode).child('members').child(auth.uid).exists())",
+                ".validate": "!newData.exists() || newData.val() === true"
+              }
+            }
+          }
         }
       }
     }

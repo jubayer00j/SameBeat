@@ -426,6 +426,75 @@ interface DownloadedTrackDao {
     suspend fun clearAll()
 }
 
+@Entity(
+    tableName = "room_chat_messages",
+    indices = [
+        androidx.room.Index(value = ["roomCode", "timestampMs"]),
+        androidx.room.Index(value = ["roomCode"])
+    ]
+)
+data class RoomChatMessageEntity(
+    @PrimaryKey val id: String,
+    val roomCode: String,
+    val senderUid: String,
+    val senderNameEnc: String,
+    val senderAvatar: String,
+    val textEnc: String,
+    val timestampMs: Long,
+    val reactionsEnc: String,
+    val replyToId: String,
+    val replyToAuthorEnc: String,
+    val replyToTextEnc: String,
+    val sharedTrackEnc: String,
+    val mediaType: String,
+    val mediaUrlEnc: String,
+    val previewUrlEnc: String,
+    val localMediaPath: String,
+    val mediaWidth: Int,
+    val mediaHeight: Int,
+    val editedAtMs: Long,
+    val sendStatus: String,
+    val sendError: String
+)
+
+@Dao
+interface RoomChatMessageDao {
+    @Query("SELECT * FROM room_chat_messages WHERE roomCode = :roomCode ORDER BY timestampMs ASC")
+    fun observeByRoom(roomCode: String): Flow<List<RoomChatMessageEntity>>
+
+    @Query("SELECT * FROM room_chat_messages WHERE roomCode = :roomCode ORDER BY timestampMs ASC")
+    suspend fun getByRoom(roomCode: String): List<RoomChatMessageEntity>
+
+    @Query("SELECT * FROM room_chat_messages WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): RoomChatMessageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: RoomChatMessageEntity)
+
+    @Query("DELETE FROM room_chat_messages WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM room_chat_messages WHERE roomCode = :roomCode")
+    suspend fun deleteByRoom(roomCode: String)
+
+    @Query("SELECT DISTINCT roomCode FROM room_chat_messages")
+    suspend fun getDistinctRoomCodes(): List<String>
+
+    @Query(
+        """
+        DELETE FROM room_chat_messages
+        WHERE roomCode = :roomCode
+        AND id NOT IN (
+            SELECT id FROM room_chat_messages
+            WHERE roomCode = :roomCode
+            ORDER BY timestampMs DESC
+            LIMIT :limit
+        )
+        """
+    )
+    suspend fun trimRoomToLimit(roomCode: String, limit: Int = 200)
+}
+
 @Database(
     entities = [
         LikedSongEntity::class,
@@ -437,9 +506,10 @@ interface DownloadedTrackDao {
         LocalPlaylistEntity::class,
         LocalPlaylistTrackEntity::class,
         RecentlyPlayedEntity::class,
-        DownloadedTrackEntity::class
+        DownloadedTrackEntity::class,
+        RoomChatMessageEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SameBeatDatabase : RoomDatabase() {
@@ -452,6 +522,7 @@ abstract class SameBeatDatabase : RoomDatabase() {
     abstract fun localPlaylistDao(): LocalPlaylistDao
     abstract fun recentlyPlayedDao(): RecentlyPlayedDao
     abstract fun downloadedTrackDao(): DownloadedTrackDao
+    abstract fun roomChatMessageDao(): RoomChatMessageDao
 
     companion object {
         @Volatile
@@ -568,6 +639,45 @@ abstract class SameBeatDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `room_chat_messages` (
+                        `id` TEXT NOT NULL,
+                        `roomCode` TEXT NOT NULL,
+                        `senderUid` TEXT NOT NULL,
+                        `senderNameEnc` TEXT NOT NULL,
+                        `senderAvatar` TEXT NOT NULL,
+                        `textEnc` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        `reactionsEnc` TEXT NOT NULL,
+                        `replyToId` TEXT NOT NULL,
+                        `replyToAuthorEnc` TEXT NOT NULL,
+                        `replyToTextEnc` TEXT NOT NULL,
+                        `sharedTrackEnc` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `mediaUrlEnc` TEXT NOT NULL,
+                        `previewUrlEnc` TEXT NOT NULL,
+                        `localMediaPath` TEXT NOT NULL,
+                        `mediaWidth` INTEGER NOT NULL,
+                        `mediaHeight` INTEGER NOT NULL,
+                        `editedAtMs` INTEGER NOT NULL,
+                        `sendStatus` TEXT NOT NULL,
+                        `sendError` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_room_chat_messages_roomCode_timestampMs` ON `room_chat_messages` (`roomCode`, `timestampMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_room_chat_messages_roomCode` ON `room_chat_messages` (`roomCode`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SameBeatDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -575,7 +685,14 @@ abstract class SameBeatDatabase : RoomDatabase() {
                     SameBeatDatabase::class.java,
                     "samebeat.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

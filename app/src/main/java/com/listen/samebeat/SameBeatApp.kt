@@ -26,11 +26,15 @@ import com.listen.samebeat.playback.PlaybackController
  * Lightweight dependency container optimized for low memory footprint on Android 8.1+ (3 GB RAM).
  */
 class SameBeatContainer(context: Context) {
-    private val appContext = context.applicationContext
+    val appContext: Context = context.applicationContext
 
     val database: SameBeatDatabase = SameBeatDatabase.getInstance(appContext)
     val preferencesRepository: PreferencesRepository = PreferencesRepository(appContext)
     val secureCookieStore: SecureCookieStore = SecureCookieStore(appContext)
+    val roomMediaCacheManager: com.listen.samebeat.data.local.RoomMediaCacheManager =
+        com.listen.samebeat.data.local.RoomMediaCacheManager(appContext)
+    val localChatCipher: com.listen.samebeat.data.local.LocalFieldCipher =
+        com.listen.samebeat.data.local.AndroidKeystoreChatCipher(appContext)
 
     val imageLoader: ImageLoader = ImageLoader.Builder(appContext)
         .crossfade(true)
@@ -68,7 +72,10 @@ class SameBeatContainer(context: Context) {
     val usernameRepository: UsernameRepository = UsernameRepository(firebaseManager)
     val roomSyncRepository: RoomSyncRepository = RoomSyncRepository(
         firebaseManager = firebaseManager,
-        recentRoomDao = database.recentRoomDao()
+        recentRoomDao = database.recentRoomDao(),
+        roomChatMessageDao = database.roomChatMessageDao(),
+        roomMediaCacheManager = roomMediaCacheManager,
+        localChatCipher = localChatCipher
     )
     val innerTubeClient: InnerTubeClient = InnerTubeClient(
         cookieStore = secureCookieStore,

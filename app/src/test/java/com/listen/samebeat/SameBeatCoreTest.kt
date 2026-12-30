@@ -4941,7 +4941,228 @@ class SameBeatCoreTest {
             }
         }
     }
+
+    @Test
+    fun roomCryptoHelper_roundTripWrongKeyTamperUniqueIvsAndKeyWrapping() {
+        val crypto = com.listen.samebeat.data.remote.RoomCryptoHelper
+        val key = crypto.generateRoomKey()
+        val wrongKey = crypto.generateRoomKey()
+        assertEquals(32, key.size)
+
+        // Text encrypt/decrypt round-trip with room AAD
+        val text = "Hello encrypted SameBeat room! 🎧"
+        val env1 = crypto.encryptString(text, key, aad = "SB-7K2M9")
+        val env2 = crypto.encryptString(text, key, aad = "SB-7K2M9")
+        org.junit.Assert.assertNotEquals("Each message must use a fresh random IV", env1.ivBase64, env2.ivBase64)
+        org.junit.Assert.assertNotEquals("Ciphertext must differ when IV differs", env1.ciphertextBase64, env2.ciphertextBase64)
+        assertEquals(12, java.util.Base64.getDecoder().decode(env1.ivBase64).size)
+        assertEquals(text, crypto.decryptString(env1, key, aad = "SB-7K2M9"))
+        assertEquals(text, crypto.decryptString(env2, key, aad = "SB-7K2M9"))
+
+        // Binary framed WebP payload round-trip
+        val fakeMeta = """{"id":"img_1","mediaType":"IMAGE","mediaWidth":720,"mediaHeight":540}"""
+        val fakeWebp = ByteArray(1024) { idx -> (idx * 31 + 7).toByte() }
+        val framed = crypto.packFrame(fakeMeta, fakeWebp)
+        val envFrame = crypto.encrypt(framed, key, aad = "SB-7K2M9")
+        val (unpackedMeta, unpackedBin) = crypto.unpackFrame(crypto.decrypt(envFrame, key, aad = "SB-7K2M9"))
+        assertEquals(fakeMeta, unpackedMeta)
+        assertTrue(fakeWebp.contentEquals(unpackedBin))
+
+        // Wrong key rejection
+        var wrongKeyFailed = false
+        try {
+            crypto.decryptString(env1, wrongKey, aad = "SB-7K2M9")
+        } catch (_: java.security.GeneralSecurityException) {
+            wrongKeyFailed = true
+        }
+        assertTrue("Decryption with wrong key must throw GeneralSecurityException", wrongKeyFailed)
+
+        // Mismatched AAD rejection
+        var wrongAadFailed = false
+        try {
+            crypto.decryptString(env1, key, aad = "SB-WRONG")
+        } catch (_: java.security.GeneralSecurityException) {
+            wrongAadFailed = true
+        }
+        assertTrue("Decryption with wrong room AAD must throw GeneralSecurityException", wrongAadFailed)
+
+        // Tampered ciphertext rejection
+        val ctBytes = java.util.Base64.getDecoder().decode(env1.ciphertextBase64)
+        ctBytes[0] = (ctBytes[0].toInt() xor 0xFF).toByte()
+        val tampered = env1.copy(ciphertextBase64 = java.util.Base64.getEncoder().withoutPadding().encodeToString(ctBytes))
+        var tamperFailed = false
+        try {
+            crypto.decryptString(tampered, key, aad = "SB-7K2M9")
+        } catch (_: java.security.GeneralSecurityException) {
+            tamperFailed = true
+        }
+        assertTrue("Tampered ciphertext must throw GeneralSecurityException", tamperFailed)
+
+        // Key wrapping for open and password-protected rooms
+        val salt = crypto.generateSaltHex()
+        val wrappedOpen = crypto.wrapRoomKey(key, "SB-7K2M9", salt, "")
+        val unwrappedOpen = crypto.unwrapRoomKey(wrappedOpen, "SB-7K2M9", salt, "")
+        assertNotNull(unwrappedOpen)
+        assertTrue(key.contentEquals(unwrappedOpen!!))
+
+        val wrappedProtected = crypto.wrapRoomKey(key, "SB-7K2M9", salt, "secret123")
+        val unwrappedProtected = crypto.unwrapRoomKey(wrappedProtected, "SB-7K2M9", salt, "secret123")
+        assertNotNull(unwrappedProtected)
+        assertTrue(key.contentEquals(unwrappedProtected!!))
+        assertNull(crypto.unwrapRoomKey(wrappedProtected, "SB-7K2M9", salt, "wrongPass"))
+        assertNull(crypto.unwrapRoomKey(wrappedProtected, "SB-OTHER", salt, "secret123"))
+    }
+
+    @Test
+    fun chatImageCompressor_enforcesSizeCapDimensionsAndRejectsVideos() {
+        val compressor = com.listen.samebeat.data.local.ChatImageCompressor
+
+        // Video rejection
+        assertTrue(compressor.isVideoMimeType("video/mp4"))
+        assertTrue(compressor.isVideoMimeType("video/webm"))
+        assertTrue(compressor.isVideoMimeType("video/quicktime"))
+        assertTrue(compressor.isVideoMimeType(null, "content://media/external/clip.mp4"))
+        assertTrue(compressor.isVideoMimeType("application/octet-stream", "file:///storage/movie.mkv"))
+        assertTrue(compressor.isVideoMimeType(null, "file:///tmp/video.MOV?token=1"))
+        assertFalse(compressor.isVideoMimeType("image/jpeg", "photo.jpg"))
+        assertFalse(compressor.isVideoMimeType("image/png", "shot.png"))
+        assertFalse(compressor.isVideoMimeType("image/webp", "pic.webp"))
+
+        // Dimension capping (<= 720px longest edge, no upscaling)
+        assertEquals(720 to 540, compressor.computeScaledDimensions(4000, 3000))
+        assertEquals(360 to 720, compressor.computeScaledDimensions(1080, 2160))
+        assertEquals(640 to 480, compressor.computeScaledDimensions(640, 480))
+        assertEquals(200 to 200, compressor.computeScaledDimensions(200, 200))
+
+        // Power-of-2 inSampleSize prevents OOM on Android 8.1
+        assertEquals(1, compressor.computeInSampleSize(720, 720))
+        assertTrue(compressor.computeInSampleSize(4000, 3000) >= 2)
+        assertTrue(compressor.computeInSampleSize(8000, 6000) >= 4)
+
+        // Size cap steps down quality to stay <= 90 KB
+        val maxBytes = compressor.MAX_WEBP_BYTES
+        val stepped = compressor.compressWithSizeCap(1600, 1200, maxBytes) { w, h, q ->
+            // Simulate realistic WebP byte size proportional to area * quality
+            val size = (w * h * q) / 260
+            ByteArray(size) { 1 }
+        }
+        assertNotNull(stepped)
+        assertTrue("Expected <= $maxBytes bytes, got ${stepped!!.webpBytes.size}", stepped.webpBytes.size <= maxBytes)
+        assertTrue("Longest edge must be <= 720px", maxOf(stepped.width, stepped.height) <= 720)
+        assertTrue("Should step quality below initial 70", stepped.quality < compressor.INITIAL_QUALITY)
+
+        // Dimension step-down when quality=20 at 720px still exceeds cap
+        val resized = compressor.compressWithSizeCap(1600, 1200, maxBytes) { w, h, _ ->
+            if (maxOf(w, h) > 600) ByteArray(maxBytes + 10_000) else ByteArray(maxBytes - 1_000)
+        }
+        assertNotNull(resized)
+        assertTrue(resized!!.webpBytes.size <= maxBytes)
+        assertTrue(maxOf(resized.width, resized.height) <= 600)
+
+        // Impossible size always returns null
+        assertNull(
+            compressor.compressWithSizeCap(1000, 1000, maxBytes) { _, _, _ ->
+                ByteArray(maxBytes + 500)
+            }
+        )
+    }
+
+    @Test
+    fun chatRelayPolicy_deletesOnAllAcksTtlExpiryAndEnforcesMaxUnackedCap() {
+        val policy = com.listen.samebeat.data.remote.ChatRelayPolicy
+        val now = 1_750_000_000_000L
+        val activeMembers = setOf("u1", "u2", "u3")
+
+        // Still waiting for u3
+        assertFalse(
+            policy.shouldDeleteRelayNode(
+                ackedUids = setOf("u1", "u2"),
+                activeMemberUids = activeMembers,
+                createdAtMs = now - 5_000L,
+                nowMs = now
+            )
+        )
+        // All active members acknowledged -> delete immediately
+        assertTrue(
+            policy.shouldDeleteRelayNode(
+                ackedUids = setOf("u1", "u2", "u3"),
+                activeMemberUids = activeMembers,
+                createdAtMs = now - 1_000L,
+                nowMs = now
+            )
+        )
+        // 24h TTL reached even with offline member -> prune
+        assertTrue(
+            policy.shouldDeleteRelayNode(
+                ackedUids = setOf("u1"),
+                activeMemberUids = activeMembers,
+                createdAtMs = now - policy.MAX_RELAY_AGE_MS,
+                nowMs = now
+            )
+        )
+        // Empty room -> delete immediately
+        assertTrue(
+            policy.shouldDeleteRelayNode(
+                ackedUids = emptySet(),
+                activeMemberUids = emptySet(),
+                createdAtMs = now - 1_000L,
+                nowMs = now
+            )
+        )
+
+        // 45 unacked fresh items -> oldest 5 pruned to enforce 40-item cap
+        val items = (1..45).map { idx ->
+            com.listen.samebeat.data.remote.ChatRelayPolicy.RelayItemMeta(
+                id = "m_$idx",
+                createdAtMs = now - (100 - idx) * 1_000L,
+                ackedUids = setOf("u1")
+            )
+        }
+        val prunable = policy.findPrunableRelayIds(items, activeMembers, now)
+        assertEquals(setOf("m_1", "m_2", "m_3", "m_4", "m_5"), prunable)
+    }
+
+    @Test
+    fun sameBeatDatabase_migration6To7_createsRoomChatMessagesTableNonDestructively() {
+        val migration = com.listen.samebeat.data.local.SameBeatDatabase.MIGRATION_6_7
+        assertEquals(6, migration.startVersion)
+        assertEquals(7, migration.endVersion)
+
+        val statements = mutableListOf<String>()
+        val dbProxy = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty() && args[0] is String) {
+                statements.add(args[0] as String)
+            }
+            when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Double::class.javaPrimitiveType -> 0.0
+                else -> null
+            }
+        } as androidx.sqlite.db.SupportSQLiteDatabase
+
+        migration.migrate(dbProxy)
+
+        assertTrue("Expected CREATE TABLE + 2 CREATE INDEX statements", statements.size == 3)
+        val createTable = statements[0]
+        assertTrue(createTable.contains("CREATE TABLE IF NOT EXISTS `room_chat_messages`"))
+        assertTrue(createTable.contains("`id` TEXT NOT NULL"))
+        assertTrue(createTable.contains("`roomCode` TEXT NOT NULL"))
+        assertTrue(createTable.contains("`textEnc` TEXT NOT NULL"))
+        assertTrue(createTable.contains("`localMediaPath` TEXT NOT NULL"))
+        assertTrue(createTable.contains("`reactionsEnc` TEXT NOT NULL"))
+        assertTrue(createTable.contains("`sharedTrackEnc` TEXT NOT NULL"))
+        assertTrue(createTable.contains("PRIMARY KEY(`id`)"))
+        assertTrue(statements.any { it.contains("index_room_chat_messages_roomCode_timestampMs") })
+        assertTrue(statements.any { it.contains("index_room_chat_messages_roomCode") && !it.contains("timestampMs") })
+        assertTrue("Migration must be non-destructive (no DROP)", statements.none { it.contains("DROP", ignoreCase = true) })
+    }
 }
+
 
 
 

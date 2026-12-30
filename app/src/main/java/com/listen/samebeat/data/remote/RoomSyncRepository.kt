@@ -6,9 +6,19 @@ import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.reflect.TypeToken
+import com.listen.samebeat.data.local.LocalFieldCipher
 import com.listen.samebeat.data.local.RecentRoomDao
 import com.listen.samebeat.data.local.RecentRoomEntity
+import com.listen.samebeat.data.local.RoomChatMessageDao
+import com.listen.samebeat.data.local.RoomChatMessageEntity
+import com.listen.samebeat.data.local.RoomMediaCacheManager
 import com.listen.samebeat.data.model.ChatHelpers
+import com.listen.samebeat.data.model.ChatMediaHelper
+import com.listen.samebeat.data.model.ChatMediaType
 import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.ChatPermissions
 import com.listen.samebeat.data.model.ChatSendStatus
@@ -24,6 +34,7 @@ import com.listen.samebeat.data.model.TypingMember
 import com.listen.samebeat.data.model.UserProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +44,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.io.File
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -53,13 +66,20 @@ data class LiveRoomPresence(
 
 /**
  * Synchronizes room playback state, queue, members, password metadata, host settings,
- * real-time member join alerts (ChildEventListener), live Recent Rooms presence, and chat via Firebase RTDB.
+ * real-time member join alerts (ChildEventListener), live Recent Rooms presence, and
+ * encrypted ephemeral room chat (`chatRelay` delete-on-delivery + local Room DB history).
  */
 class RoomSyncRepository(
     private val firebaseManager: FirebaseManager,
-    private val recentRoomDao: RecentRoomDao
+    private val recentRoomDao: RecentRoomDao,
+    private val roomChatMessageDao: RoomChatMessageDao,
+    private val roomMediaCacheManager: RoomMediaCacheManager,
+    private val localChatCipher: LocalFieldCipher
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val gson = Gson()
+    private val reactionsMapType = object : TypeToken<Map<String, List<String>>>() {}.type
+    private val orphanCleanupRunning = AtomicBoolean(false)
 
     private val _activeRoom = MutableStateFlow<RoomState?>(null)
     val activeRoom: StateFlow<RoomState?> = _activeRoom.asStateFlow()
@@ -80,15 +100,30 @@ class RoomSyncRepository(
     private var activeRoomListener: ValueEventListener? = null
     private var membersChildRef: DatabaseReference? = null
     private var membersChildListener: ChildEventListener? = null
+    private var relayChildRef: DatabaseReference? = null
+    private var relayChildListener: ChildEventListener? = null
+    private var chatDbJob: Job? = null
     private var userActiveRoomRef: DatabaseReference? = null
     private var userActiveRoomListener: ValueEventListener? = null
     private var currentMemberUid: String? = null
+
+    @Volatile
+    private var activeRoomSessionKey: ByteArray? = null
 
     private val recentRoomListeners = Collections.synchronizedMap(
         mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
     )
     private val localSystemMessages = Collections.synchronizedList(mutableListOf<ChatMessage>())
     private val pendingLocalMessages = Collections.synchronizedMap(LinkedHashMap<String, ChatMessage>())
+    private val pendingRelayFrames = Collections.synchronizedMap(LinkedHashMap<String, Pair<String, ByteArray>>())
+    private val relayItemsMeta = Collections.synchronizedMap(LinkedHashMap<String, ChatRelayPolicy.RelayItemMeta>())
+    private val processedRelayIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    @Volatile
+    private var latestLocalChatMessages: List<ChatMessage> = emptyList()
+
+    @Volatile
+    private var latestLegacyRemoteMessages: List<ChatMessage> = emptyList()
 
     init {
         attachServerTimeOffsetListener()
@@ -140,6 +175,7 @@ class RoomSyncRepository(
                         }
                         runCatching { ref.removeValue().await() }
                         runCatching { recentRoomDao.deleteByCode(code) }
+                        wipeLocalRoomChatAndMedia(code)
                         if (_activeRoom.value?.code == code) _activeRoom.value = null
                         _userActiveRoomCode.value = null
                     }
@@ -186,11 +222,54 @@ class RoomSyncRepository(
                 }
                 runCatching { userRoomRef.removeValue().await() }
                 runCatching { recentRoomDao.deleteByCode(code) }
+                wipeLocalRoomChatAndMedia(code)
                 if (_userActiveRoomCode.value == code) {
                     _userActiveRoomCode.value = null
                 }
             }
         }
+    }
+
+    /**
+     * Startup orphan sweep: removes local encrypted chat rows, private `cacheDir/room_media/{code}/`
+     * directories, and cached session keys for rooms that no longer exist on Firebase RTDB.
+     */
+    fun cleanupOrphanedLocalRoomChats() {
+        val db = firebaseManager.database ?: return
+        if (!orphanCleanupRunning.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                roomMediaCacheManager.pruneInvalidDirectories()
+                val activeCode = _activeRoom.value?.code
+                val localCodes = (
+                    runCatching { roomChatMessageDao.getDistinctRoomCodes() }.getOrDefault(emptyList()) +
+                        roomMediaCacheManager.listCachedRoomCodes()
+                    )
+                    .map { it.trim().uppercase() }
+                    .filter { it.matches(Regex("^SB-[A-Z0-9]{5}$")) && it != activeCode }
+                    .toSet()
+
+                for (code in localCodes) {
+                    val membersSnap = runCatching {
+                        db.getReference("rooms").child(code).child("members").get().await()
+                    }.getOrNull() ?: continue
+                    if (!membersSnap.exists() || membersSnap.childrenCount == 0L) {
+                        wipeLocalRoomChatAndMedia(code)
+                        runCatching { recentRoomDao.deleteByCode(code) }
+                    }
+                }
+            } finally {
+                orphanCleanupRunning.set(false)
+            }
+        }
+    }
+
+    private suspend fun wipeLocalRoomChatAndMedia(code: String) {
+        val cleanCode = code.trim().uppercase()
+        if (cleanCode.isBlank()) return
+        runCatching { roomChatMessageDao.deleteByRoom(cleanCode) }
+        roomMediaCacheManager.wipeRoomMedia(cleanCode)
+        localChatCipher.deleteRoomSessionKey(cleanCode)
     }
 
     /**
@@ -234,6 +313,7 @@ class RoomSyncRepository(
                                     }
                                 }
                                 runCatching { recentRoomDao.deleteByCode(code) }
+                                wipeLocalRoomChatAndMedia(code)
                                 if (_userActiveRoomCode.value == code && _activeRoom.value == null) {
                                     if (safeUid.isNotBlank()) {
                                         runCatching {
@@ -338,8 +418,7 @@ class RoomSyncRepository(
         }
 
         detachRoomListener()
-        localSystemMessages.clear()
-        pendingLocalMessages.clear()
+        resetChatMemoryState()
 
         val code = generateRoomCode()
         val now = System.currentTimeMillis()
@@ -357,6 +436,9 @@ class RoomSyncRepository(
         val isProtected = cleanPassword.isNotEmpty()
         val passwordSalt = if (isProtected) RoomSecurityUtils.generateSaltHex() else ""
         val passwordHash = if (isProtected) RoomSecurityUtils.hashRoomPassword(passwordSalt, cleanPassword) else ""
+        val sessionKey = RoomCryptoHelper.generateRoomKey()
+        val chatKeySalt = RoomCryptoHelper.generateSaltHex()
+        val wrappedChatKey = RoomCryptoHelper.wrapRoomKey(sessionKey, code, chatKeySalt, cleanPassword)
 
         val room = RoomState(
             code = code,
@@ -377,6 +459,8 @@ class RoomSyncRepository(
         )
 
         currentMemberUid = safeUid
+        activeRoomSessionKey = sessionKey
+        localChatCipher.saveRoomSessionKey(code, sessionKey)
         return try {
             if (db != null) {
                 val roomRef = db.getReference("rooms").child(code)
@@ -385,10 +469,16 @@ class RoomSyncRepository(
                     mapOf(
                         "isPasswordProtected" to true,
                         "passwordSalt" to passwordSalt,
-                        "passwordHash" to passwordHash
+                        "passwordHash" to passwordHash,
+                        "chatKeySalt" to chatKeySalt,
+                        "wrappedChatKey" to wrappedChatKey
                     )
                 } else {
-                    mapOf("isPasswordProtected" to false)
+                    mapOf(
+                        "isPasswordProtected" to false,
+                        "chatKeySalt" to chatKeySalt,
+                        "wrappedChatKey" to wrappedChatKey
+                    )
                 }
                 roomRef.setValue(room.toFirebaseMap(useServerTimestamp = true, metaMap = metaMap)).await()
                 userRoomRef.setValue(code).await()
@@ -402,6 +492,7 @@ class RoomSyncRepository(
             Result.success(room)
         } catch (e: Exception) {
             currentMemberUid = null
+            activeRoomSessionKey = null
             Result.failure(e)
         }
     }
@@ -410,7 +501,8 @@ class RoomSyncRepository(
         rawCode: String,
         user: UserProfile,
         preferRemoteMode: Boolean,
-        providedPassword: String? = null
+        providedPassword: String? = null,
+        outOfBandKeyBase64Url: String? = null
     ): Result<RoomState> {
         val code = normalizeRoomCode(rawCode)
         if (!code.matches(Regex("^SB-[A-Z0-9]{5}$"))) {
@@ -424,8 +516,7 @@ class RoomSyncRepository(
         }
 
         detachRoomListener()
-        localSystemMessages.clear()
-        pendingLocalMessages.clear()
+        resetChatMemoryState()
         currentMemberUid = safeUid
 
         val db = firebaseManager.database
@@ -445,6 +536,7 @@ class RoomSyncRepository(
             val snapshot = roomRef.get().await()
             if (!snapshot.exists()) {
                 currentMemberUid = null
+                wipeLocalRoomChatAndMedia(code)
                 if (_userActiveRoomCode.value == code) {
                     runCatching { userRoomRef.removeValue() }
                     _userActiveRoomCode.value = null
@@ -455,6 +547,7 @@ class RoomSyncRepository(
             val parsed = parseRoomSnapshot(code, snapshot)
             if (parsed.members.isEmpty() && parsed.hostUid != safeUid) {
                 runCatching { roomRef.removeValue().await() }
+                wipeLocalRoomChatAndMedia(code)
                 currentMemberUid = null
                 return Result.failure(IllegalStateException("Room $code is no longer active."))
             }
@@ -481,6 +574,22 @@ class RoomSyncRepository(
                 }
             }
 
+            val chatKeySalt = metaSnap.child("chatKeySalt").safeString()
+            val wrappedChatKey = metaSnap.child("wrappedChatKey").safeString()
+            val resolvedSessionKey = RoomCryptoHelper.decodeOutOfBandKey(outOfBandKeyBase64Url)
+                ?: localChatCipher.loadRoomSessionKey(code)
+                ?: (if (wrappedChatKey.isNotBlank() && chatKeySalt.isNotBlank()) {
+                    RoomCryptoHelper.unwrapRoomKey(
+                        wrapped = wrappedChatKey,
+                        roomCode = code,
+                        saltHex = chatKeySalt,
+                        roomPassword = providedPassword.orEmpty()
+                    )
+                } else null)
+                ?: RoomCryptoHelper.deriveLegacyFallbackKey(code, parsed.hostUid)
+            activeRoomSessionKey = resolvedSessionKey
+            localChatCipher.saveRoomSessionKey(code, resolvedSessionKey)
+
             val effectiveName = user.username.ifBlank { user.displayName }.ifBlank { "Listener" }
             val member = RoomMember(
                 uid = safeUid,
@@ -497,14 +606,16 @@ class RoomSyncRepository(
             roomRef.child("members").child(safeUid).onDisconnect().removeValue()
             userRoomRef.onDisconnect().removeValue()
 
-            attachRoomListener(code, roomRef, initialMemberIds = existingMemberIds)
             val updated = parsed.copy(members = parsed.members.filterNot { it.uid == safeUid } + member)
+            latestLegacyRemoteMessages = parsed.chatMessages
             _activeRoom.value = updated
             _userActiveRoomCode.value = code
+            attachRoomListener(code, roomRef, initialMemberIds = existingMemberIds)
             persistRecentRoom(updated)
             Result.success(updated)
         } catch (e: Exception) {
             currentMemberUid = null
+            activeRoomSessionKey = null
             Result.failure(e)
         }
     }
@@ -514,17 +625,18 @@ class RoomSyncRepository(
         val uid = sanitizeKey(explicitUid ?: currentMemberUid.orEmpty())
         val refToClean = activeRoomRef
         detachRoomListener()
-        localSystemMessages.clear()
-        pendingLocalMessages.clear()
+        resetChatMemoryState()
 
         _activeRoom.value = null
         _userActiveRoomCode.value = null
         currentMemberUid = null
+        activeRoomSessionKey = null
 
         val db = firebaseManager.database
         if (db == null) {
             if (!code.isNullOrBlank()) {
                 runCatching { recentRoomDao.deleteByCode(code) }
+                wipeLocalRoomChatAndMedia(code)
             }
             return
         }
@@ -552,8 +664,10 @@ class RoomSyncRepository(
                 }
                 val remainingSnap = roomRef.child("members").get().await()
                 if (!remainingSnap.exists() || remainingSnap.childrenCount == 0L) {
+                    runCatching { roomRef.child("chatRelay").removeValue().await() }
                     roomRef.removeValue().await()
                     recentRoomDao.deleteByCode(code)
+                    wipeLocalRoomChatAndMedia(code)
                     detachSingleRecentRoomListener(code)
                 }
             }
@@ -561,23 +675,24 @@ class RoomSyncRepository(
     }
 
     /**
-     * Permanently deletes a room from local Room DB AND Firebase Realtime Database (`/rooms/{code}`),
-     * clearing `/users/{uid}/activeRoomCode` if it matches.
+     * Permanently deletes a room from local Room DB, private media cache, AND Firebase Realtime Database
+     * (including any remaining `/rooms/{code}/chatRelay` nodes), clearing `/users/{uid}/activeRoomCode`.
      */
     suspend fun permanentlyDeleteRoom(code: String, explicitUid: String? = null) {
-        val cleanCode = code.trim()
+        val cleanCode = code.trim().uppercase()
         if (cleanCode.isBlank()) return
         val uid = sanitizeKey(explicitUid ?: currentMemberUid.orEmpty())
 
         detachSingleRecentRoomListener(cleanCode)
         runCatching { recentRoomDao.deleteByCode(cleanCode) }
+        wipeLocalRoomChatAndMedia(cleanCode)
 
         if (_activeRoom.value?.code == cleanCode) {
             detachRoomListener()
-            localSystemMessages.clear()
-        pendingLocalMessages.clear()
+            resetChatMemoryState()
             _activeRoom.value = null
             currentMemberUid = null
+            activeRoomSessionKey = null
         }
         if (_userActiveRoomCode.value == cleanCode) {
             _userActiveRoomCode.value = null
@@ -595,6 +710,7 @@ class RoomSyncRepository(
                     runCatching { userRoomRef.removeValue().await() }
                 }
             }
+            runCatching { roomRef.child("chatRelay").removeValue().await() }
             roomRef.removeValue().await()
         }
     }
@@ -824,20 +940,20 @@ class RoomSyncRepository(
         user: UserProfile,
         replyTo: ChatMessage? = null,
         sharedTrack: Track? = null,
-        mediaType: String = com.listen.samebeat.data.model.ChatMediaType.TEXT,
+        mediaType: String = ChatMediaType.TEXT,
         mediaUrl: String = "",
         previewUrl: String = "",
         mediaWidth: Int = 0,
         mediaHeight: Int = 0,
         onError: ((String) -> Unit)? = null
     ): Boolean {
-        val normalizedMediaType = com.listen.samebeat.data.model.ChatMediaHelper.normalizeMediaType(
+        val normalizedMediaType = ChatMediaHelper.normalizeMediaType(
             raw = mediaType,
             hasSharedTrack = sharedTrack != null
         )
-        val hasMedia = (normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.GIF ||
-            normalizedMediaType == com.listen.samebeat.data.model.ChatMediaType.STICKER) &&
-            com.listen.samebeat.data.model.ChatMediaHelper.isValidMediaUrl(normalizedMediaType, mediaUrl)
+        val hasMedia = (normalizedMediaType == ChatMediaType.GIF ||
+            normalizedMediaType == ChatMediaType.STICKER) &&
+            ChatMediaHelper.isValidMediaUrl(normalizedMediaType, mediaUrl)
         val validation = ChatValidation.validate(
             rawText = text,
             hasSharedTrack = sharedTrack != null,
@@ -853,7 +969,7 @@ class RoomSyncRepository(
                 when {
                     validation.text.isNotEmpty() -> validation.text
                     sharedTrack != null -> "Shared ${sharedTrack.title}".take(ChatValidation.MAX_CHAT_CHARS)
-                    hasMedia -> com.listen.samebeat.data.model.ChatMediaHelper.fallbackTextFor(normalizedMediaType)
+                    hasMedia -> ChatMediaHelper.fallbackTextFor(normalizedMediaType)
                     else -> return false
                 }
             }
@@ -879,46 +995,152 @@ class RoomSyncRepository(
             replyToId = replyTo?.id.orEmpty(),
             replyToAuthor = replyTo?.senderName.orEmpty(),
             replyToText = replyTo?.let { target ->
-                com.listen.samebeat.data.model.ChatMediaHelper.replyPreviewFor(target)
+                ChatMediaHelper.replyPreviewFor(target)
             }.orEmpty(),
             sharedTrack = sharedTrack,
-            mediaType = if (hasMedia) normalizedMediaType else if (sharedTrack != null) com.listen.samebeat.data.model.ChatMediaType.TRACK else com.listen.samebeat.data.model.ChatMediaType.TEXT,
+            mediaType = if (hasMedia) normalizedMediaType else if (sharedTrack != null) ChatMediaType.TRACK else ChatMediaType.TEXT,
             mediaUrl = if (hasMedia) mediaUrl.trim() else "",
-            previewUrl = if (hasMedia && com.listen.samebeat.data.model.ChatMediaHelper.isValidPreviewUrl(previewUrl)) previewUrl.trim() else "",
+            previewUrl = if (hasMedia && ChatMediaHelper.isValidPreviewUrl(previewUrl)) previewUrl.trim() else "",
             mediaWidth = if (hasMedia) mediaWidth.coerceAtLeast(0) else 0,
             mediaHeight = if (hasMedia) mediaHeight.coerceAtLeast(0) else 0,
             sendStatus = initialStatus,
             sendError = if (initialStatus == ChatSendStatus.FAILED) "Not connected to room" else ""
         )
-        if (initialStatus != ChatSendStatus.SENT) {
-            pendingLocalMessages[msgId] = message
+        val frameJson = gson.toJson(buildMsgMetaMap(message))
+        val emptyBytes = ByteArray(0)
+        return dispatchNewChatMessage(
+            room = room,
+            message = message,
+            frameJson = frameJson,
+            binaryPayload = emptyBytes,
+            ref = ref,
+            hasRemote = hasRemote,
+            onError = onError
+        )
+    }
+
+    fun sendChatImage(
+        webpBytes: ByteArray,
+        width: Int,
+        height: Int,
+        user: UserProfile,
+        replyTo: ChatMessage? = null,
+        onError: ((String) -> Unit)? = null
+    ): Boolean {
+        val room = _activeRoom.value ?: return false
+        if (webpBytes.isEmpty()) {
+            onError?.invoke("Image is empty.")
+            return false
         }
-        val updatedMessages = (room.chatMessages + message).takeLast(140)
+        val safeUid = sanitizeKey(user.uid)
+        val effectiveName = user.username.ifBlank { user.displayName }.ifBlank { "Listener" }
+        val msgId = "img_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
+        val savedFile = runCatching {
+            roomMediaCacheManager.saveWebp(room.code, msgId, webpBytes)
+        }.getOrElse {
+            onError?.invoke("Couldn't save image to app cache.")
+            return false
+        }
+        val hasRemote = firebaseManager.database != null
+        val ref = activeRoomRef
+        val initialStatus = when {
+            !hasRemote -> ChatSendStatus.SENT
+            ref == null -> ChatSendStatus.FAILED
+            else -> ChatSendStatus.SENDING
+        }
+        val message = ChatMessage(
+            id = msgId,
+            senderUid = safeUid,
+            senderName = effectiveName,
+            senderAvatar = user.avatarUrl,
+            text = ChatMediaHelper.fallbackTextFor(ChatMediaType.IMAGE),
+            timestampMs = System.currentTimeMillis(),
+            replyToId = replyTo?.id.orEmpty(),
+            replyToAuthor = replyTo?.senderName.orEmpty(),
+            replyToText = replyTo?.let { ChatMediaHelper.replyPreviewFor(it) }.orEmpty(),
+            mediaType = ChatMediaType.IMAGE,
+            localMediaPath = savedFile.absolutePath,
+            mediaWidth = width.coerceAtLeast(1),
+            mediaHeight = height.coerceAtLeast(1),
+            sendStatus = initialStatus,
+            sendError = if (initialStatus == ChatSendStatus.FAILED) "Not connected to room" else ""
+        )
+        val frameJson = gson.toJson(buildMsgMetaMap(message))
+        return dispatchNewChatMessage(
+            room = room,
+            message = message,
+            frameJson = frameJson,
+            binaryPayload = webpBytes,
+            ref = ref,
+            hasRemote = hasRemote,
+            onError = onError
+        )
+    }
+
+    private fun dispatchNewChatMessage(
+        room: RoomState,
+        message: ChatMessage,
+        frameJson: String,
+        binaryPayload: ByteArray,
+        ref: DatabaseReference?,
+        hasRemote: Boolean,
+        onError: ((String) -> Unit)?
+    ): Boolean {
+        val msgId = message.id
+        if (message.sendStatus != ChatSendStatus.SENT) {
+            pendingLocalMessages[msgId] = message
+            pendingRelayFrames[msgId] = frameJson to binaryPayload
+        }
+        val updatedMessages = (room.chatMessages + message).takeLast(200)
         _activeRoom.value = room.copy(chatMessages = updatedMessages)
-        if (initialStatus == ChatSendStatus.FAILED) {
+        scope.launch {
+            runCatching {
+                roomChatMessageDao.upsert(message.toEncryptedEntity(room.code))
+                roomChatMessageDao.trimRoomToLimit(room.code, 200)
+            }
+        }
+        if (message.sendStatus == ChatSendStatus.FAILED) {
             onError?.invoke("Message failed to send. Tap retry.")
             return false
         }
-        if (ref != null) {
-            ref.child("chatMessages").child(msgId).setValue(message.toFirebaseMap())
-                .addOnSuccessListener {
+        if (hasRemote && ref != null) {
+            pushEncryptedRelayNode(
+                roomCode = room.code,
+                roomRef = ref,
+                relayId = msgId,
+                op = RELAY_OP_MSG,
+                senderUid = message.senderUid,
+                targetMsgId = msgId,
+                frameJson = frameJson,
+                binaryPayload = binaryPayload,
+                createdAtMs = message.timestampMs,
+                onSuccess = {
                     pendingLocalMessages.remove(msgId)
-                    updateLocalMessage(msgId) { it.copy(sendStatus = ChatSendStatus.SENT, sendError = "") }
-                }
-                .addOnFailureListener { err ->
-                    val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't send message"
+                    pendingRelayFrames.remove(msgId)
+                    val sentMsg = message.copy(sendStatus = ChatSendStatus.SENT, sendError = "")
+                    updateLocalMessage(msgId) { sentMsg }
+                    scope.launch {
+                        runCatching { roomChatMessageDao.upsert(sentMsg.toEncryptedEntity(room.code)) }
+                    }
+                },
+                onFailure = { reason ->
                     val failed = message.copy(sendStatus = ChatSendStatus.FAILED, sendError = reason)
                     pendingLocalMessages[msgId] = failed
                     updateLocalMessage(msgId) { failed }
-                    onError?.invoke("Message failed to send. Tap retry.")
+                    scope.launch {
+                        runCatching { roomChatMessageDao.upsert(failed.toEncryptedEntity(room.code)) }
+                    }
+                    onError?.invoke(reason.ifBlank { "Message failed to send. Tap retry." })
                 }
+            )
         }
         return true
     }
 
     fun retryChatMessage(messageId: String, onError: ((String) -> Unit)? = null) {
+        val room = _activeRoom.value ?: return
         val pending = pendingLocalMessages[messageId]
-            ?: _activeRoom.value?.chatMessages?.firstOrNull { it.id == messageId && it.sendStatus == ChatSendStatus.FAILED }
+            ?: room.chatMessages.firstOrNull { it.id == messageId && it.sendStatus == ChatSendStatus.FAILED }
             ?: return
         val ref = activeRoomRef
         if (ref == null) {
@@ -928,27 +1150,72 @@ class RoomSyncRepository(
             onError?.invoke("Not connected to room. Try again.")
             return
         }
+        val framePair = pendingRelayFrames[messageId] ?: run {
+            val binary = if (pending.isImage && pending.localMediaPath.isNotBlank()) {
+                runCatching { File(pending.localMediaPath).takeIf { it.exists() }?.readBytes() }
+                    .getOrNull() ?: ByteArray(0)
+            } else {
+                ByteArray(0)
+            }
+            if (pending.isImage && binary.isEmpty()) {
+                onError?.invoke("Cached image file is no longer available.")
+                return
+            }
+            gson.toJson(buildMsgMetaMap(pending)) to binary
+        }
+
         val sending = pending.copy(sendStatus = ChatSendStatus.SENDING, sendError = "")
         pendingLocalMessages[messageId] = sending
+        pendingRelayFrames[messageId] = framePair
         updateLocalMessage(messageId) { sending }
-        ref.child("chatMessages").child(messageId).setValue(sending.toFirebaseMap())
-            .addOnSuccessListener {
+        scope.launch {
+            runCatching { roomChatMessageDao.upsert(sending.toEncryptedEntity(room.code)) }
+        }
+        pushEncryptedRelayNode(
+            roomCode = room.code,
+            roomRef = ref,
+            relayId = messageId,
+            op = RELAY_OP_MSG,
+            senderUid = sending.senderUid,
+            targetMsgId = messageId,
+            frameJson = framePair.first,
+            binaryPayload = framePair.second,
+            createdAtMs = sending.timestampMs,
+            onSuccess = {
                 pendingLocalMessages.remove(messageId)
-                updateLocalMessage(messageId) { it.copy(sendStatus = ChatSendStatus.SENT, sendError = "") }
-            }
-            .addOnFailureListener { err ->
-                val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't send message"
+                pendingRelayFrames.remove(messageId)
+                val sentMsg = sending.copy(sendStatus = ChatSendStatus.SENT, sendError = "")
+                updateLocalMessage(messageId) { sentMsg }
+                scope.launch {
+                    runCatching { roomChatMessageDao.upsert(sentMsg.toEncryptedEntity(room.code)) }
+                }
+            },
+            onFailure = { reason ->
                 val failed = sending.copy(sendStatus = ChatSendStatus.FAILED, sendError = reason)
                 pendingLocalMessages[messageId] = failed
                 updateLocalMessage(messageId) { failed }
+                scope.launch {
+                    runCatching { roomChatMessageDao.upsert(failed.toEncryptedEntity(room.code)) }
+                }
                 onError?.invoke("Message still failed to send.")
             }
+        )
     }
 
     fun dismissFailedChatMessage(messageId: String) {
-        pendingLocalMessages.remove(messageId)
-        val room = _activeRoom.value ?: return
-        _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
+        val target = pendingLocalMessages.remove(messageId)
+            ?: _activeRoom.value?.chatMessages?.firstOrNull { it.id == messageId }
+        pendingRelayFrames.remove(messageId)
+        val room = _activeRoom.value
+        if (room != null) {
+            _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
+        }
+        scope.launch {
+            target?.localMediaPath?.takeIf { it.isNotBlank() }?.let {
+                roomMediaCacheManager.deleteMessageMedia(it)
+            }
+            runCatching { roomChatMessageDao.deleteById(messageId) }
+        }
     }
 
     fun editChatMessage(
@@ -977,17 +1244,34 @@ class RoomSyncRepository(
             }
         }
         val editedAt = System.currentTimeMillis()
-        updateLocalMessage(messageId) { it.copy(text = cleanText, editedAtMs = editedAt) }
+        val updatedMsg = target.copy(text = cleanText, editedAtMs = editedAt)
+        updateLocalMessage(messageId) { updatedMsg }
+        scope.launch {
+            runCatching { roomChatMessageDao.upsert(updatedMsg.toEncryptedEntity(room.code)) }
+        }
         val ref = activeRoomRef
         if (ref != null) {
-            ref.child("chatMessages").child(messageId).updateChildren(
-                mapOf("text" to cleanText, "editedAtMs" to editedAt)
-            ).addOnFailureListener {
-                updateLocalMessage(messageId) {
-                    it.copy(text = target.text, editedAtMs = target.editedAtMs)
+            val relayId = "edit_${messageId}_${editedAt}_${Random.nextInt(100, 999)}"
+            val payloadJson = gson.toJson(mapOf("text" to cleanText, "editedAtMs" to editedAt))
+            pushEncryptedRelayNode(
+                roomCode = room.code,
+                roomRef = ref,
+                relayId = relayId,
+                op = RELAY_OP_EDIT,
+                senderUid = safeUid,
+                targetMsgId = messageId,
+                frameJson = payloadJson,
+                binaryPayload = ByteArray(0),
+                createdAtMs = editedAt,
+                onSuccess = {},
+                onFailure = {
+                    updateLocalMessage(messageId) { target }
+                    scope.launch {
+                        runCatching { roomChatMessageDao.upsert(target.toEncryptedEntity(room.code)) }
+                    }
+                    onError?.invoke("Couldn't save edit.")
                 }
-                onError?.invoke("Couldn't save edit.")
-            }
+            )
         }
         return true
     }
@@ -1002,18 +1286,35 @@ class RoomSyncRepository(
         val target = room.chatMessages.firstOrNull { it.id == messageId } ?: return false
         if (!ChatPermissions.canDeleteForEveryone(target, safeUid)) return false
         _activeRoom.value = room.copy(chatMessages = room.chatMessages.filterNot { it.id == messageId })
+        scope.launch {
+            target.localMediaPath.takeIf { it.isNotBlank() }?.let {
+                roomMediaCacheManager.deleteMessageMedia(it)
+            }
+            runCatching { roomChatMessageDao.deleteById(messageId) }
+        }
         val ref = activeRoomRef
         if (ref != null) {
-            ref.child("chatMessages").child(messageId).removeValue()
-                .addOnFailureListener {
-                    val cur = _activeRoom.value
-                    if (cur != null && cur.chatMessages.none { it.id == target.id }) {
-                        _activeRoom.value = cur.copy(
-                            chatMessages = (cur.chatMessages + target).sortedBy { it.timestampMs }
-                        )
+            val now = System.currentTimeMillis()
+            val relayId = "del_${messageId}_${now}_${Random.nextInt(100, 999)}"
+            val payloadJson = gson.toJson(mapOf("targetMsgId" to messageId))
+            pushEncryptedRelayNode(
+                roomCode = room.code,
+                roomRef = ref,
+                relayId = relayId,
+                op = RELAY_OP_DELETE,
+                senderUid = safeUid,
+                targetMsgId = messageId,
+                frameJson = payloadJson,
+                binaryPayload = ByteArray(0),
+                createdAtMs = now,
+                onSuccess = {},
+                onFailure = {
+                    scope.launch {
+                        runCatching { roomChatMessageDao.upsert(target.toEncryptedEntity(room.code)) }
                     }
                     onError?.invoke("Couldn't delete message.")
                 }
+            )
         }
         return true
     }
@@ -1050,21 +1351,90 @@ class RoomSyncRepository(
         val target = room.chatMessages.firstOrNull { it.id == messageId } ?: return
         if (target.isSystemEvent || target.sendStatus != ChatSendStatus.SENT || emoji.isBlank()) return
         val wasReacted = target.reactions[emoji]?.contains(safeUid) == true
+        val updatedMsg = target.copy(reactions = ChatHelpers.toggleReaction(target.reactions, emoji, safeUid))
         val updatedMessages = room.chatMessages.map { msg ->
-            if (msg.id != messageId) msg
-            else msg.copy(reactions = ChatHelpers.toggleReaction(msg.reactions, emoji, safeUid))
+            if (msg.id != messageId) msg else updatedMsg
         }
         _activeRoom.value = room.copy(chatMessages = updatedMessages)
-        val reactionLeafRef = activeRoomRef
-            ?.child("chatMessages")
-            ?.child(messageId)
-            ?.child("reactions")
-            ?.child(emoji)
-            ?.child(safeUid)
-        if (wasReacted) {
-            reactionLeafRef?.removeValue()
-        } else {
-            reactionLeafRef?.setValue(true)
+        scope.launch {
+            runCatching { roomChatMessageDao.upsert(updatedMsg.toEncryptedEntity(room.code)) }
+        }
+        val ref = activeRoomRef ?: return
+        val now = System.currentTimeMillis()
+        val relayId = "react_${messageId}_${now}_${Random.nextInt(100, 999)}"
+        val payloadJson = gson.toJson(mapOf("emoji" to emoji, "added" to !wasReacted))
+        pushEncryptedRelayNode(
+            roomCode = room.code,
+            roomRef = ref,
+            relayId = relayId,
+            op = RELAY_OP_REACT,
+            senderUid = safeUid,
+            targetMsgId = messageId,
+            frameJson = payloadJson,
+            binaryPayload = ByteArray(0),
+            createdAtMs = now,
+            onSuccess = {},
+            onFailure = {}
+        )
+    }
+
+    private fun pushEncryptedRelayNode(
+        roomCode: String,
+        roomRef: DatabaseReference,
+        relayId: String,
+        op: String,
+        senderUid: String,
+        targetMsgId: String,
+        frameJson: String,
+        binaryPayload: ByteArray,
+        createdAtMs: Long,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        val key = activeRoomSessionKey ?: run {
+            onFailure("Room encryption key unavailable.")
+            return
+        }
+        scope.launch {
+            val env = runCatching {
+                val frame = RoomCryptoHelper.packFrame(frameJson, binaryPayload)
+                RoomCryptoHelper.encrypt(frame, key, aad = roomCode.trim().uppercase())
+            }.getOrElse {
+                onFailure("Failed to encrypt message.")
+                return@launch
+            }
+            if (env.ciphertextBase64.length > ChatRelayPolicy.MAX_CIPHERTEXT_B64_CHARS) {
+                onFailure("Encrypted payload exceeds relay size limit.")
+                return@launch
+            }
+            val payload = buildMap<String, Any> {
+                put("id", relayId)
+                put("op", op)
+                put("senderUid", senderUid)
+                if (targetMsgId.isNotBlank()) put("targetMsgId", targetMsgId)
+                put("iv", env.ivBase64)
+                put("ct", env.ciphertextBase64)
+                put("createdAtMs", createdAtMs)
+                put("acks", mapOf(senderUid to true))
+            }
+            processedRelayIds.add(relayId)
+            relayItemsMeta[relayId] = ChatRelayPolicy.RelayItemMeta(
+                id = relayId,
+                createdAtMs = createdAtMs,
+                ackedUids = setOf(senderUid)
+            )
+            roomRef.child("chatRelay").child(relayId).setValue(payload)
+                .addOnSuccessListener {
+                    onSuccess()
+                    val activeUids = _activeRoom.value?.members?.map { it.uid }?.toSet().orEmpty() + senderUid
+                    pruneChatRelayNodes(roomRef, activeUids)
+                }
+                .addOnFailureListener { err ->
+                    processedRelayIds.remove(relayId)
+                    relayItemsMeta.remove(relayId)
+                    val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Couldn't send message"
+                    onFailure(reason)
+                }
         }
     }
 
@@ -1081,16 +1451,35 @@ class RoomSyncRepository(
         initialMemberIds: Set<String>
     ) {
         activeRoomRef = roomRef
+        // Observe decrypted local Room DB chat history for this room
+        chatDbJob?.cancel()
+        chatDbJob = scope.launch {
+            roomChatMessageDao.observeByRoom(code.trim().uppercase()).collect { entities ->
+                val decrypted = entities.map { it.toDecryptedMessage() }
+                latestLocalChatMessages = decrypted
+                _activeRoom.value?.let { current ->
+                    if (current.code.equals(code, ignoreCase = true)) {
+                        _activeRoom.value = current.copy(
+                            chatMessages = mergeAllChatMessages()
+                        )
+                    }
+                }
+            }
+        }
+
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (!snapshot.exists()) {
                     val uid = currentMemberUid
                     detachRoomListener()
+                    resetChatMemoryState()
                     _activeRoom.value = null
                     _userActiveRoomCode.value = null
                     currentMemberUid = null
+                    activeRoomSessionKey = null
                     scope.launch {
                         runCatching { recentRoomDao.deleteByCode(code) }
+                        wipeLocalRoomChatAndMedia(code)
                         if (!uid.isNullOrBlank()) {
                             runCatching {
                                 firebaseManager.database?.getReference("users")
@@ -1102,9 +1491,12 @@ class RoomSyncRepository(
                 }
                 runCatching { parseRoomSnapshot(code, snapshot) }
                     .onSuccess { parsed ->
-                        val mergedChat = mergeWithLocalSystemEvents(parsed.chatMessages)
+                        latestLegacyRemoteMessages = parsed.chatMessages
+                        val mergedChat = mergeAllChatMessages()
                         _activeRoom.value = parsed.copy(chatMessages = mergedChat)
                         persistRecentRoom(parsed)
+                        val activeUids = parsed.members.map { it.uid }.toSet()
+                        pruneChatRelayNodes(roomRef, activeUids)
                     }
             }
 
@@ -1112,6 +1504,28 @@ class RoomSyncRepository(
         }
         activeRoomListener = listener
         roomRef.addValueEventListener(listener)
+
+        // Ephemeral delete-on-delivery encrypted chatRelay listener
+        val rRef = roomRef.child("chatRelay")
+        val rListener = object : ChildEventListener {
+            override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
+                handleIncomingRelaySnapshot(code, roomRef, snapshot)
+            }
+
+            override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) {
+                handleIncomingRelaySnapshot(code, roomRef, snapshot)
+            }
+
+            override fun onChildRemoved(snapshot: DataSnapshot) {
+                snapshot.key?.let { relayItemsMeta.remove(it) }
+            }
+
+            override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) = Unit
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        relayChildRef = rRef
+        relayChildListener = rListener
+        rRef.addChildEventListener(rListener)
 
         // Real-time Join & Leave ChildEventListener (skips initial snapshot & own uid)
         val initialProfiles = buildMap {
@@ -1157,6 +1571,297 @@ class RoomSyncRepository(
         membersRef.addChildEventListener(childListener)
     }
 
+    private fun handleIncomingRelaySnapshot(
+        roomCode: String,
+        roomRef: DatabaseReference,
+        snapshot: DataSnapshot
+    ) {
+        val relayId = snapshot.key?.takeIf { it.isNotBlank() } ?: return
+        val op = snapshot.child("op").safeString()
+        val senderUid = snapshot.child("senderUid").safeString()
+        val targetMsgId = snapshot.child("targetMsgId").safeString()
+        val iv = snapshot.child("iv").safeString()
+        val ct = snapshot.child("ct").safeString()
+        val createdAtMs = snapshot.child("createdAtMs").safeLong(0L)
+        val ackedUids = snapshot.child("acks").children.mapNotNull { child ->
+            if (child.safeBoolean(false)) child.key?.takeIf { it.isNotBlank() } else null
+        }.toSet()
+
+        relayItemsMeta[relayId] = ChatRelayPolicy.RelayItemMeta(
+            id = relayId,
+            createdAtMs = createdAtMs,
+            ackedUids = ackedUids
+        )
+
+        val myUid = currentMemberUid.orEmpty()
+        val activeUids = _activeRoom.value?.members?.map { it.uid }?.toSet().orEmpty() +
+            setOfNotNull(myUid.takeIf { it.isNotBlank() })
+
+        // Already processed locally: just check if new acks allow immediate deletion
+        if (relayId in processedRelayIds) {
+            pruneChatRelayNodes(roomRef, activeUids)
+            return
+        }
+        if (op.isBlank() || senderUid.isBlank() || iv.isBlank() || ct.isBlank()) {
+            return
+        }
+
+        processedRelayIds.add(relayId)
+        val key = activeRoomSessionKey ?: return
+        val normalizedRoom = roomCode.trim().uppercase()
+
+        scope.launch {
+            val decryptedFrame = runCatching {
+                val plain = RoomCryptoHelper.decrypt(
+                    RoomCryptoHelper.EncryptedEnvelope(iv, ct),
+                    key,
+                    aad = normalizedRoom
+                )
+                RoomCryptoHelper.unpackFrame(plain)
+            }.getOrNull()
+
+            if (decryptedFrame != null) {
+                val (jsonMeta, binaryBytes) = decryptedFrame
+                runCatching {
+                    when (op) {
+                        RELAY_OP_MSG -> applyIncomingMsg(normalizedRoom, senderUid, jsonMeta, binaryBytes)
+                        RELAY_OP_EDIT -> applyIncomingEdit(normalizedRoom, senderUid, targetMsgId, jsonMeta)
+                        RELAY_OP_DELETE -> applyIncomingDelete(senderUid, targetMsgId)
+                        RELAY_OP_REACT -> applyIncomingReaction(normalizedRoom, senderUid, targetMsgId, jsonMeta)
+                    }
+                }
+            }
+
+            // Write our receipt ack and immediately delete if all active members have acked
+            val updatedAcks = if (myUid.isNotBlank() && myUid !in ackedUids) {
+                runCatching {
+                    roomRef.child("chatRelay").child(relayId).child("acks").child(myUid)
+                        .setValue(true).await()
+                }
+                ackedUids + myUid
+            } else {
+                ackedUids
+            }
+            relayItemsMeta[relayId] = ChatRelayPolicy.RelayItemMeta(
+                id = relayId,
+                createdAtMs = createdAtMs,
+                ackedUids = updatedAcks
+            )
+            pruneChatRelayNodes(roomRef, activeUids)
+        }
+    }
+
+    private suspend fun applyIncomingMsg(
+        roomCode: String,
+        senderUid: String,
+        jsonMeta: String,
+        binaryBytes: ByteArray
+    ) {
+        val obj = JsonParser.parseString(jsonMeta).asJsonObject
+        val msgId = obj.str("id").ifBlank { return }
+        val mediaType = ChatMediaHelper.normalizeMediaType(
+            raw = obj.str("mediaType"),
+            hasSharedTrack = obj.has("sharedTrack") && !obj.get("sharedTrack").isJsonNull
+        )
+        val localPath = if (mediaType == ChatMediaType.IMAGE && binaryBytes.isNotEmpty()) {
+            roomMediaCacheManager.saveWebp(roomCode, msgId, binaryBytes).absolutePath
+        } else {
+            ""
+        }
+        val sharedTrack = if (obj.has("sharedTrack") && obj.get("sharedTrack").isJsonObject) {
+            runCatching { gson.fromJson(obj.getAsJsonObject("sharedTrack"), Track::class.java) }.getOrNull()
+        } else null
+        val msg = ChatMessage(
+            id = msgId,
+            senderUid = senderUid,
+            senderName = obj.str("senderName").ifBlank { "Listener" },
+            senderAvatar = obj.str("senderAvatar"),
+            text = obj.str("text"),
+            timestampMs = obj.long("timestampMs", System.currentTimeMillis()),
+            replyToId = obj.str("replyToId"),
+            replyToAuthor = obj.str("replyToAuthor"),
+            replyToText = obj.str("replyToText"),
+            sharedTrack = sharedTrack,
+            mediaType = mediaType,
+            mediaUrl = obj.str("mediaUrl"),
+            previewUrl = obj.str("previewUrl"),
+            localMediaPath = localPath,
+            mediaWidth = obj.int("mediaWidth", 0).coerceAtLeast(0),
+            mediaHeight = obj.int("mediaHeight", 0).coerceAtLeast(0),
+            editedAtMs = obj.long("editedAtMs", 0L),
+            sendStatus = ChatSendStatus.SENT
+        )
+        pendingLocalMessages.remove(msgId)
+        pendingRelayFrames.remove(msgId)
+        roomChatMessageDao.upsert(msg.toEncryptedEntity(roomCode))
+        roomChatMessageDao.trimRoomToLimit(roomCode, 200)
+    }
+
+    private suspend fun applyIncomingEdit(
+        roomCode: String,
+        senderUid: String,
+        targetMsgId: String,
+        jsonMeta: String
+    ) {
+        if (targetMsgId.isBlank()) return
+        val existing = roomChatMessageDao.getById(targetMsgId) ?: return
+        if (existing.senderUid != senderUid) return
+        val obj = JsonParser.parseString(jsonMeta).asJsonObject
+        val newText = obj.str("text")
+        val editedAtMs = obj.long("editedAtMs", System.currentTimeMillis())
+        roomChatMessageDao.upsert(
+            existing.copy(
+                textEnc = localChatCipher.encrypt(newText),
+                editedAtMs = editedAtMs
+            )
+        )
+    }
+
+    private suspend fun applyIncomingDelete(
+        senderUid: String,
+        targetMsgId: String
+    ) {
+        if (targetMsgId.isBlank()) return
+        val existing = roomChatMessageDao.getById(targetMsgId) ?: return
+        if (existing.senderUid != senderUid) return
+        if (existing.localMediaPath.isNotBlank()) {
+            roomMediaCacheManager.deleteMessageMedia(existing.localMediaPath)
+        }
+        roomChatMessageDao.deleteById(targetMsgId)
+    }
+
+    private suspend fun applyIncomingReaction(
+        roomCode: String,
+        senderUid: String,
+        targetMsgId: String,
+        jsonMeta: String
+    ) {
+        if (targetMsgId.isBlank()) return
+        val existing = roomChatMessageDao.getById(targetMsgId) ?: return
+        val obj = JsonParser.parseString(jsonMeta).asJsonObject
+        val emoji = obj.str("emoji").ifBlank { return }
+        val added = obj.bool("added", true)
+        val currentMap = decodeReactionsMap(localChatCipher.decrypt(existing.reactionsEnc)).toMutableMap()
+        val currentUids = currentMap[emoji].orEmpty().filterNot { it == senderUid }
+        val nextUids = if (added) currentUids + senderUid else currentUids
+        if (nextUids.isEmpty()) currentMap.remove(emoji) else currentMap[emoji] = nextUids
+        roomChatMessageDao.upsert(
+            existing.copy(
+                roomCode = roomCode,
+                reactionsEnc = if (currentMap.isEmpty()) "" else localChatCipher.encrypt(gson.toJson(currentMap))
+            )
+        )
+    }
+
+    private fun pruneChatRelayNodes(roomRef: DatabaseReference, activeMemberUids: Set<String>) {
+        if (activeMemberUids.isEmpty()) return
+        val snapshot = synchronized(relayItemsMeta) { relayItemsMeta.values.toList() }
+        if (snapshot.isEmpty()) return
+        val nowMs = System.currentTimeMillis() + _serverTimeOffsetMs.value
+        val prunableIds = ChatRelayPolicy.findPrunableRelayIds(
+            items = snapshot,
+            activeMemberUids = activeMemberUids,
+            nowMs = nowMs
+        )
+        if (prunableIds.isEmpty()) return
+        prunableIds.forEach { id ->
+            relayItemsMeta.remove(id)
+            runCatching { roomRef.child("chatRelay").child(id).removeValue() }
+        }
+    }
+
+    private fun buildMsgMetaMap(message: ChatMessage): Map<String, Any?> = buildMap {
+        put("id", message.id)
+        put("senderUid", message.senderUid)
+        put("senderName", message.senderName)
+        put("senderAvatar", message.senderAvatar)
+        put("text", message.text)
+        put("timestampMs", message.timestampMs)
+        if (message.replyToId.isNotBlank()) put("replyToId", message.replyToId)
+        if (message.replyToAuthor.isNotBlank()) put("replyToAuthor", message.replyToAuthor)
+        if (message.replyToText.isNotBlank()) put("replyToText", message.replyToText)
+        message.sharedTrack?.let { put("sharedTrack", it.toFirebaseMap()) }
+        put("mediaType", message.mediaType)
+        if (message.mediaUrl.isNotBlank()) put("mediaUrl", message.mediaUrl)
+        if (message.previewUrl.isNotBlank()) put("previewUrl", message.previewUrl)
+        if (message.mediaWidth > 0) put("mediaWidth", message.mediaWidth)
+        if (message.mediaHeight > 0) put("mediaHeight", message.mediaHeight)
+        if (message.editedAtMs > 0L) put("editedAtMs", message.editedAtMs)
+    }
+
+    private fun ChatMessage.toEncryptedEntity(roomCode: String): RoomChatMessageEntity = RoomChatMessageEntity(
+        id = id,
+        roomCode = roomCode.trim().uppercase(),
+        senderUid = senderUid,
+        senderNameEnc = localChatCipher.encrypt(senderName),
+        senderAvatar = senderAvatar,
+        textEnc = localChatCipher.encrypt(text),
+        timestampMs = timestampMs,
+        reactionsEnc = if (reactions.isEmpty()) "" else localChatCipher.encrypt(gson.toJson(reactions)),
+        replyToId = replyToId,
+        replyToAuthorEnc = localChatCipher.encrypt(replyToAuthor),
+        replyToTextEnc = localChatCipher.encrypt(replyToText),
+        sharedTrackEnc = sharedTrack?.let { localChatCipher.encrypt(gson.toJson(it)) }.orEmpty(),
+        mediaType = mediaType,
+        mediaUrlEnc = localChatCipher.encrypt(mediaUrl),
+        previewUrlEnc = localChatCipher.encrypt(previewUrl),
+        localMediaPath = localMediaPath,
+        mediaWidth = mediaWidth,
+        mediaHeight = mediaHeight,
+        editedAtMs = editedAtMs,
+        sendStatus = sendStatus.name,
+        sendError = sendError
+    )
+
+    private fun RoomChatMessageEntity.toDecryptedMessage(): ChatMessage {
+        val reactions = decodeReactionsMap(localChatCipher.decrypt(reactionsEnc))
+        val trackJson = localChatCipher.decrypt(sharedTrackEnc)
+        val sharedTrack = if (trackJson.isNotBlank()) {
+            runCatching { gson.fromJson(trackJson, Track::class.java) }.getOrNull()
+        } else null
+        return ChatMessage(
+            id = id,
+            senderUid = senderUid,
+            senderName = localChatCipher.decrypt(senderNameEnc).ifBlank { "Listener" },
+            senderAvatar = senderAvatar,
+            text = localChatCipher.decrypt(textEnc),
+            timestampMs = timestampMs,
+            reactions = reactions,
+            replyToId = replyToId,
+            replyToAuthor = localChatCipher.decrypt(replyToAuthorEnc),
+            replyToText = localChatCipher.decrypt(replyToTextEnc),
+            sharedTrack = sharedTrack,
+            mediaType = mediaType,
+            mediaUrl = localChatCipher.decrypt(mediaUrlEnc),
+            previewUrl = localChatCipher.decrypt(previewUrlEnc),
+            localMediaPath = localMediaPath,
+            mediaWidth = mediaWidth,
+            mediaHeight = mediaHeight,
+            editedAtMs = editedAtMs,
+            sendStatus = runCatching { ChatSendStatus.valueOf(sendStatus) }.getOrDefault(ChatSendStatus.SENT),
+            sendError = sendError
+        )
+    }
+
+    private fun decodeReactionsMap(rawJson: String): Map<String, List<String>> {
+        if (rawJson.isBlank()) return emptyMap()
+        return runCatching<Map<String, List<String>>> {
+            gson.fromJson(rawJson, reactionsMapType)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun JsonObject.str(key: String, default: String = ""): String =
+        if (has(key) && !get(key).isJsonNull) runCatching { get(key).asString }.getOrDefault(default) else default
+
+    private fun JsonObject.long(key: String, default: Long = 0L): Long =
+        if (has(key) && !get(key).isJsonNull) runCatching { get(key).asLong }.getOrDefault(default) else default
+
+    private fun JsonObject.int(key: String, default: Int = 0): Int =
+        if (has(key) && !get(key).isJsonNull) runCatching { get(key).asInt }.getOrDefault(default) else default
+
+    private fun JsonObject.bool(key: String, default: Boolean = false): Boolean =
+        if (has(key) && !get(key).isJsonNull) runCatching { get(key).asBoolean }.getOrDefault(default) else default
+
     private fun dispatchRoomActivityEvent(event: RoomActivityEvent) {
         _roomActivityEvents.tryEmit(event)
 
@@ -1172,26 +1877,42 @@ class RoomSyncRepository(
         localSystemMessages.add(sysMsg)
         _activeRoom.value?.let { current ->
             _activeRoom.value = current.copy(
-                chatMessages = mergeWithLocalSystemEvents(current.chatMessages)
+                chatMessages = mergeAllChatMessages()
             )
         }
     }
 
-    private fun mergeWithLocalSystemEvents(remoteMessages: List<ChatMessage>): List<ChatMessage> {
+    private fun mergeAllChatMessages(): List<ChatMessage> {
+        val dbSnapshot = latestLocalChatMessages
+        val legacySnapshot = latestLegacyRemoteMessages
         val sysSnapshot = synchronized(localSystemMessages) { localSystemMessages.toList() }
-        val remoteIds = remoteMessages.map { it.id }.toSet()
+        val dbIds = dbSnapshot.map { it.id }.toSet()
+        val legacyIds = legacySnapshot.map { it.id }.toSet()
         val pendingSnapshot = synchronized(pendingLocalMessages) {
-            pendingLocalMessages.entries.removeAll { it.key in remoteIds }
+            pendingLocalMessages.entries.removeAll { it.key in dbIds || it.key in legacyIds }
             pendingLocalMessages.values.toList()
         }
-        if (sysSnapshot.isEmpty() && pendingSnapshot.isEmpty()) return remoteMessages
-        return (remoteMessages.filterNot { it.isSystemEvent } + sysSnapshot + pendingSnapshot)
-            .distinctBy { it.id }
-            .sortedBy { it.timestampMs }
-            .takeLast(140)
+        val combined = LinkedHashMap<String, ChatMessage>()
+        legacySnapshot.forEach { if (!it.isSystemEvent) combined[it.id] = it }
+        dbSnapshot.forEach { if (!it.isSystemEvent) combined[it.id] = it }
+        pendingSnapshot.forEach { if (it.id !in combined) combined[it.id] = it }
+        sysSnapshot.forEach { combined[it.id] = it }
+        return combined.values.sortedBy { it.timestampMs }.takeLast(200)
+    }
+
+    private fun resetChatMemoryState() {
+        localSystemMessages.clear()
+        pendingLocalMessages.clear()
+        pendingRelayFrames.clear()
+        relayItemsMeta.clear()
+        processedRelayIds.clear()
+        latestLocalChatMessages = emptyList()
+        latestLegacyRemoteMessages = emptyList()
     }
 
     private fun detachRoomListener() {
+        chatDbJob?.cancel()
+        chatDbJob = null
         val ref = activeRoomRef
         val listener = activeRoomListener
         if (ref != null && listener != null) {
@@ -1202,10 +1923,17 @@ class RoomSyncRepository(
         if (mRef != null && mListener != null) {
             runCatching { mRef.removeEventListener(mListener) }
         }
+        val rRef = relayChildRef
+        val rListener = relayChildListener
+        if (rRef != null && rListener != null) {
+            runCatching { rRef.removeEventListener(rListener) }
+        }
         activeRoomRef = null
         activeRoomListener = null
         membersChildRef = null
         membersChildListener = null
+        relayChildRef = null
+        relayChildListener = null
     }
 
     private fun detachUserActiveRoomListener() {
@@ -1410,8 +2138,7 @@ class RoomSyncRepository(
         "autoplay" to autoplay,
         "queue" to queue.map { it.withQueueRowId().toFirebaseMap() },
         "members" to members.associate { it.uid to it.toFirebaseMap() },
-        "hostSettings" to hostSettings.toFirebaseMap(),
-        "chatMessages" to chatMessages.associate { it.id to it.toFirebaseMap() }
+        "hostSettings" to hostSettings.toFirebaseMap()
     )
 
     private fun Track.toFirebaseMap(): Map<String, Any> = mapOf(
@@ -1498,6 +2225,10 @@ class RoomSyncRepository(
         }.getOrDefault(default)
 
     companion object {
+        private const val RELAY_OP_MSG = "MSG"
+        private const val RELAY_OP_EDIT = "EDIT"
+        private const val RELAY_OP_DELETE = "DELETE"
+        private const val RELAY_OP_REACT = "REACT"
         private const val ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val EMBEDDED_ROOM_CODE_REGEX = Regex("SB-?[A-Z0-9]{5}")
 

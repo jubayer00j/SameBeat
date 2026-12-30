@@ -1,6 +1,14 @@
 package com.listen.samebeat.ui.components
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -19,6 +27,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +58,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -54,6 +75,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -84,6 +106,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -92,7 +117,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,14 +127,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.activity.compose.BackHandler
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import coil.ImageLoader
+import com.listen.samebeat.data.local.ChatImageCompressor
 import com.listen.samebeat.data.model.ChatHelpers
 import com.listen.samebeat.data.model.ChatMediaHelper
 import com.listen.samebeat.data.model.ChatMessage
@@ -135,7 +156,7 @@ import kotlin.math.roundToInt
 
 private val QuickReactEmojis = listOf("❤️", "🔥", "😂", "👍", "😮", "🎶")
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RoomChatView(
     room: RoomState,
@@ -164,7 +185,9 @@ fun RoomChatView(
     gifRepository: ChatGifRepository? = null,
     onSendGif: (GifItem, ChatMessage?) -> Unit = { _, _ -> },
     onSendSticker: (BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> },
-    onSendRemoteSticker: (ChatMediaItem, ChatMessage?) -> Unit = { _, _ -> }
+    onSendRemoteSticker: (ChatMediaItem, ChatMessage?) -> Unit = { _, _ -> },
+    onSendImageUri: (Uri, ChatMessage?) -> Unit = { _, _ -> },
+    onShowChatMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -184,14 +207,83 @@ fun RoomChatView(
         }.getOrDefault(false)
     }
 
-    var draftValue by remember { mutableStateOf(TextFieldValue("")) }
+    val draftState = rememberTextFieldState("")
+    var hadTypedDraft by remember { mutableStateOf(false) }
     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var reactionPickerTargetMsgId by remember { mutableStateOf<String?>(null) }
+    var previewImageMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showPasteImageChip by remember { mutableStateOf(false) }
     var activeMediaTab by remember { mutableStateOf(ComposerMediaTab.NONE) }
     var showShareTrackSheet by remember { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+
+    val handlePickedOrPastedUri: (Uri) -> Unit = { uri ->
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        if (ChatImageCompressor.isVideoMimeType(mime, uri.toString())) {
+            onShowChatMessage(ChatImageCompressor.VIDEO_REJECTED_MESSAGE)
+        } else {
+            onSendImageUri(uri, replyingTo)
+            replyingTo = null
+            showPasteImageChip = false
+            activeMediaTab = ComposerMediaTab.NONE
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            handlePickedOrPastedUri(uri)
+        }
+    }
+
+    val receiveContentListener = remember(context, replyingTo, editingMessage) {
+        object : ReceiveContentListener {
+            override fun onReceive(transferableContent: TransferableContent): TransferableContent? {
+                val clipMeta = transferableContent.clipMetadata
+                val desc = clipMeta.clipDescription
+                val hasVideoMime = desc.hasMimeType("video/*")
+                var rejectedVideo = hasVideoMime
+                val remaining = transferableContent.consume { item ->
+                    val uri = item.uri ?: return@consume false
+                    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                    when {
+                        ChatImageCompressor.isVideoMimeType(mime, uri.toString()) -> {
+                            rejectedVideo = true
+                            true
+                        }
+                        mime?.lowercase()?.startsWith("image/") == true ||
+                            transferableContent.hasMediaType(MediaType.Image) -> {
+                            if (editingMessage == null) {
+                                handlePickedOrPastedUri(uri)
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                if (rejectedVideo) {
+                    onShowChatMessage(ChatImageCompressor.VIDEO_REJECTED_MESSAGE)
+                }
+                return remaining
+            }
+        }
+    }
+
+    LaunchedEffect(draftState.text.toString(), editingMessage) {
+        if (editingMessage == null) {
+            val hasText = draftState.text.isNotBlank()
+            if (hasText) {
+                hadTypedDraft = true
+                onTypingChanged(true)
+            } else if (hadTypedDraft) {
+                hadTypedDraft = false
+                onTypingChanged(false)
+            }
+        }
+    }
 
     BackHandler(enabled = activeMediaTab != ComposerMediaTab.NONE) {
         activeMediaTab = ComposerMediaTab.NONE
@@ -380,7 +472,8 @@ fun RoomChatView(
                                 onPlaySharedTrack = onPlayTrackNow,
                                 onQueueSharedTrack = onQueueTrack,
                                 onRetry = { onRetryMessage(grouped.message.id) },
-                                onDismissFailed = { onDismissFailedMessage(grouped.message.id) }
+                                onDismissFailed = { onDismissFailedMessage(grouped.message.id) },
+                                onPreviewImage = { previewImageMessage = grouped.message }
                             )
                         }
                     }
@@ -468,7 +561,7 @@ fun RoomChatView(
                     target = target,
                     onDismiss = {
                         editingMessage = null
-                        draftValue = TextFieldValue("")
+                        draftState.clearText()
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                 )
@@ -490,9 +583,82 @@ fun RoomChatView(
             }
         }
 
+        // Sleek clipboard paste image suggestion chip (reads primaryClip ONLY on explicit tap)
+        AnimatedVisibility(
+            visible = showPasteImageChip && editingMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(SameBeatColors.SurfaceCard)
+                    .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                    .clickable {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = runCatching { cm?.primaryClip }.getOrNull()
+                        val desc = clip?.description
+                        if (desc != null && desc.hasMimeType("video/*")) {
+                            showPasteImageChip = false
+                            onShowChatMessage(ChatImageCompressor.VIDEO_REJECTED_MESSAGE)
+                        } else if (clip != null && clip.itemCount > 0) {
+                            var foundUri: Uri? = null
+                            var foundVideo = false
+                            for (i in 0 until clip.itemCount) {
+                                val u = clip.getItemAt(i)?.uri ?: continue
+                                val mime = runCatching { context.contentResolver.getType(u) }.getOrNull()
+                                if (ChatImageCompressor.isVideoMimeType(mime, u.toString())) {
+                                    foundVideo = true
+                                } else {
+                                    foundUri = u
+                                    break
+                                }
+                            }
+                            if (foundVideo && foundUri == null) {
+                                showPasteImageChip = false
+                                onShowChatMessage(ChatImageCompressor.VIDEO_REJECTED_MESSAGE)
+                            } else if (foundUri != null) {
+                                handlePickedOrPastedUri(foundUri)
+                            } else {
+                                showPasteImageChip = false
+                            }
+                        } else {
+                            showPasteImageChip = false
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Image,
+                    contentDescription = null,
+                    tint = SameBeatColors.AuroraCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Paste image from clipboard",
+                    color = SameBeatColors.PrimaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss",
+                    tint = SameBeatColors.SecondaryText,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clickable { showPasteImageChip = false }
+                )
+            }
+        }
+
         // Pill-shaped multi-line composer with 1000-character limit & counter near limit
-        if (draftValue.text.length >= ChatValidation.COUNTER_SHOW_THRESHOLD) {
-            val atLimit = draftValue.text.length >= ChatValidation.MAX_CHAT_CHARS
+        val draftTextStr = draftState.text.toString()
+        if (draftTextStr.length >= ChatValidation.COUNTER_SHOW_THRESHOLD) {
+            val atLimit = draftTextStr.length >= ChatValidation.MAX_CHAT_CHARS
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -501,9 +667,9 @@ fun RoomChatView(
             ) {
                 Text(
                     text = if (atLimit) {
-                        "${draftValue.text.length}/${ChatValidation.MAX_CHAT_CHARS} limit reached"
+                        "${draftTextStr.length}/${ChatValidation.MAX_CHAT_CHARS} limit reached"
                     } else {
-                        "${draftValue.text.length}/${ChatValidation.MAX_CHAT_CHARS}"
+                        "${draftTextStr.length}/${ChatValidation.MAX_CHAT_CHARS}"
                     },
                     color = if (atLimit) SameBeatColors.DangerCoral else SameBeatColors.SecondaryText,
                     fontSize = 11.sp,
@@ -513,39 +679,34 @@ fun RoomChatView(
         }
 
         ChatComposerPill(
-            draft = draftValue,
+            draftState = draftState,
+            receiveContentListener = receiveContentListener,
             isEditing = editingMessage != null,
             isMediaPanelOpen = activeMediaTab != ComposerMediaTab.NONE,
             focusRequester = composerFocusRequester,
-            onDraftChange = { next ->
-                val cappedText = next.text.take(ChatValidation.MAX_CHAT_CHARS)
-                val cappedSelection = TextRange(
-                    next.selection.start.coerceAtMost(cappedText.length),
-                    next.selection.end.coerceAtMost(cappedText.length)
-                )
-                draftValue = next.copy(text = cappedText, selection = cappedSelection)
-                if (editingMessage == null) {
-                    onTypingChanged(cappedText.isNotBlank())
-                }
-            },
             onFieldFocused = {
                 if (activeMediaTab != ComposerMediaTab.NONE) {
                     activeMediaTab = ComposerMediaTab.NONE
                 }
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val desc = runCatching { cm?.primaryClipDescription }.getOrNull()
+                showPasteImageChip = desc != null &&
+                    desc.hasMimeType("image/*") &&
+                    !desc.hasMimeType("video/*")
             },
             onSend = {
-                val validation = ChatValidation.validate(draftValue.text)
+                val validation = ChatValidation.validate(draftState.text.toString())
                 if (validation is ChatValidation.Result.Valid) {
                     val activeEdit = editingMessage
                     if (activeEdit != null) {
                         val ok = onEditMessage(activeEdit.id, validation.text)
                         if (ok) {
                             editingMessage = null
-                            draftValue = TextFieldValue("")
+                            draftState.clearText()
                         }
                     } else {
                         onSendChat(validation.text, replyingTo, null)
-                        draftValue = TextFieldValue("")
+                        draftState.clearText()
                         replyingTo = null
                     }
                 }
@@ -554,6 +715,15 @@ fun RoomChatView(
                 activeMediaTab = ComposerMediaTab.NONE
                 keyboardController?.hide()
                 showShareTrackSheet = true
+            },
+            onOpenImagePicker = {
+                if (editingMessage == null) {
+                    activeMediaTab = ComposerMediaTab.NONE
+                    keyboardController?.hide()
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
             },
             onToggleMediaPanel = {
                 if (activeMediaTab == ComposerMediaTab.NONE) {
@@ -582,18 +752,15 @@ fun RoomChatView(
                 activeMediaTab = tab
             },
             onSelectEmoji = { emoji ->
-                val cur = draftValue
-                val selStart = cur.selection.min.coerceIn(0, cur.text.length)
-                val selEnd = cur.selection.max.coerceIn(selStart, cur.text.length)
-                val nextText = cur.text.substring(0, selStart) + emoji + cur.text.substring(selEnd)
-                if (nextText.length <= ChatValidation.MAX_CHAT_CHARS) {
-                    val newCursor = (selStart + emoji.length).coerceAtMost(nextText.length)
-                    draftValue = TextFieldValue(
-                        text = nextText,
-                        selection = TextRange(newCursor)
-                    )
-                    onRecordRecentEmoji(emoji)
-                    if (editingMessage == null) onTypingChanged(true)
+                draftState.edit {
+                    val selStart = selection.min.coerceIn(0, length)
+                    val selEnd = selection.max.coerceIn(selStart, length)
+                    val nextLen = length - (selEnd - selStart) + emoji.length
+                    if (nextLen <= ChatValidation.MAX_CHAT_CHARS) {
+                        replace(selStart, selEnd, emoji)
+                        selection = TextRange((selStart + emoji.length).coerceAtMost(length))
+                        onRecordRecentEmoji(emoji)
+                    }
                 }
             },
             onSelectGif = { gif ->
@@ -745,10 +912,7 @@ fun RoomChatView(
                                 replyingTo = null
                                 editingMessage = target
                                 val initialText = target.text.take(ChatValidation.MAX_CHAT_CHARS)
-                                draftValue = TextFieldValue(
-                                    text = initialText,
-                                    selection = TextRange(initialText.length)
-                                )
+                                draftState.setTextAndPlaceCursorAtEnd(initialText)
                                 actionTargetMessage = null
                             }
                         )
@@ -806,6 +970,16 @@ fun RoomChatView(
                 showShareTrackSheet = false
             },
             onDismiss = { showShareTrackSheet = false }
+        )
+    }
+
+    previewImageMessage?.let { imgMsg ->
+        ChatImageFullscreenDialog(
+            localPath = imgMsg.localMediaPath,
+            senderName = imgMsg.senderName,
+            timestampText = formatChatTime(imgMsg.timestampMs),
+            imageLoader = imageLoader,
+            onDismiss = { previewImageMessage = null }
         )
     }
 }
@@ -1036,7 +1210,8 @@ private fun GroupedChatBubbleItem(
     onPlaySharedTrack: (Track) -> Unit,
     onQueueSharedTrack: (Track) -> Unit,
     onRetry: () -> Unit = {},
-    onDismissFailed: () -> Unit = {}
+    onDismissFailed: () -> Unit = {},
+    onPreviewImage: () -> Unit = {}
 ) {
     val msg = grouped.message
     var dragOffsetPx by remember(msg.id) { mutableFloatStateOf(0f) }
@@ -1216,6 +1391,42 @@ private fun GroupedChatBubbleItem(
                         onPlay = { onPlaySharedTrack(sharedTrack) },
                         onQueue = { onQueueSharedTrack(sharedTrack) }
                     )
+                } else if (msg.isImage) {
+                    Column(
+                        horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (hasQuotedReply) {
+                            Box(modifier = Modifier.widthIn(max = 236.dp)) {
+                                InlineQuotedReplyBlock(
+                                    author = msg.replyToAuthor,
+                                    text = msg.replyToText,
+                                    onClick = { onQuoteClick(msg.replyToId) }
+                                )
+                            }
+                        }
+                        ChatImageMediaView(
+                            localPath = msg.localMediaPath,
+                            width = msg.mediaWidth,
+                            height = msg.mediaHeight,
+                            contentDescription = msg.text.ifBlank { "Photo" },
+                            imageLoader = imageLoader,
+                            onClick = onPreviewImage,
+                            onLongClick = onLongPress,
+                            onDoubleClick = onDoubleTap
+                        )
+                        if (showMetaFooter) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(SameBeatColors.SurfaceCard.copy(alpha = 0.86f))
+                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                MessageMetaRow()
+                            }
+                        }
+                    }
                 } else if (msg.isGif || msg.isSticker) {
                     Column(
                         horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
@@ -1885,20 +2096,22 @@ private fun ComposerEditPreviewBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatComposerPill(
-    draft: TextFieldValue,
+    draftState: TextFieldState,
+    receiveContentListener: ReceiveContentListener,
     isEditing: Boolean = false,
     isMediaPanelOpen: Boolean = false,
     focusRequester: FocusRequester,
-    onDraftChange: (TextFieldValue) -> Unit,
     onFieldFocused: () -> Unit,
     onSend: () -> Unit,
     onOpenShareTrack: () -> Unit,
+    onOpenImagePicker: () -> Unit,
     onToggleMediaPanel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val canSend = ChatValidation.validate(draft.text) is ChatValidation.Result.Valid
+    val canSend = ChatValidation.validate(draftState.text.toString()) is ChatValidation.Result.Valid
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(26.dp))
@@ -1910,22 +2123,34 @@ private fun ChatComposerPill(
             )
             .padding(start = 6.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        IconButton(onClick = onOpenShareTrack, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onOpenShareTrack, modifier = Modifier.size(34.dp)) {
             Icon(
                 imageVector = Icons.Rounded.MusicNote,
                 contentDescription = "Share track to chat",
                 tint = SameBeatColors.AuroraCyan,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        IconButton(
+            onClick = onOpenImagePicker,
+            enabled = !isEditing,
+            modifier = Modifier.size(34.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Image,
+                contentDescription = "Send image",
+                tint = if (!isEditing) SameBeatColors.SecondaryText else SameBeatColors.SecondaryText.copy(alpha = 0.35f),
                 modifier = Modifier.size(20.dp)
             )
         }
-        IconButton(onClick = onToggleMediaPanel, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onToggleMediaPanel, modifier = Modifier.size(34.dp)) {
             Icon(
                 imageVector = Icons.Rounded.SentimentSatisfiedAlt,
                 contentDescription = if (isMediaPanelOpen) "Switch to keyboard" else "Open emoji, GIF & sticker picker",
                 tint = if (isMediaPanelOpen) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
         Box(
@@ -1935,28 +2160,34 @@ private fun ChatComposerPill(
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            if (draft.text.isEmpty()) {
-                Text(
-                    text = "Message the room...",
-                    color = SameBeatColors.SecondaryText.copy(alpha = 0.72f),
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
+                state = draftState,
                 textStyle = TextStyle(
                     color = SameBeatColors.PrimaryText,
                     fontSize = 14.sp,
                     lineHeight = 19.sp
                 ),
                 cursorBrush = SolidColor(SameBeatColors.AuroraCyan),
-                maxLines = 4,
+                inputTransformation = InputTransformation.maxLength(ChatValidation.MAX_CHAT_CHARS),
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+                decorator = { innerTextField ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (draftState.text.isEmpty()) {
+                            Text(
+                                text = "Message the room...",
+                                color = SameBeatColors.SecondaryText.copy(alpha = 0.72f),
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
+                    .contentReceiver(receiveContentListener)
                     .onFocusChanged { state ->
                         if (state.isFocused) {
                             onFieldFocused()
