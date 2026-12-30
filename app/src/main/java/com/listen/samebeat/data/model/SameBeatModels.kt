@@ -813,7 +813,8 @@ data class UserPreferences(
     val smartDownloadBudgetMb: Int = 500,
     val defaultLyricsProvider: String = "AUTO",
     val karaokeSweepEnabled: Boolean = true,
-    val uiStyle: SameBeatUiStyle = SameBeatUiStyle.MINIMAL_PRO
+    val uiStyle: SameBeatUiStyle = SameBeatUiStyle.MINIMAL_PRO,
+    val appIconStyle: AppIconStyle = AppIconStyle.MINIMAL_PRO
 )
 
 enum class SameBeatUiStyle(
@@ -842,6 +843,41 @@ enum class SameBeatUiStyle(
             val clean = raw?.trim().orEmpty()
             return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true) }
                 ?: MINIMAL_PRO
+        }
+    }
+}
+
+enum class AppIconStyle(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val launcherActivityClassName: String
+) {
+    MINIMAL_PRO(
+        id = "MINIMAL_PRO",
+        displayName = "Minimal Pro",
+        subtitle = "Matte black & white mark",
+        launcherActivityClassName = "com.listen.samebeat.MinimalLauncherActivity"
+    ),
+    LIQUID_GLASS(
+        id = "LIQUID_GLASS",
+        displayName = "Liquid Glass",
+        subtitle = "Slate-navy & 3D frosted glass",
+        launcherActivityClassName = "com.listen.samebeat.LiquidGlassLauncherActivity"
+    ),
+    MIDNIGHT_AURORA(
+        id = "MIDNIGHT_AURORA",
+        displayName = "Midnight Aurora",
+        subtitle = "Midnight navy & neon glow",
+        launcherActivityClassName = "com.listen.samebeat.MidnightAuroraLauncherActivity"
+    );
+
+    companion object {
+        fun fromId(raw: String?): AppIconStyle {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull {
+                it.id.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+            } ?: MINIMAL_PRO
         }
     }
 }

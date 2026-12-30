@@ -8,10 +8,39 @@
         <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
     </style>
 
-    <style name="Theme.SameBeat.Starting" parent="Theme.SplashScreen">
+    <style name="Theme.SameBeat.Starting.Minimal" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/minimal_black</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_minimal</item>
-        <item name="windowSplashScreenIconBackgroundColor">@color/minimal_black</item>
+        <item name="android:windowBackground">@drawable/splash_bg_minimal</item>
+        <item name="android:statusBarColor">@color/minimal_black</item>
+        <item name="android:navigationBarColor">@color/minimal_black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
         <item name="postSplashScreenTheme">@style/Theme.SameBeat</item>
     </style>
+
+    <style name="Theme.SameBeat.Starting.LiquidGlass" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_liquid_glass_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_liquid_glass</item>
+        <item name="android:windowBackground">@drawable/splash_bg_liquid_glass</item>
+        <item name="android:statusBarColor">@color/splash_liquid_glass_bg</item>
+        <item name="android:navigationBarColor">@color/splash_liquid_glass_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
+        <item name="postSplashScreenTheme">@style/Theme.SameBeat</item>
+    </style>
+
+    <style name="Theme.SameBeat.Starting.MidnightAurora" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_midnight_aurora_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_midnight_aurora</item>
+        <item name="android:windowBackground">@drawable/splash_bg_midnight_aurora</item>
+        <item name="android:statusBarColor">@color/splash_midnight_aurora_bg</item>
+        <item name="android:navigationBarColor">@color/splash_midnight_aurora_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
+        <item name="postSplashScreenTheme">@style/Theme.SameBeat</item>
+    </style>
+
+    <!-- Backward-compatible default alias -->
+    <style name="Theme.SameBeat.Starting" parent="Theme.SameBeat.Starting.Minimal" />
 </resources>

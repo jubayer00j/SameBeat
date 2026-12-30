@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_liquid_glass_bg" />
+    <item
+        android:width="224dp"
+        android:height="224dp"
+        android:drawable="@drawable/ic_splash_liquid_glass"
+        android:gravity="center" />
+</layer-list>

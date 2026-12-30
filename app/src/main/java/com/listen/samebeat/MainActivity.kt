@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -35,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
@@ -46,6 +46,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.listen.samebeat.data.model.AppIconStyle
 import com.listen.samebeat.ui.SameBeatViewModel
 import com.listen.samebeat.ui.components.SameBeatSplashOverlay
 import com.listen.samebeat.ui.screens.ActiveRoomScreen
@@ -69,8 +70,13 @@ class MainActivity : ComponentActivity() {
     ) { /* Notification preference handled gracefully even if denied */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashScreen = installSplashScreen()
-        splashScreen.setOnExitAnimationListener { provider -> provider.remove() }
+        // Match handoff window background to the active launcher trampoline's splash color
+        // without triggering a redundant PackageManager lookup when launched via trampoline.
+        val launchIconStyle = intent?.getStringExtra(EXTRA_LAUNCH_ICON_STYLE)
+            ?.takeIf { it.isNotBlank() }
+            ?.let(AppIconStyle::fromId)
+            ?: AppIconManager.getEnabledStyle(this)
+        window.setBackgroundDrawable(ColorDrawable(splashBackgroundColorInt(launchIconStyle)))
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge(
@@ -214,6 +220,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(snackbarMessage) {
                     val msg = snackbarMessage ?: return@LaunchedEffect
+                    snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(msg)
                     viewModel.clearSnackbar()
                 }
@@ -608,7 +615,21 @@ class MainActivity : ComponentActivity() {
                                         equalizerSummary = if (equalizerState.enabled) equalizerState.preset else "Off",
                                         onOpenEqualizer = { showEqualizerSheet = true },
                                         onTriggerAutoDownloads = viewModel::triggerAutoDownloadsIfEligible,
-                                        hasMiniPlayer = showSettingsMiniPlayer
+                                        hasMiniPlayer = showSettingsMiniPlayer,
+                                        onSelectAppIcon = { iconStyle ->
+                                            val actual = AppIconManager.getEnabledStyle(this@MainActivity)
+                                            if (iconStyle != actual || preferences.appIconStyle != iconStyle) {
+                                                val switched = AppIconManager.applyIcon(this@MainActivity, iconStyle)
+                                                if (switched) {
+                                                    viewModel.updatePreferences { it.copy(appIconStyle = iconStyle) }
+                                                    viewModel.showMessage(
+                                                        "App icon set to ${iconStyle.displayName}. Your launcher may take a moment to refresh."
+                                                    )
+                                                } else {
+                                                    viewModel.showMessage("Could not update app icon on this device.")
+                                                }
+                                            }
+                                        }
                                     )
                                     if (showSettingsMiniPlayer) {
                                         Box(
@@ -1184,9 +1205,16 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_LAUNCH_ICON_STYLE = "extra_launch_icon_style"
         private const val ROUTE_HOME = "home"
         private const val ROUTE_ROOM = "room"
         private const val ROUTE_SETTINGS = "settings"
         private const val ROUTE_YTM_CONNECT = "ytm_connect"
+
+        private fun splashBackgroundColorInt(style: AppIconStyle): Int = when (style) {
+            AppIconStyle.MINIMAL_PRO -> AndroidColor.rgb(0x08, 0x08, 0x08)
+            AppIconStyle.LIQUID_GLASS -> AndroidColor.rgb(0x0A, 0x11, 0x20)
+            AppIconStyle.MIDNIGHT_AURORA -> AndroidColor.rgb(0x0A, 0x0F, 0x1D)
+        }
     }
 }

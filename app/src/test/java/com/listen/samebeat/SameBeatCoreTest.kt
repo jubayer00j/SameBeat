@@ -4785,6 +4785,163 @@ class SameBeatCoreTest {
         val other = "https://example.com/cover.png"
         assertEquals(other to null, upscaler.upscaleCandidates(other))
     }
+
+    @Test
+    fun appIconStyle_defaultAndIdRoundTripAndLauncherMapping() {
+        val prefsDefault = com.listen.samebeat.data.model.UserPreferences()
+        assertEquals(com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO, prefsDefault.appIconStyle)
+
+        com.listen.samebeat.data.model.AppIconStyle.entries.forEach { style ->
+            assertEquals(style, com.listen.samebeat.data.model.AppIconStyle.fromId(style.id))
+            assertEquals(style, com.listen.samebeat.data.model.AppIconStyle.fromId(style.id.lowercase()))
+            assertEquals(style, com.listen.samebeat.data.model.AppIconStyle.fromId("  ${style.name}  "))
+        }
+
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO,
+            com.listen.samebeat.data.model.AppIconStyle.fromId(null)
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO,
+            com.listen.samebeat.data.model.AppIconStyle.fromId("")
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO,
+            com.listen.samebeat.data.model.AppIconStyle.fromId("INVALID_ICON")
+        )
+
+        val classNames = com.listen.samebeat.data.model.AppIconStyle.entries
+            .map { it.launcherActivityClassName }
+            .toSet()
+        assertEquals(3, classNames.size)
+        assertEquals(
+            "com.listen.samebeat.MinimalLauncherActivity",
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO.launcherActivityClassName
+        )
+        assertEquals(
+            "com.listen.samebeat.LiquidGlassLauncherActivity",
+            com.listen.samebeat.data.model.AppIconStyle.LIQUID_GLASS.launcherActivityClassName
+        )
+        assertEquals(
+            "com.listen.samebeat.MidnightAuroraLauncherActivity",
+            com.listen.samebeat.data.model.AppIconStyle.MIDNIGHT_AURORA.launcherActivityClassName
+        )
+    }
+
+    @Test
+    fun preferencesRepository_appIconStyleRoundTripsIndependentlyFromUiStyle() {
+        val fakePrefs = FakeSharedPreferences()
+        val repo = com.listen.samebeat.data.local.PreferencesRepository(fakePrefs)
+
+        // Fresh install defaults to MINIMAL_PRO
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO,
+            repo.preferences.value.appIconStyle
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO,
+            repo.preferences.value.uiStyle
+        )
+
+        // Switching icon persists across repository instances without altering uiStyle
+        repo.update { it.copy(appIconStyle = com.listen.samebeat.data.model.AppIconStyle.LIQUID_GLASS) }
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.LIQUID_GLASS.id,
+            fakePrefs.getString(com.listen.samebeat.data.local.PreferencesRepository.KEY_APP_ICON_STYLE, null)
+        )
+        val reloadedGlass = com.listen.samebeat.data.local.PreferencesRepository(fakePrefs)
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.LIQUID_GLASS,
+            reloadedGlass.preferences.value.appIconStyle
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO,
+            reloadedGlass.preferences.value.uiStyle
+        )
+
+        // Switching UI theme independently does not overwrite appIconStyle
+        reloadedGlass.update { it.copy(uiStyle = com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA) }
+        val reloadedMixed = com.listen.samebeat.data.local.PreferencesRepository(fakePrefs)
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.LIQUID_GLASS,
+            reloadedMixed.preferences.value.appIconStyle
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            reloadedMixed.preferences.value.uiStyle
+        )
+
+        // Round-trip MIDNIGHT_AURORA and back to MINIMAL_PRO
+        reloadedMixed.update { it.copy(appIconStyle = com.listen.samebeat.data.model.AppIconStyle.MIDNIGHT_AURORA) }
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.local.PreferencesRepository(fakePrefs).preferences.value.appIconStyle
+        )
+        reloadedMixed.update { it.copy(appIconStyle = com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO) }
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO,
+            com.listen.samebeat.data.local.PreferencesRepository(fakePrefs).preferences.value.appIconStyle
+        )
+
+        // Corrupt/unknown persisted value safely falls back to MINIMAL_PRO
+        fakePrefs.edit()
+            .putString(com.listen.samebeat.data.local.PreferencesRepository.KEY_APP_ICON_STYLE, "BROKEN_ICON")
+            .apply()
+        assertEquals(
+            com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO,
+            com.listen.samebeat.data.local.PreferencesRepository(fakePrefs).preferences.value.appIconStyle
+        )
+    }
+
+    private class FakeSharedPreferences : android.content.SharedPreferences {
+        private val values = mutableMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = values.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? =
+            if (key != null && values.containsKey(key)) values[key] as? String else defValue
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            if (key != null && values.containsKey(key)) (values[key] as? Set<String>)?.toMutableSet() else defValues
+
+        override fun getInt(key: String?, defValue: Int): Int = (values[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (values[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (values[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (values[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = key != null && values.containsKey(key)
+        override fun edit(): android.content.SharedPreferences.Editor = FakeEditor()
+        override fun registerOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        private inner class FakeEditor : android.content.SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private val removals = mutableSetOf<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply {
+                if (key != null) pending[key] = values?.toSet()
+            }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) removals.add(key) }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+            override fun apply() {
+                if (clearAll) values.clear()
+                removals.forEach { values.remove(it) }
+                pending.forEach { (k, v) ->
+                    if (v == null) values.remove(k) else values[k] = v
+                }
+            }
+        }
+    }
 }
+
 
 

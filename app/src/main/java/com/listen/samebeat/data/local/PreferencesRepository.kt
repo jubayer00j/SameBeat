@@ -8,11 +8,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class PreferencesRepository(context: Context) {
+class PreferencesRepository internal constructor(
+    private val prefs: SharedPreferences
+) {
 
-    private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
     )
 
     private val _preferences = MutableStateFlow(loadPreferences())
@@ -94,6 +98,9 @@ class PreferencesRepository(context: Context) {
         karaokeSweepEnabled = prefs.getBoolean(KEY_KARAOKE_SWEEP_ENABLED, true),
         uiStyle = com.listen.samebeat.data.model.SameBeatUiStyle.fromId(
             prefs.getString(KEY_UI_STYLE, com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO.id)
+        ),
+        appIconStyle = com.listen.samebeat.data.model.AppIconStyle.fromId(
+            prefs.getString(KEY_APP_ICON_STYLE, com.listen.samebeat.data.model.AppIconStyle.MINIMAL_PRO.id)
         )
     )
 
@@ -135,6 +142,7 @@ class PreferencesRepository(context: Context) {
             .putString(KEY_DEFAULT_LYRICS_PROVIDER, updated.defaultLyricsProvider)
             .putBoolean(KEY_KARAOKE_SWEEP_ENABLED, updated.karaokeSweepEnabled)
             .putString(KEY_UI_STYLE, updated.uiStyle.id)
+            .putString(KEY_APP_ICON_STYLE, updated.appIconStyle.id)
             .apply()
         _preferences.value = updated
     }
@@ -184,6 +192,7 @@ class PreferencesRepository(context: Context) {
         private const val KEY_DEFAULT_LYRICS_PROVIDER = "default_lyrics_provider"
         private const val KEY_KARAOKE_SWEEP_ENABLED = "karaoke_sweep_enabled"
         private const val KEY_UI_STYLE = "ui_style"
+        internal const val KEY_APP_ICON_STYLE = "app_icon_style"
         private const val KEY_ROMANIZED_TRACK_IDS = "romanized_track_ids"
         private const val KEY_YTM_BANNER_DISMISSED_AT = "ytm_banner_dismissed_at_ms"
         private const val KEY_LAST_SEEN_NOTIFICATION_TOP_ID = "last_seen_notification_top_id"

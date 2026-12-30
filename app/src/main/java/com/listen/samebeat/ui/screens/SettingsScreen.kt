@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -85,8 +86,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +97,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import com.listen.samebeat.AppIconManager
+import com.listen.samebeat.R
+import com.listen.samebeat.data.model.AppIconStyle
 import com.listen.samebeat.data.model.HostSettings
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.SameBeatUiStyle
@@ -142,7 +148,8 @@ fun SettingsScreen(
     equalizerSummary: String = "Off",
     onOpenEqualizer: () -> Unit = {},
     onTriggerAutoDownloads: () -> Unit = {},
-    hasMiniPlayer: Boolean = false
+    hasMiniPlayer: Boolean = false,
+    onSelectAppIcon: (AppIconStyle) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -161,6 +168,10 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         focusManager.clearFocus(force = true)
+        val actualEnabledIcon = AppIconManager.getEnabledStyle(context)
+        if (actualEnabledIcon != preferences.appIconStyle) {
+            onUpdatePreferences { it.copy(appIconStyle = actualEnabledIcon) }
+        }
     }
 
     LaunchedEffect(isEditingUsername) {
@@ -657,6 +668,133 @@ fun SettingsScreen(
                             color = SameBeatColors.SecondaryText,
                             fontSize = 11.5.sp,
                             maxLines = 2
+                        )
+
+                        HorizontalDivider(
+                            color = SameBeatColors.BorderSubtle.copy(alpha = 0.65f),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "App Icon",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = preferences.appIconStyle.displayName,
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppIconStyle.entries.forEach { iconStyle ->
+                                val selected = preferences.appIconStyle == iconStyle
+                                val chipShape = RoundedCornerShape(14.dp)
+                                val previewRes = when (iconStyle) {
+                                    AppIconStyle.MINIMAL_PRO -> R.drawable.ic_preview_minimal
+                                    AppIconStyle.LIQUID_GLASS -> R.drawable.ic_preview_liquid_glass
+                                    AppIconStyle.MIDNIGHT_AURORA -> R.drawable.ic_preview_midnight_aurora
+                                }
+                                val tileBorderColor = if (selected) {
+                                    SameBeatColors.AuroraCyan
+                                } else {
+                                    SameBeatColors.BorderSubtle
+                                }
+                                val tileBackground = if (selected) {
+                                    SameBeatColors.AuroraCyan.copy(alpha = 0.14f)
+                                } else {
+                                    SameBeatColors.ElevatedSurface
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(chipShape)
+                                        .background(tileBackground)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = tileBorderColor,
+                                            shape = chipShape
+                                        )
+                                        .clickable { onSelectAppIcon(iconStyle) }
+                                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(50.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (themeTokens.isGlassStyle) {
+                                                        themeTokens.borderHighlight
+                                                    } else {
+                                                        SameBeatColors.BorderSubtle
+                                                    },
+                                                    shape = RoundedCornerShape(13.dp)
+                                                )
+                                        ) {
+                                            Image(
+                                                painter = painterResource(id = previewRes),
+                                                contentDescription = "${iconStyle.displayName} app icon",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .align(Alignment.TopEnd)
+                                                    .clip(CircleShape)
+                                                    .background(SameBeatColors.AuroraCyan),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected app icon",
+                                                    tint = SameBeatColors.Background,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = iconStyle.displayName,
+                                        color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Optional — independent from your UI theme. Each icon also updates your cold-start splash screen. Your launcher may take a moment to refresh.",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.5.sp
                         )
                     }
                 }

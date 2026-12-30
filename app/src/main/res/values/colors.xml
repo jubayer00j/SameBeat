@@ -2,6 +2,8 @@
 <resources>
     <color name="oled_black">#000000</color>
     <color name="minimal_black">#080808</color>
+    <color name="splash_liquid_glass_bg">#0A1120</color>
+    <color name="splash_midnight_aurora_bg">#0A0F1D</color>
     <color name="aurora_surface">#0E1015</color>
     <color name="aurora_border">#1F242E</color>
     <color name="aurora_cyan">#22D3EE</color>
