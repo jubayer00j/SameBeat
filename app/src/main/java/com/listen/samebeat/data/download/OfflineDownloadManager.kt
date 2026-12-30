@@ -1197,13 +1197,17 @@ class OfflineDownloadManager(
             )
             TransferResult(bytesWritten = bytes, mode = fallbackMode)
         } catch (fb: ChunkFallbackException) {
-            val unRangedUrl = GoogleVideoChunkHelper.stripRangeQueryParam(resolvedUrl)
-            if (!isGoogleVideo || unRangedUrl == singleUrl || isCancelled()) {
+            val alternateUrl = GoogleVideoChunkHelper.buildSingleFullTrackFallbackUrl(
+                originalUrl = resolvedUrl,
+                failedUrl = singleUrl,
+                contentLength = knownTotalBytes
+            )
+            if (!isGoogleVideo || alternateUrl == null || isCancelled()) {
                 throw IllegalStateException(fb.message, fb)
             }
-            Log.w(TAG, "track=$trackId single ranged request got HTTP ${fb.httpCode ?: -1}; retrying un-ranged")
+            Log.w(TAG, "track=$trackId single request got HTTP ${fb.httpCode ?: -1}; retrying alternate byte-0 range mode")
             val bytes = downloadSingleRequestStream(
-                targetUrl = unRangedUrl,
+                targetUrl = alternateUrl,
                 expectedTotalBytes = knownTotalBytes,
                 userAgent = userAgent,
                 headers = headers,
@@ -1213,7 +1217,7 @@ class OfflineDownloadManager(
                 outputProvider = outputProvider,
                 onProgress = onProgress
             )
-            TransferResult(bytesWritten = bytes, mode = "single_unranged_fallback")
+            TransferResult(bytesWritten = bytes, mode = "single_alternate_fallback")
         }
     }
 
@@ -1726,9 +1730,9 @@ class OfflineDownloadManager(
                 val outputStream = context.contentResolver.openOutputStream(destinationUri, "wt")
                     ?: context.contentResolver.openOutputStream(destinationUri, "w")
                     ?: throw IllegalStateException("Couldn't open destination file")
-                return@runCatching outputStream.use { rawOut ->
+                val copied = outputStream.use { rawOut ->
                     BufferedOutputStream(rawOut, OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES).use { buffered ->
-                        var copied = 0L
+                        var total = 0L
                         localFile.inputStream().use { input ->
                             val buffer = ByteArray(OfflineDownloadChunkHelper.IO_BUFFER_SIZE_BYTES)
                             while (true) {
@@ -1736,14 +1740,16 @@ class OfflineDownloadManager(
                                 val read = input.read(buffer)
                                 if (read <= 0) break
                                 buffered.write(buffer, 0, read)
-                                copied += read
+                                total += read
                             }
                         }
                         buffered.flush()
-                        if (copied <= 0L) throw IllegalStateException("Source offline file is empty")
-                        copied
+                        if (total <= 0L) throw IllegalStateException("Source offline file is empty")
+                        total
                     }
                 }
+                postDeviceExportCompleteNotification(track, copied)
+                return@runCatching copied
             }
 
             // Fast path: reuse complete SimpleCache entry if already cached during playback
@@ -1763,6 +1769,7 @@ class OfflineDownloadManager(
                     }
                     if (copied != null && copied.bytesCopied > 0L) {
                         Log.i(TAG, "export track=${track.id} source=media_cache bytes=${copied.bytesCopied}")
+                        postDeviceExportCompleteNotification(track, copied.bytesCopied)
                         return@runCatching copied.bytesCopied
                     }
                 }
@@ -1798,7 +1805,58 @@ class OfflineDownloadManager(
             }
             if (transfer.bytesWritten <= 0L) throw IllegalStateException("Downloaded stream was empty")
             Log.i(TAG, "export track=${track.id} mode=${transfer.mode} bytes=${transfer.bytesWritten}")
+            postDeviceExportCompleteNotification(track, transfer.bytesWritten)
             transfer.bytesWritten
+        }
+    }
+
+    private fun postDeviceExportCompleteNotification(track: Track, bytesWritten: Long) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                ?: return
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val channel = android.app.NotificationChannel(
+                    CHANNEL_DOWNLOADS,
+                    "Downloads",
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Completion alerts when audio files finish saving to your device"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val openIntent = android.app.PendingIntent.getActivity(
+                context,
+                401,
+                android.content.Intent(context, com.listen.samebeat.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val label = DeviceExportHelper.formatSavedTrackLabel(track)
+            val sizeLabel = DownloadStorageHelper.formatBytes(bytesWritten)
+            val notif = androidx.core.app.NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
+                .setSmallIcon(com.listen.samebeat.R.drawable.ic_notification_samebeat)
+                .setContentTitle("Saved to device")
+                .setContentText("$label ($sizeLabel)")
+                .setColor(android.graphics.Color.parseColor("#10B981"))
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(openIntent)
+                .build()
+            val notifId = EXPORT_NOTIF_ID_BASE + (track.id.hashCode() and 0xFF)
+            nm.notify(notifId, notif)
         }
     }
 
@@ -1812,6 +1870,8 @@ class OfflineDownloadManager(
     companion object {
         private const val TAG = "SameBeatDownload"
         private const val DOWNLOADS_DIR_NAME = "downloads"
+        const val CHANNEL_DOWNLOADS = "samebeat_downloads_channel"
+        private const val EXPORT_NOTIF_ID_BASE = 7800
     }
 }
 
@@ -1827,6 +1887,19 @@ object DeviceExportHelper {
         val suggestedFilename: String,
         val mimeType: String
     )
+
+    fun formatSavedTrackLabel(track: Track): String {
+        val cleanTitle = track.title.trim().ifBlank { "Track" }
+        val displayArtist = Track.sanitizeArtistDisplay(track.artist)
+        return if (displayArtist.equals("Unknown Artist", ignoreCase = true) || displayArtist.isBlank()) {
+            cleanTitle
+        } else {
+            "$displayArtist - $cleanTitle"
+        }
+    }
+
+    fun formatSavedSnackbarMessage(track: Track): String =
+        "Saved \"${formatSavedTrackLabel(track)}\" to device"
 
     fun mimeTypeForExtension(extension: String): String {
         return when (extension.trim().lowercase(Locale.ROOT).removePrefix(".")) {
