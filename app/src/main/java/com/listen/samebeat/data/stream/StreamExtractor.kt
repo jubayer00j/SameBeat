@@ -41,6 +41,37 @@ enum class StreamClientId(val label: String) {
     DIRECT_URL("DIRECT_URL")
 }
 
+data class ClientAttemptTiming(
+    val clientLabel: String,
+    val elapsedMs: Long,
+    val probeMs: Long = 0L,
+    val outcome: String
+) {
+    fun toCompactString(): String = buildString {
+        append(clientLabel).append(":").append(elapsedMs).append("ms")
+        if (probeMs > 0L) append("(probe ").append(probeMs).append("ms)")
+        append("[").append(outcome).append("]")
+    }
+}
+
+data class ResolveTimingSnapshot(
+    val totalResolveMs: Long = 0L,
+    val totalProbeMs: Long = 0L,
+    val cacheHit: Boolean = false,
+    val attempts: List<ClientAttemptTiming> = emptyList()
+) {
+    fun toClientBreakdownString(): String = attempts.joinToString(" -> ") { it.toCompactString() }
+
+    fun toCompactSummary(): String = buildString {
+        append("resolve=").append(totalResolveMs).append("ms")
+        append(" probe=").append(totalProbeMs).append("ms")
+        if (cacheHit) append(" (cache)")
+        if (attempts.isNotEmpty()) {
+            append(" | ").append(toClientBreakdownString())
+        }
+    }
+}
+
 data class StreamSource(
     val trackId: String,
     val audioUri: Uri,
@@ -50,7 +81,9 @@ data class StreamSource(
     val clientId: StreamClientId = StreamClientId.NEWPIPE_WEB,
     val mimeType: String = "",
     val probeHttpCode: Int? = null,
-    val expiresAtMs: Long = System.currentTimeMillis() + DEFAULT_TTL_MS
+    val expiresAtMs: Long = System.currentTimeMillis() + DEFAULT_TTL_MS,
+    val verifiedAtMs: Long = System.currentTimeMillis(),
+    val timingSnapshot: ResolveTimingSnapshot? = null
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs >= expiresAtMs
 
@@ -80,12 +113,16 @@ data class ProbeResult(
 interface StreamExtractor {
     val lastProbeHttpCode: Int?
     val lastProbeError: String?
+    val lastResolveTiming: ResolveTimingSnapshot? get() = null
+    val lastWorkingClientLabel: String? get() = null
 
     suspend fun resolve(
         track: Track,
         dataSaver: Boolean,
         excludedClients: Set<StreamClientId> = emptySet(),
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        allowWebView: Boolean = true,
+        recordDiagnostics: Boolean = true
     ): Result<StreamSource>
 
     fun invalidateCache(trackId: String)
@@ -111,19 +148,19 @@ interface StreamExtractor {
 
 /**
  * Pure Audio-Only multi-client YouTube / YouTube Music stream resolver:
- * Ordered fallback chain (dead TVHTML5_SIMPLY_EMBEDDED_PLAYER & bare IOS removed):
+ * Ordered fallback chain (dead TVHTML5_SIMPLY_EMBEDDED_PLAYER & bare IOS removed; HiddenWebView always dead last):
  *   - With local cookies: ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> NewPipeExtractor -> HiddenWebView
  *   - Anonymous: ANDROID_VR -> NewPipeExtractor -> WEB_REMIX -> HiddenWebView
  *
  * Adaptive fast-start & 403 immunity:
- *  - Promotes fast, reliable API clients (`ANDROID_MUSIC`, `WEB_REMIX`, `ANDROID_VR`) after real
- *    ExoPlayer playback (`recordPlaybackSuccess`), never promoting `NewPipeExtractor` or `c=VISIONOS`.
- *  - Trips a session-level `c=VISIONOS` circuit breaker (25 minutes) on byte-0 HTTP 403 so users
- *    never hit repeated `c=VISIONOS` 403s in a row.
+ *  - Promotes the winning playback client (`lastWorkingClient`, including `NewPipeExtractor`) to #1 for
+ *    25 minutes after real ExoPlayer `STATE_READY && isPlaying` playback, and automatically demotes it on failure.
+ *  - Applies 8-minute session cooldowns for deterministic failures (HTTP 400, bot-check, JS decipher ParsingException,
+ *    and `aborted(sabr_only)`) so new songs skip dead clients in 0ms.
+ *  - Always keeps `HiddenWebView` dead last, even when the `c=VISIONOS` circuit breaker is active.
  *  - Uses the exact same [PlaybackHttpClient.shared] OkHttpClient and [GoogleVideoChunkHelper]
  *    request builder as [com.listen.samebeat.playback.ChunkedRangeHttpDataSource].
- *  - Resets probe diagnostics on every new track resolution so stale HTTP 206 values never linger.
- *  - Surfaces failure reasons from EVERY attempted client so Diagnostics never masks real causes.
+ *  - Records per-client elapsed ms, total `resolveMs`, and `probeMs` for Diagnostics.
  */
 class YouTubeStreamExtractor(
     private val cookieStore: SecureCookieStore? = null,
@@ -131,9 +168,18 @@ class YouTubeStreamExtractor(
     internal val streamHttpClient: OkHttpClient = PlaybackHttpClient.shared
 ) : StreamExtractor {
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+    private val innerTubeHttpClient = OkHttpClient.Builder()
+        .connectTimeout(3_500L, TimeUnit.MILLISECONDS)
+        .readTimeout(3_500L, TimeUnit.MILLISECONDS)
+        .callTimeout(4_000L, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val newPipeHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6_000L, TimeUnit.MILLISECONDS)
+        .readTimeout(10_000L, TimeUnit.MILLISECONDS)
+        .callTimeout(12_000L, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -141,9 +187,13 @@ class YouTubeStreamExtractor(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val streamCache = ConcurrentHashMap<String, StreamSource>()
     private val clientCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val sessionClientCooldownUntilMs = ConcurrentHashMap<StreamClientId, Long>()
 
     @Volatile
-    private var preferredClient: StreamClientId? = null
+    private var stickyWorkingClient: StreamClientId? = null
+
+    @Volatile
+    private var stickyWorkingClientUntilMs: Long = 0L
 
     @Volatile
     private var visionOsBlockedUntilMs: Long = 0L
@@ -174,14 +224,70 @@ class YouTubeStreamExtractor(
     override var lastProbeError: String? = null
         private set
 
+    @Volatile
+    override var lastResolveTiming: ResolveTimingSnapshot? = null
+        private set
+
+    override val lastWorkingClientLabel: String?
+        get() = activeLastWorkingClient()?.label
+
     override fun resetDiagnostics() {
         lastProbeHttpCode = null
         lastProbeError = null
+        lastResolveTiming = null
     }
 
     override fun hasAuthCookies(): Boolean {
         val creds = cookieStore?.getCredentials()
         return creds != null && creds.rawCookieHeader.isNotBlank() && creds.sapisid.isNotBlank()
+    }
+
+    internal fun activeLastWorkingClient(nowMs: Long = System.currentTimeMillis()): StreamClientId? {
+        val client = stickyWorkingClient ?: return null
+        if (nowMs >= stickyWorkingClientUntilMs) {
+            stickyWorkingClient = null
+            stickyWorkingClientUntilMs = 0L
+            return null
+        }
+        return client
+    }
+
+    internal fun demoteLastWorkingClient(clientId: StreamClientId) {
+        if (stickyWorkingClient == clientId) {
+            stickyWorkingClient = null
+            stickyWorkingClientUntilMs = 0L
+            runCatching {
+                Log.i(TAG, "[SameBeatPlayback] Demoted sticky lastWorkingClient (${clientId.label})")
+            }
+        }
+    }
+
+    internal fun isClientOnSessionCooldown(
+        clientId: StreamClientId,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val until = sessionClientCooldownUntilMs[clientId] ?: return false
+        if (nowMs >= until) {
+            sessionClientCooldownUntilMs.remove(clientId, until)
+            return false
+        }
+        return true
+    }
+
+    internal fun recordSessionCooldownIfDeterministic(
+        clientId: StreamClientId,
+        errorMessage: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long? {
+        val cooldownMs = deterministicCooldownMsForError(clientId, errorMessage) ?: return null
+        sessionClientCooldownUntilMs[clientId] = nowMs + cooldownMs
+        runCatching {
+            Log.w(
+                TAG,
+                "[SameBeatPlayback] Session cooldown ${cooldownMs / 60_000}m for ${clientId.label} (deterministic failure: ${errorMessage?.take(80)})"
+            )
+        }
+        return cooldownMs
     }
 
     override fun tripVisionOsCircuitBreaker(reason: String) {
@@ -195,9 +301,7 @@ class YouTubeStreamExtractor(
             val uriString = runCatching { entry.value.audioUri.toString() }.getOrDefault("")
             uriString.isNotBlank() && GoogleVideoChunkHelper.isVisionOsUrl(uriString)
         }
-        if (preferredClient == StreamClientId.NEWPIPE_WEB) {
-            preferredClient = null
-        }
+        demoteLastWorkingClient(StreamClientId.NEWPIPE_WEB)
         runCatching {
             Log.w(
                 TAG,
@@ -254,9 +358,7 @@ class YouTubeStreamExtractor(
         }
         clientCooldownUntilMs[cooldownKey(cleanId, clientId)] = nowMs + cooldownMs
         invalidateCache(cleanId)
-        if (preferredClient == clientId) {
-            preferredClient = null
-        }
+        demoteLastWorkingClient(clientId)
         runCatching {
             Log.w(
                 TAG,
@@ -277,16 +379,32 @@ class YouTubeStreamExtractor(
     }
 
     override fun recordPlaybackSuccess(clientId: StreamClientId, streamUrl: String?) {
+        recordPlaybackSuccess(clientId, streamUrl, System.currentTimeMillis())
+    }
+
+    internal fun recordPlaybackSuccess(
+        clientId: StreamClientId,
+        streamUrl: String?,
+        nowMs: Long
+    ) {
         if (clientId == StreamClientId.DIRECT_URL ||
             clientId == StreamClientId.IOS ||
-            clientId == StreamClientId.WEBVIEW_INTERCEPT ||
-            clientId == StreamClientId.NEWPIPE_WEB
+            clientId == StreamClientId.TVHTML5_EMBED ||
+            clientId == StreamClientId.WEBVIEW_INTERCEPT
         ) return
-        if (!streamUrl.isNullOrBlank() && GoogleVideoChunkHelper.isVisionOsUrl(streamUrl)) return
-        if (preferredClient != clientId) {
-            preferredClient = clientId
+        val changed = stickyWorkingClient != clientId
+        stickyWorkingClient = clientId
+        stickyWorkingClientUntilMs = nowMs + STICKY_CLIENT_TTL_MS
+        sessionClientCooldownUntilMs.remove(clientId)
+        if (clientId == StreamClientId.NEWPIPE_WEB) {
+            visionOsBlockedUntilMs = 0L
+        }
+        if (changed) {
             runCatching {
-                Log.i(TAG, "[SameBeatPlayback] Promoted preferred playback client -> ${clientId.label}")
+                Log.i(
+                    TAG,
+                    "[SameBeatPlayback] Promoted sticky lastWorkingClient -> ${clientId.label} (TTL ${STICKY_CLIENT_TTL_MS / 60_000}m)"
+                )
             }
         }
     }
@@ -295,7 +413,7 @@ class YouTubeStreamExtractor(
         if (newPipeInitialized) return
         synchronized(this) {
             if (!newPipeInitialized) {
-                NewPipe.init(OkHttpNewPipeDownloader(httpClient))
+                NewPipe.init(OkHttpNewPipeDownloader(newPipeHttpClient))
                 newPipeInitialized = true
             }
         }
@@ -305,9 +423,17 @@ class YouTubeStreamExtractor(
         track: Track,
         dataSaver: Boolean,
         excludedClients: Set<StreamClientId>,
-        bypassCache: Boolean
+        bypassCache: Boolean,
+        allowWebView: Boolean,
+        recordDiagnostics: Boolean
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
-        resetDiagnostics()
+        val totalStartNs = System.nanoTime()
+        val totalProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
+        val attemptTimings = mutableListOf<ClientAttemptTiming>()
+
+        if (recordDiagnostics) {
+            resetDiagnostics()
+        }
         val rawId = track.id.trim()
         if (rawId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Track has an empty ID."))
@@ -315,7 +441,29 @@ class YouTubeStreamExtractor(
 
         // Direct http(s) media URL passthrough (still probed!)
         if (rawId.startsWith("http://") || rawId.startsWith("https://")) {
-            val probe = probeStreamUrl(rawId, StreamSource.DEFAULT_STREAM_USER_AGENT, emptyMap())
+            val probeStartNs = System.nanoTime()
+            val probe = probeStreamUrl(
+                url = rawId,
+                userAgent = StreamSource.DEFAULT_STREAM_USER_AGENT,
+                headers = emptyMap(),
+                recordDiagnostics = recordDiagnostics
+            )
+            val probeMs = ((System.nanoTime() - probeStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val totalMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val snap = ResolveTimingSnapshot(
+                totalResolveMs = totalMs,
+                totalProbeMs = probeMs,
+                cacheHit = false,
+                attempts = listOf(
+                    ClientAttemptTiming(
+                        clientLabel = StreamClientId.DIRECT_URL.label,
+                        elapsedMs = totalMs,
+                        probeMs = probeMs,
+                        outcome = if (probe.isPlayable) "OK(${probe.httpCode})" else "FAIL"
+                    )
+                )
+            )
+            if (recordDiagnostics) lastResolveTiming = snap
             if (!probe.isPlayable) {
                 return@withContext Result.failure(
                     IllegalStateException("Direct URL probe failed (${probe.failureReason})")
@@ -329,7 +477,9 @@ class YouTubeStreamExtractor(
                     durationMs = track.durationMs,
                     clientId = StreamClientId.DIRECT_URL,
                     mimeType = probe.contentType.orEmpty(),
-                    probeHttpCode = probe.httpCode
+                    probeHttpCode = probe.httpCode,
+                    verifiedAtMs = System.currentTimeMillis(),
+                    timingSnapshot = snap
                 )
             )
         }
@@ -341,18 +491,25 @@ class YouTubeStreamExtractor(
 
         val nowMs = System.currentTimeMillis()
         val visionOsBlocked = isVisionOsBlocked(nowMs)
+        val activeSticky = activeLastWorkingClient(nowMs)
         val allKnownClients = buildList {
             addAll(DEFAULT_CLIENT_ORDER)
             if (hasAuthCookies && StreamClientId.ANDROID_MUSIC !in this) {
                 add(StreamClientId.ANDROID_MUSIC)
             }
         }
-        val effectiveExcluded = buildSet {
+        val sessionCooledDown = allKnownClients.filter {
+            it !in excludedClients && isClientOnSessionCooldown(it, nowMs)
+        }.toSet()
+        val trackAndCallerExcluded = buildSet {
             addAll(excludedClients)
             add(StreamClientId.IOS) // Bare un-PO-tokened IOS returns 206 on probes then 403 on real playback
             add(StreamClientId.TVHTML5_EMBED) // Broadly 403-blocked by YouTube
+            if (!allowWebView) {
+                add(StreamClientId.WEBVIEW_INTERCEPT)
+            }
             allKnownClients.forEach { clientId ->
-                // NEVER let a cooldown block authenticated fallback clients when local cookies exist.
+                // NEVER let a per-track cooldown block authenticated fallback clients when local cookies exist.
                 if (hasAuthCookies && clientId in AUTHENTICATED_FALLBACK_CLIENTS) {
                     return@forEach
                 }
@@ -361,32 +518,88 @@ class YouTubeStreamExtractor(
                 }
             }
         }
+        val effectiveExcluded = trackAndCallerExcluded + sessionCooledDown
 
         val key = cacheKey(rawId, dataSaver)
         if (!bypassCache) {
             val cached = streamCache[key]
             val cachedUrl = cached?.let { runCatching { it.audioUri.toString() }.getOrDefault("") }.orEmpty()
-            if (cached != null && visionOsBlocked && GoogleVideoChunkHelper.isVisionOsUrl(cachedUrl)) {
+            if (cached != null && visionOsBlocked && activeSticky != StreamClientId.NEWPIPE_WEB && GoogleVideoChunkHelper.isVisionOsUrl(cachedUrl)) {
                 streamCache.remove(key)
-            } else if (cached != null && !cached.isExpired() && cached.clientId !in effectiveExcluded) {
-                val quickProbe = probeStreamUrl(
-                    url = cachedUrl,
-                    userAgent = cached.userAgent,
-                    headers = cached.headers
-                )
-                if (quickProbe.isPlayable) {
-                    val refreshed = cached.copy(probeHttpCode = quickProbe.httpCode)
-                    streamCache[key] = refreshed
+            } else if (cached != null && !cached.isExpired(nowMs) && cached.clientId !in trackAndCallerExcluded) {
+                if (shouldSkipCacheReprobe(cached.verifiedAtMs, nowMs)) {
+                    val elapsedMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+                    val snap = ResolveTimingSnapshot(
+                        totalResolveMs = elapsedMs,
+                        totalProbeMs = 0L,
+                        cacheHit = true,
+                        attempts = listOf(ClientAttemptTiming(cached.clientId.label, elapsedMs, 0L, "CACHE"))
+                    )
+                    val refreshed = cached.copy(timingSnapshot = snap)
+                    if (recordDiagnostics) {
+                        lastProbeHttpCode = refreshed.probeHttpCode
+                        lastProbeError = null
+                        lastResolveTiming = snap
+                    }
                     runCatching {
                         Log.i(
                             TAG,
-                            "[SameBeatPlayback] Cache hit verified track=$rawId client=${cached.clientId.label} " +
-                                "mime=${cached.mimeType} http=${quickProbe.httpCode}"
+                            "[SameBeatPlayback] Fresh cache hit track=$rawId ${snap.toCompactSummary()}"
+                        )
+                    }
+                    return@withContext Result.success(refreshed)
+                }
+                val probeStartNs = System.nanoTime()
+                val quickProbe = probeStreamUrl(
+                    url = cachedUrl,
+                    userAgent = cached.userAgent,
+                    headers = cached.headers,
+                    recordDiagnostics = recordDiagnostics
+                )
+                val probeMs = ((System.nanoTime() - probeStartNs) / 1_000_000L).coerceAtLeast(0L)
+                totalProbeMsAcc.addAndGet(probeMs)
+                if (quickProbe.isPlayable) {
+                    val elapsedMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+                    val snap = ResolveTimingSnapshot(
+                        totalResolveMs = elapsedMs,
+                        totalProbeMs = totalProbeMsAcc.get(),
+                        cacheHit = true,
+                        attempts = listOf(
+                            ClientAttemptTiming(
+                                clientLabel = cached.clientId.label,
+                                elapsedMs = elapsedMs,
+                                probeMs = probeMs,
+                                outcome = "CACHE(${quickProbe.httpCode})"
+                            )
+                        )
+                    )
+                    val refreshed = cached.copy(
+                        probeHttpCode = quickProbe.httpCode,
+                        verifiedAtMs = System.currentTimeMillis(),
+                        timingSnapshot = snap
+                    )
+                    streamCache[key] = refreshed
+                    if (recordDiagnostics) {
+                        lastProbeError = null
+                        lastResolveTiming = snap
+                    }
+                    runCatching {
+                        Log.i(
+                            TAG,
+                            "[SameBeatPlayback] Cache hit verified track=$rawId ${snap.toCompactSummary()}"
                         )
                     }
                     return@withContext Result.success(refreshed)
                 } else {
                     streamCache.remove(key)
+                    attemptTimings.add(
+                        ClientAttemptTiming(
+                            clientLabel = "${cached.clientId.label}(cache)",
+                            elapsedMs = probeMs,
+                            probeMs = probeMs,
+                            outcome = "STALE"
+                        )
+                    )
                     runCatching {
                         Log.w(
                             TAG,
@@ -396,8 +609,6 @@ class YouTubeStreamExtractor(
                 }
             }
         }
-
-        ensureVisitorDataBootstrap(ytmCreds?.rawCookieHeader)
 
         val errors = mutableListOf<String>()
 
@@ -458,8 +669,6 @@ class YouTubeStreamExtractor(
             )
         )
 
-        // When local auth cookies exist, ANDROID_MUSIC -> WEB_REMIX and ANDROID_VR always precede
-        // NewPipeExtractor. If an anonymous client is blocked, ensure authenticated fallbacks lead.
         val anonymousBlockedOnTrack = hasAuthCookies && (
             StreamClientId.NEWPIPE_WEB in effectiveExcluded ||
                 StreamClientId.ANDROID_VR in effectiveExcluded ||
@@ -467,99 +676,185 @@ class YouTubeStreamExtractor(
                 isClientOnCooldown(rawId, StreamClientId.ANDROID_VR, nowMs)
             )
         val initialPlan = buildOrderedClientPlan(
-            preferredClient = preferredClient,
+            preferredClient = activeSticky,
             excludedClients = effectiveExcluded,
             hasAuthCookies = hasAuthCookies,
             preferAuthenticatedFallback = anonymousBlockedOnTrack,
             visionOsCircuitOpen = visionOsBlocked
         )
 
-        // Include any default client skipped due to an active short cooldown/exclusion
+        // Include any default client skipped due to cooldown/exclusion in diagnostics & timing summary
         allKnownClients.forEach { defaultClient ->
             if (defaultClient !in initialPlan) {
-                val reason = when {
+                val (reason, skipTag) = when {
+                    defaultClient == StreamClientId.WEBVIEW_INTERCEPT && !allowWebView ->
+                        "skipped (disabled for background pre-resolve)" to "SKIP(no-wv)"
+                    defaultClient in sessionCooledDown ->
+                        "skipped (8m cooldown after deterministic failure)" to "SKIP(cd)"
                     isClientOnCooldown(rawId, defaultClient, nowMs) ->
-                        "skipped (short cooldown after prior 403/bot-block)"
+                        "skipped (short cooldown after prior 403/bot-block)" to "SKIP(track-cd)"
                     else ->
-                        "skipped (excluded for current retry)"
+                        "skipped (excluded for current retry)" to "SKIP(excl)"
                 }
                 errors.add("${defaultClient.label}: $reason")
+                attemptTimings.add(ClientAttemptTiming(defaultClient.label, 0L, 0L, skipTag))
             }
         }
 
-        val pendingClients = initialPlan.toMutableList()
         val attemptedClients = mutableSetOf<StreamClientId>()
         var triedVisionOs = false
         var botBlockDetected = false
-        while (pendingClients.isNotEmpty()) {
-            ensureActive()
-            val clientId = pendingClients.removeAt(0)
-            attemptedClients.add(clientId)
-            val allowVisionOs = shouldAllowVisionOsFallback(
-                visionOsCircuitOpen = visionOsBlocked,
-                remainingClientsAfterCurrent = pendingClients.size
-            )
-            if (allowVisionOs && clientId == StreamClientId.NEWPIPE_WEB) {
-                triedVisionOs = true
-            }
-            val res = when (clientId) {
-                StreamClientId.NEWPIPE_WEB -> resolveViaNewPipe(rawId, dataSaver, allowVisionOs = allowVisionOs)
-                StreamClientId.WEBVIEW_INTERCEPT -> resolveViaHiddenWebView(
-                    videoId = rawId,
-                    fallbackDurationMs = track.durationMs,
-                    allowVisionOs = allowVisionOs
+
+        suspend fun runClientPass(clientsToRun: MutableList<StreamClientId>): StreamSource? {
+            while (clientsToRun.isNotEmpty()) {
+                ensureActive()
+                val clientId = clientsToRun.removeAt(0)
+                attemptedClients.add(clientId)
+                val remainingNonWebView = clientsToRun.count { it != StreamClientId.WEBVIEW_INTERCEPT }
+                val allowVisionOs = (clientId == activeSticky) || shouldAllowVisionOsFallback(
+                    visionOsCircuitOpen = visionOsBlocked,
+                    remainingNonWebViewClientsAfterCurrent = remainingNonWebView
                 )
-                else -> {
-                    val cfg = innerTubeConfigs[clientId] ?: continue
-                    resolveViaInnerTubePlayer(
+                val skipProbe = shouldSkipPrePlaybackProbe(
+                    clientId = clientId,
+                    stickyWorkingClient = activeSticky,
+                    bypassCache = bypassCache
+                )
+                if (allowVisionOs && clientId == StreamClientId.NEWPIPE_WEB) {
+                    triedVisionOs = true
+                }
+                val attemptStartNs = System.nanoTime()
+                val attemptProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
+                val res = when (clientId) {
+                    StreamClientId.NEWPIPE_WEB -> resolveViaNewPipe(
                         videoId = rawId,
-                        cfg = cfg,
                         dataSaver = dataSaver,
-                        ytmCreds = ytmCreds,
-                        allowVisionOs = allowVisionOs
+                        allowVisionOs = allowVisionOs,
+                        skipProbe = skipProbe,
+                        probeTimeAccMs = attemptProbeMsAcc,
+                        recordDiagnostics = recordDiagnostics
                     )
+                    StreamClientId.WEBVIEW_INTERCEPT -> resolveViaHiddenWebView(
+                        videoId = rawId,
+                        fallbackDurationMs = track.durationMs,
+                        allowVisionOs = allowVisionOs,
+                        probeTimeAccMs = attemptProbeMsAcc,
+                        recordDiagnostics = recordDiagnostics
+                    )
+                    else -> {
+                        val cfg = innerTubeConfigs[clientId] ?: continue
+                        resolveViaInnerTubePlayer(
+                            videoId = rawId,
+                            cfg = cfg,
+                            dataSaver = dataSaver,
+                            ytmCreds = ytmCreds,
+                            allowVisionOs = allowVisionOs,
+                            skipProbe = skipProbe,
+                            probeTimeAccMs = attemptProbeMsAcc,
+                            recordDiagnostics = recordDiagnostics
+                        )
+                    }
                 }
-            }
-            val failure = res.exceptionOrNull()
-            if (failure is CancellationException) {
-                throw failure
-            }
-            if (res.isSuccess) {
-                val source = res.getOrThrow()
-                streamCache[key] = source
-                lastProbeError = null
-                runCatching {
-                    Log.i(
-                        TAG,
-                        "[SameBeatPlayback] Resolved+probed track=$rawId client=${clientId.label} " +
-                            "mime=${source.mimeType} http=${source.probeHttpCode} durMs=${source.durationMs}"
-                    )
+                val attemptElapsedMs = ((System.nanoTime() - attemptStartNs) / 1_000_000L).coerceAtLeast(0L)
+                val attemptProbeMs = attemptProbeMsAcc.get()
+                totalProbeMsAcc.addAndGet(attemptProbeMs)
+                val failure = res.exceptionOrNull()
+                if (failure is CancellationException) {
+                    throw failure
                 }
-                return@withContext Result.success(source)
-            } else {
-                val msg = failure?.message ?: "failed"
-                runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId: $msg") }
-                errors.add("${clientId.label}: $msg")
-                if (isBotCheckOrLoginRequired(msg) && clientId !in AUTHENTICATED_FALLBACK_CLIENTS && clientId != StreamClientId.WEBVIEW_INTERCEPT) {
-                    blacklistClientForTrack(
-                        trackId = rawId,
-                        clientId = clientId,
-                        nowMs = System.currentTimeMillis(),
-                        overrideCooldownMs = BOT_BLOCK_COOLDOWN_MS
+                if (res.isSuccess) {
+                    val source = res.getOrThrow()
+                    val outcomeLabel = when {
+                        skipProbe -> "OK(skip-probe)"
+                        source.probeHttpCode != null -> "OK(${source.probeHttpCode})"
+                        else -> "OK"
+                    }
+                    attemptTimings.add(ClientAttemptTiming(clientId.label, attemptElapsedMs, attemptProbeMs, outcomeLabel))
+                    val totalResolveMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+                    val snap = ResolveTimingSnapshot(
+                        totalResolveMs = totalResolveMs,
+                        totalProbeMs = totalProbeMsAcc.get(),
+                        cacheHit = false,
+                        attempts = attemptTimings.toList()
                     )
-                    if (hasAuthCookies && !botBlockDetected) {
-                        botBlockDetected = true
-                        val reordered = promoteAuthenticatedClients(pendingClients)
-                        pendingClients.clear()
-                        pendingClients.addAll(reordered)
-                        runCatching {
-                            Log.i(
-                                TAG,
-                                "[SameBeatPlayback] Bot-check hit on ${clientId.label}; promoting authenticated fallbacks -> ${pendingClients.map { it.label }}"
-                            )
+                    val stamped = source.copy(
+                        verifiedAtMs = System.currentTimeMillis(),
+                        timingSnapshot = snap
+                    )
+                    streamCache[key] = stamped
+                    if (recordDiagnostics) {
+                        lastProbeError = null
+                        lastResolveTiming = snap
+                    }
+                    runCatching {
+                        Log.i(
+                            TAG,
+                            "[SameBeatPlayback] Resolved track=$rawId client=${clientId.label} " +
+                                "mime=${stamped.mimeType} http=${stamped.probeHttpCode} ${snap.toCompactSummary()}"
+                        )
+                    }
+                    return stamped
+                } else {
+                    val msg = failure?.message ?: "failed"
+                    attemptTimings.add(
+                        ClientAttemptTiming(
+                            clientLabel = clientId.label,
+                            elapsedMs = attemptElapsedMs,
+                            probeMs = attemptProbeMs,
+                            outcome = classifyTimingFailureTag(msg)
+                        )
+                    )
+                    runCatching { Log.w(TAG, "[SameBeatPlayback] Client ${clientId.label} failed for $rawId (${attemptElapsedMs}ms): $msg") }
+                    errors.add("${clientId.label}: $msg")
+                    demoteLastWorkingClient(clientId)
+                    recordSessionCooldownIfDeterministic(clientId, msg, System.currentTimeMillis())
+                    if (isBotCheckOrLoginRequired(msg) && clientId !in AUTHENTICATED_FALLBACK_CLIENTS && clientId != StreamClientId.WEBVIEW_INTERCEPT) {
+                        blacklistClientForTrack(
+                            trackId = rawId,
+                            clientId = clientId,
+                            nowMs = System.currentTimeMillis(),
+                            overrideCooldownMs = BOT_BLOCK_COOLDOWN_MS
+                        )
+                        if (hasAuthCookies && !botBlockDetected) {
+                            botBlockDetected = true
+                            val reordered = promoteAuthenticatedClients(clientsToRun)
+                            clientsToRun.clear()
+                            clientsToRun.addAll(reordered)
+                            runCatching {
+                                Log.i(
+                                    TAG,
+                                    "[SameBeatPlayback] Bot-check hit on ${clientId.label}; promoting authenticated fallbacks -> ${clientsToRun.map { it.label }}"
+                                )
+                            }
                         }
                     }
                 }
+            }
+            return null
+        }
+
+        runClientPass(initialPlan.toMutableList())?.let {
+            return@withContext Result.success(it)
+        }
+
+        // Safety net: if all primary clients failed (e.g. session cooldowns skipped something that now works),
+        // retry cooled-down clients once while still keeping HiddenWebView dead last.
+        val cooledDownRetryPlan = buildOrderedClientPlan(
+            preferredClient = null,
+            excludedClients = trackAndCallerExcluded + attemptedClients,
+            hasAuthCookies = hasAuthCookies,
+            preferAuthenticatedFallback = anonymousBlockedOnTrack,
+            visionOsCircuitOpen = visionOsBlocked
+        )
+        if (cooledDownRetryPlan.isNotEmpty()) {
+            runCatching {
+                Log.i(
+                    TAG,
+                    "[SameBeatPlayback] Primary clients exhausted for $rawId; retrying cooled-down clients -> ${cooledDownRetryPlan.map { it.label }}"
+                )
+            }
+            runClientPass(cooledDownRetryPlan.toMutableList())?.let {
+                return@withContext Result.success(it)
             }
         }
 
@@ -578,42 +873,83 @@ class YouTubeStreamExtractor(
                     "[SameBeatPlayback] All primary clients failed for $rawId; running last-resort NewPipeExtractor (c=VISIONOS allowed)"
                 )
             }
-            val lastResortRes = resolveViaNewPipe(rawId, dataSaver, allowVisionOs = true)
+            val lrStartNs = System.nanoTime()
+            val lrProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
+            val lastResortRes = resolveViaNewPipe(
+                videoId = rawId,
+                dataSaver = dataSaver,
+                allowVisionOs = true,
+                skipProbe = false,
+                probeTimeAccMs = lrProbeMsAcc,
+                recordDiagnostics = recordDiagnostics
+            )
+            val lrElapsedMs = ((System.nanoTime() - lrStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val lrProbeMs = lrProbeMsAcc.get()
+            totalProbeMsAcc.addAndGet(lrProbeMs)
             val lrFailure = lastResortRes.exceptionOrNull()
             if (lrFailure is CancellationException) {
                 throw lrFailure
             }
             if (lastResortRes.isSuccess) {
                 val source = lastResortRes.getOrThrow()
-                streamCache[key] = source
-                lastProbeError = null
+                attemptTimings.add(
+                    ClientAttemptTiming("NewPipeExtractor(LR)", lrElapsedMs, lrProbeMs, "OK(${source.probeHttpCode ?: 200})")
+                )
+                val totalResolveMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+                val snap = ResolveTimingSnapshot(
+                    totalResolveMs = totalResolveMs,
+                    totalProbeMs = totalProbeMsAcc.get(),
+                    cacheHit = false,
+                    attempts = attemptTimings.toList()
+                )
+                val stamped = source.copy(verifiedAtMs = System.currentTimeMillis(), timingSnapshot = snap)
+                streamCache[key] = stamped
+                if (recordDiagnostics) {
+                    lastProbeError = null
+                    lastResolveTiming = snap
+                }
                 runCatching {
                     Log.i(
                         TAG,
-                        "[SameBeatPlayback] Last-resort NewPipeExtractor succeeded track=$rawId " +
-                            "mime=${source.mimeType} http=${source.probeHttpCode} durMs=${source.durationMs}"
+                        "[SameBeatPlayback] Last-resort NewPipeExtractor succeeded track=$rawId ${snap.toCompactSummary()}"
                     )
                 }
-                return@withContext Result.success(source)
+                return@withContext Result.success(stamped)
             } else {
                 val msg = lrFailure?.message ?: "failed"
+                attemptTimings.add(ClientAttemptTiming("NewPipeExtractor(LR)", lrElapsedMs, lrProbeMs, classifyTimingFailureTag(msg)))
                 runCatching {
-                    Log.w(TAG, "[SameBeatPlayback] Last-resort NewPipeExtractor failed for $rawId: $msg")
+                    Log.w(TAG, "[SameBeatPlayback] Last-resort NewPipeExtractor failed for $rawId (${lrElapsedMs}ms): $msg")
                 }
                 errors.add("NewPipeExtractor(last-resort): $msg")
             }
         }
 
         ensureActive()
+        val totalResolveMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(0L)
+        val snap = ResolveTimingSnapshot(
+            totalResolveMs = totalResolveMs,
+            totalProbeMs = totalProbeMsAcc.get(),
+            cacheHit = false,
+            attempts = attemptTimings.toList()
+        )
         val combinedErrors = formatAllClientErrors(errors)
-        lastProbeError = combinedErrors
+        if (recordDiagnostics) {
+            lastResolveTiming = snap
+            lastProbeError = combinedErrors
+        }
+        runCatching {
+            Log.w(TAG, "[SameBeatPlayback] All clients failed track=$rawId ${snap.toCompactSummary()}")
+        }
         Result.failure(IllegalStateException(combinedErrors))
     }
 
     private suspend fun resolveViaHiddenWebView(
         videoId: String,
         fallbackDurationMs: Long,
-        allowVisionOs: Boolean
+        allowVisionOs: Boolean,
+        probeTimeAccMs: java.util.concurrent.atomic.AtomicLong? = null,
+        recordDiagnostics: Boolean = true
     ): Result<StreamSource> {
         val resolver = webViewResolver
             ?: return Result.failure(IllegalStateException("HiddenWebView unavailable"))
@@ -629,11 +965,14 @@ class YouTubeStreamExtractor(
                 fallbackUserAgent = intercepted.userAgent,
                 rawHeaders = intercepted.headers
             )
+            val probeStartNs = System.nanoTime()
             val probe = probeStreamUrl(
                 url = intercepted.cleanUrl,
                 userAgent = prepared.userAgent,
-                headers = prepared.headers
+                headers = prepared.headers,
+                recordDiagnostics = recordDiagnostics
             )
+            probeTimeAccMs?.addAndGet(((System.nanoTime() - probeStartNs) / 1_000_000L).coerceAtLeast(0L))
             if (!probe.isPlayable) {
                 val diagSuffix = intercepted.diagnosticParams.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
                 throw IllegalStateException("Intercepted URL probe rejected (${probe.failureReason})$diagSuffix")
@@ -648,7 +987,8 @@ class YouTubeStreamExtractor(
                     clientId = StreamClientId.WEBVIEW_INTERCEPT,
                     mimeType = intercepted.mimeType.ifBlank { probe.contentType.orEmpty() },
                     probeHttpCode = probe.httpCode,
-                    expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+                    expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS,
+                    verifiedAtMs = System.currentTimeMillis()
                 )
             )
         } catch (ce: CancellationException) {
@@ -682,7 +1022,7 @@ class YouTubeStreamExtractor(
             if (!cookieHeader.isNullOrBlank()) {
                 reqBuilder.header("Cookie", cookieHeader)
             }
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            innerTubeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val html = resp.body?.string().orEmpty()
                 if (html.isNotEmpty()) {
                     WEB_REMIX_VERSION_REGEX.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
@@ -712,7 +1052,7 @@ class YouTubeStreamExtractor(
                     .get()
                     .header("User-Agent", WEB_REMIX_USER_AGENT)
                     .build()
-                httpClient.newCall(jsReq).execute().use { resp ->
+                innerTubeHttpClient.newCall(jsReq).execute().use { resp ->
                     val jsBody = resp.body?.string().orEmpty()
                     STS_JS_REGEX.find(jsBody)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
                         cachedSignatureTimestamp = it
@@ -739,7 +1079,7 @@ class YouTubeStreamExtractor(
                     .header("Content-Type", "application/json")
                     .header("User-Agent", StreamSource.DEFAULT_STREAM_USER_AGENT)
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                innerTubeHttpClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (resp.isSuccessful && body.isNotBlank()) {
                         val json = JsonParser.parseString(body).asJsonObject
@@ -762,8 +1102,12 @@ class YouTubeStreamExtractor(
         cfg: PlayerClientConfig,
         dataSaver: Boolean,
         ytmCreds: com.listen.samebeat.data.local.YtMusicCredentials?,
-        allowVisionOs: Boolean
+        allowVisionOs: Boolean,
+        skipProbe: Boolean = false,
+        probeTimeAccMs: java.util.concurrent.atomic.AtomicLong? = null,
+        recordDiagnostics: Boolean = true
     ): Result<StreamSource> = runCatching {
+        ensureVisitorDataBootstrap(ytmCreds?.rawCookieHeader)
         val visitor = cachedVisitorData
         val clientObj = JsonObject().apply {
             addProperty("clientName", cfg.name)
@@ -825,7 +1169,7 @@ class YouTubeStreamExtractor(
             reqBuilder.header(k, v)
         }
 
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        innerTubeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val snippet = sanitizeApiErrorSnippet(body)
@@ -979,32 +1323,54 @@ class YouTubeStreamExtractor(
                 }
             }
 
-            // Probe top ranked stereo candidates (preferring non-VISIONOS audio/mp4 AAC first) until one passes
+            // Probe top ranked stereo candidates (preferring non-VISIONOS audio/mp4 AAC first) until one passes,
+            // or skip the extra round-trip when retrying the sticky winning client.
             var verifiedCandidate: AudioCandidate? = null
             var verifiedProbe: ProbeResult? = null
             var verifiedUserAgent = cfg.userAgent
             var verifiedHeaders = baseStreamHeaders
             var lastFailure = "Probe failed"
 
-            for (candidate in rankedAudio.take(3)) {
-                if (!allowVisionOs && GoogleVideoChunkHelper.isVisionOsUrl(candidate.url)) {
-                    lastFailure = "c=VISIONOS deferred (session circuit breaker active)"
-                    continue
-                }
-                val prepared = GoogleVideoChunkHelper.prepareStreamRequest(
-                    url = candidate.url,
-                    fallbackUserAgent = cfg.userAgent,
-                    rawHeaders = baseStreamHeaders
-                )
-                val probe = probeStreamUrl(candidate.url, prepared.userAgent, prepared.headers)
-                if (probe.isPlayable) {
-                    verifiedCandidate = candidate
-                    verifiedProbe = probe
+            if (skipProbe) {
+                val top = rankedAudio.firstOrNull { allowVisionOs || !GoogleVideoChunkHelper.isVisionOsUrl(it.url) }
+                if (top != null) {
+                    val prepared = GoogleVideoChunkHelper.prepareStreamRequest(
+                        url = top.url,
+                        fallbackUserAgent = cfg.userAgent,
+                        rawHeaders = baseStreamHeaders
+                    )
+                    verifiedCandidate = top
                     verifiedUserAgent = prepared.userAgent
                     verifiedHeaders = prepared.headers
-                    break
-                } else {
-                    lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
+                }
+            } else {
+                for (candidate in rankedAudio.take(3)) {
+                    if (!allowVisionOs && GoogleVideoChunkHelper.isVisionOsUrl(candidate.url)) {
+                        lastFailure = "c=VISIONOS deferred (session circuit breaker active)"
+                        continue
+                    }
+                    val prepared = GoogleVideoChunkHelper.prepareStreamRequest(
+                        url = candidate.url,
+                        fallbackUserAgent = cfg.userAgent,
+                        rawHeaders = baseStreamHeaders
+                    )
+                    val probeStartNs = System.nanoTime()
+                    val probe = probeStreamUrl(
+                        url = candidate.url,
+                        userAgent = prepared.userAgent,
+                        headers = prepared.headers,
+                        recordDiagnostics = recordDiagnostics
+                    )
+                    probeTimeAccMs?.addAndGet(((System.nanoTime() - probeStartNs) / 1_000_000L).coerceAtLeast(0L))
+                    if (probe.isPlayable) {
+                        verifiedCandidate = candidate
+                        verifiedProbe = probe
+                        verifiedUserAgent = prepared.userAgent
+                        verifiedHeaders = prepared.headers
+                        break
+                    } else {
+                        lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
+                    }
                 }
             }
 
@@ -1025,7 +1391,8 @@ class YouTubeStreamExtractor(
                 clientId = cfg.id,
                 mimeType = finalMime,
                 probeHttpCode = verifiedProbe?.httpCode,
-                expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+                expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS,
+                verifiedAtMs = System.currentTimeMillis()
             )
         }
     }
@@ -1033,7 +1400,10 @@ class YouTubeStreamExtractor(
     private fun resolveViaNewPipe(
         videoId: String,
         dataSaver: Boolean,
-        allowVisionOs: Boolean
+        allowVisionOs: Boolean,
+        skipProbe: Boolean = false,
+        probeTimeAccMs: java.util.concurrent.atomic.AtomicLong? = null,
+        recordDiagnostics: Boolean = true
     ): Result<StreamSource> = runCatching {
         ensureNewPipeInitialized()
         val url = "https://www.youtube.com/watch?v=$videoId"
@@ -1102,25 +1472,46 @@ class YouTubeStreamExtractor(
         var chosenHeaders = baseWebHeaders
         var lastFailure = "Probe failed"
 
-        for (candidate in rankedAudio.take(3)) {
-            if (!allowVisionOs && GoogleVideoChunkHelper.isVisionOsUrl(candidate.url)) {
-                lastFailure = "c=VISIONOS deferred (session circuit breaker active)"
-                continue
-            }
-            val prepared = GoogleVideoChunkHelper.prepareStreamRequest(
-                url = candidate.url,
-                fallbackUserAgent = OkHttpNewPipeDownloader.USER_AGENT,
-                rawHeaders = baseWebHeaders
-            )
-            val probe = probeStreamUrl(candidate.url, prepared.userAgent, prepared.headers)
-            if (probe.isPlayable) {
-                chosenAudio = candidate
-                chosenProbe = probe
+        if (skipProbe) {
+            val top = rankedAudio.firstOrNull { allowVisionOs || !GoogleVideoChunkHelper.isVisionOsUrl(it.url) }
+            if (top != null) {
+                val prepared = GoogleVideoChunkHelper.prepareStreamRequest(
+                    url = top.url,
+                    fallbackUserAgent = OkHttpNewPipeDownloader.USER_AGENT,
+                    rawHeaders = baseWebHeaders
+                )
+                chosenAudio = top
                 chosenUserAgent = prepared.userAgent
                 chosenHeaders = prepared.headers
-                break
-            } else {
-                lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
+            }
+        } else {
+            for (candidate in rankedAudio.take(3)) {
+                if (!allowVisionOs && GoogleVideoChunkHelper.isVisionOsUrl(candidate.url)) {
+                    lastFailure = "c=VISIONOS deferred (session circuit breaker active)"
+                    continue
+                }
+                val prepared = GoogleVideoChunkHelper.prepareStreamRequest(
+                    url = candidate.url,
+                    fallbackUserAgent = OkHttpNewPipeDownloader.USER_AGENT,
+                    rawHeaders = baseWebHeaders
+                )
+                val probeStartNs = System.nanoTime()
+                val probe = probeStreamUrl(
+                    url = candidate.url,
+                    userAgent = prepared.userAgent,
+                    headers = prepared.headers,
+                    recordDiagnostics = recordDiagnostics
+                )
+                probeTimeAccMs?.addAndGet(((System.nanoTime() - probeStartNs) / 1_000_000L).coerceAtLeast(0L))
+                if (probe.isPlayable) {
+                    chosenAudio = candidate
+                    chosenProbe = probe
+                    chosenUserAgent = prepared.userAgent
+                    chosenHeaders = prepared.headers
+                    break
+                } else {
+                    lastFailure = probe.failureReason ?: "HTTP ${probe.httpCode}"
+                }
             }
         }
 
@@ -1137,7 +1528,8 @@ class YouTubeStreamExtractor(
             clientId = StreamClientId.NEWPIPE_WEB,
             mimeType = verifiedAudio.mimeType.ifBlank { chosenProbe?.contentType.orEmpty() },
             probeHttpCode = chosenProbe?.httpCode,
-            expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS
+            expiresAtMs = System.currentTimeMillis() + StreamSource.DEFAULT_TTL_MS,
+            verifiedAtMs = System.currentTimeMillis()
         )
     }
 
@@ -1149,7 +1541,8 @@ class YouTubeStreamExtractor(
     private fun probeStreamUrl(
         url: String,
         userAgent: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        recordDiagnostics: Boolean = true
     ): ProbeResult {
         return try {
             val prepared = GoogleVideoChunkHelper.prepareProbeRequest(
@@ -1191,12 +1584,14 @@ class YouTubeStreamExtractor(
                     )
                 }
 
-                lastProbeHttpCode = code
                 val playable = isValidProbeResponse(code, contentType, bytesRead)
                 val reason = if (playable) null else {
                     "HTTP $code, contentType=${contentType ?: "none"}, bytes=$bytesRead"
                 }
-                lastProbeError = reason
+                if (recordDiagnostics) {
+                    lastProbeHttpCode = code
+                    lastProbeError = reason
+                }
                 ProbeResult(
                     isPlayable = playable,
                     httpCode = code,
@@ -1209,8 +1604,10 @@ class YouTubeStreamExtractor(
             throw ce
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: e.javaClass.simpleName
-            lastProbeHttpCode = null
-            lastProbeError = msg
+            if (recordDiagnostics) {
+                lastProbeHttpCode = null
+                lastProbeError = msg
+            }
             ProbeResult(
                 isPlayable = false,
                 httpCode = null,
@@ -1409,8 +1806,11 @@ class YouTubeStreamExtractor(
         const val NEWPIPE_COOLDOWN_MS = 5_000L
         const val BOT_BLOCK_COOLDOWN_MS = 5_000L
         const val OTHER_CLIENT_COOLDOWN_MS = 60_000L
+        const val STICKY_CLIENT_TTL_MS = 25L * 60L * 1000L
+        const val DETERMINISTIC_FAILURE_COOLDOWN_MS = 8L * 60L * 1000L
+        const val FRESH_CACHE_SKIP_PROBE_MS = 10L * 60L * 1000L
         const val VISIONOS_CIRCUIT_BREAKER_MS = 25L * 60L * 1000L
-        private const val PROBE_TIMEOUT_SECONDS = 8L
+        private const val PROBE_TIMEOUT_SECONDS = 4L
         private const val ANDROID_MUSIC_CLIENT_VERSION = "7.16.53"
         private const val FALLBACK_WEB_REMIX_VERSION = "1.20260804.16.00"
         private const val WEB_REMIX_USER_AGENT =
@@ -1440,6 +1840,59 @@ class YouTubeStreamExtractor(
             StreamClientId.ANDROID_MUSIC,
             StreamClientId.WEB_REMIX
         )
+
+        fun shouldSkipCacheReprobe(
+            verifiedAtMs: Long,
+            nowMs: Long,
+            maxFreshAgeMs: Long = FRESH_CACHE_SKIP_PROBE_MS
+        ): Boolean = verifiedAtMs > 0L && (nowMs - verifiedAtMs) in 0L..maxFreshAgeMs
+
+        fun shouldSkipPrePlaybackProbe(
+            clientId: StreamClientId,
+            stickyWorkingClient: StreamClientId?,
+            bypassCache: Boolean
+        ): Boolean = !bypassCache &&
+            stickyWorkingClient != null &&
+            clientId == stickyWorkingClient &&
+            clientId != StreamClientId.WEBVIEW_INTERCEPT &&
+            clientId != StreamClientId.DIRECT_URL
+
+        /**
+         * Returns an 8-minute session cooldown for deterministic client failures (HTTP 400,
+         * bot-check/LOGIN_REQUIRED, JS decipher ParsingException, or `aborted(sabr_only)`),
+         * or `null` for transient errors that should be retried normally.
+         */
+        fun deterministicCooldownMsForError(
+            clientId: StreamClientId,
+            errorMessage: String?
+        ): Long? {
+            if (clientId == StreamClientId.DIRECT_URL || errorMessage.isNullOrBlank()) return null
+            val lower = errorMessage.lowercase()
+            val isDeterministic = lower.contains("http 400") ||
+                lower.contains("player api http 400") ||
+                isBotCheckOrLoginRequired(errorMessage) ||
+                lower.contains("parsingexception") ||
+                (lower.contains("ciphered (") && lower.contains("decipher:")) ||
+                lower.contains("aborted(sabr_only)") ||
+                lower.contains("sabr_only")
+            return if (isDeterministic) DETERMINISTIC_FAILURE_COOLDOWN_MS else null
+        }
+
+        internal fun classifyTimingFailureTag(errorMessage: String?): String {
+            val lower = errorMessage?.lowercase().orEmpty()
+            return when {
+                lower.contains("http 400") -> "400"
+                lower.contains("http 403") -> "403"
+                lower.contains("http 410") -> "410"
+                lower.contains("http 429") -> "429"
+                lower.contains("sabr_only") -> "SABR"
+                isBotCheckOrLoginRequired(errorMessage) -> "BOT"
+                lower.contains("parsingexception") || lower.contains("decipher:") -> "DECIPHER"
+                lower.contains("timed out") || lower.contains("timeout") -> "TIMEOUT"
+                lower.contains("visionos deferred") -> "DEFER(V)"
+                else -> "FAIL"
+            }
+        }
 
         /**
          * Builds `/youtubei/v1/player` request headers without leaking web browser Origin/Referer
@@ -1536,8 +1989,8 @@ class YouTubeStreamExtractor(
 
         fun shouldAllowVisionOsFallback(
             visionOsCircuitOpen: Boolean,
-            remainingClientsAfterCurrent: Int
-        ): Boolean = !visionOsCircuitOpen || remainingClientsAfterCurrent == 0
+            remainingNonWebViewClientsAfterCurrent: Int
+        ): Boolean = !visionOsCircuitOpen || remainingNonWebViewClientsAfterCurrent == 0
 
         fun shouldRunVisionOsLastResortRetry(
             visionOsCircuitOpen: Boolean,
@@ -1572,12 +2025,12 @@ class YouTubeStreamExtractor(
 
         /**
          * Builds the ordered client plan for a track:
+         *  - ALWAYS keeps [StreamClientId.WEBVIEW_INTERCEPT] dead last, even when [visionOsCircuitOpen] is true.
          *  - With local auth cookies: ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> NewPipeExtractor -> HiddenWebView
-         *    (or ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> HiddenWebView -> NewPipeExtractor when [visionOsCircuitOpen] is true)
          *  - Anonymous: ANDROID_VR -> NewPipeExtractor -> WEB_REMIX -> HiddenWebView
-         *    (or ANDROID_VR -> WEB_REMIX -> HiddenWebView -> NewPipeExtractor when [visionOsCircuitOpen] is true)
-         *  - Never hard-skips [StreamClientId.NEWPIPE_WEB] solely due to [visionOsCircuitOpen]; demotes it to last resort.
-         *  - Never promotes [StreamClientId.NEWPIPE_WEB] or [StreamClientId.WEBVIEW_INTERCEPT] as preferredClient.
+         *    (or ANDROID_VR -> WEB_REMIX -> NewPipeExtractor -> HiddenWebView when [visionOsCircuitOpen] is true)
+         *  - Promotes sticky [preferredClient] (including [StreamClientId.NEWPIPE_WEB] when
+         *    [visionOsCircuitOpen] is false) to index 0; never promotes [StreamClientId.WEBVIEW_INTERCEPT].
          */
         fun buildOrderedClientPlan(
             preferredClient: StreamClientId?,
@@ -1587,13 +2040,6 @@ class YouTubeStreamExtractor(
             visionOsCircuitOpen: Boolean = false
         ): List<StreamClientId> {
             val baseOrder = when {
-                hasAuthCookies && visionOsCircuitOpen -> listOf(
-                    StreamClientId.ANDROID_MUSIC,
-                    StreamClientId.WEB_REMIX,
-                    StreamClientId.ANDROID_VR,
-                    StreamClientId.WEBVIEW_INTERCEPT,
-                    StreamClientId.NEWPIPE_WEB
-                )
                 hasAuthCookies -> listOf(
                     StreamClientId.ANDROID_MUSIC,
                     StreamClientId.WEB_REMIX,
@@ -1604,19 +2050,19 @@ class YouTubeStreamExtractor(
                 visionOsCircuitOpen -> listOf(
                     StreamClientId.ANDROID_VR,
                     StreamClientId.WEB_REMIX,
-                    StreamClientId.WEBVIEW_INTERCEPT,
-                    StreamClientId.NEWPIPE_WEB
+                    StreamClientId.NEWPIPE_WEB,
+                    StreamClientId.WEBVIEW_INTERCEPT
                 )
                 else -> DEFAULT_CLIENT_ORDER
             }
             val ordered = mutableListOf<StreamClientId>()
-            if (preferredClient != null &&
+            val canPromotePreferred = preferredClient != null &&
                 preferredClient != StreamClientId.WEBVIEW_INTERCEPT &&
-                preferredClient != StreamClientId.NEWPIPE_WEB &&
+                !(preferredClient == StreamClientId.NEWPIPE_WEB && visionOsCircuitOpen) &&
                 preferredClient in baseOrder &&
                 preferredClient !in excludedClients
-            ) {
-                ordered.add(preferredClient)
+            if (canPromotePreferred) {
+                ordered.add(preferredClient!!)
             }
             baseOrder.forEach { client ->
                 if (client !in excludedClients && client !in ordered) {
@@ -1624,7 +2070,11 @@ class YouTubeStreamExtractor(
                 }
             }
             return if (preferAuthenticatedFallback && hasAuthCookies) {
-                promoteAuthenticatedClients(ordered)
+                if (canPromotePreferred) {
+                    listOf(ordered.first()) + promoteAuthenticatedClients(ordered.drop(1))
+                } else {
+                    promoteAuthenticatedClients(ordered)
+                }
             } else {
                 ordered
             }

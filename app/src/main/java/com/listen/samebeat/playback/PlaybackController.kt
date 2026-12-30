@@ -327,6 +327,11 @@ class PlaybackController(
                 lastChunkErrorCParam = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
+                if (room != null) {
+                    maybePreResolveNextTrack(room)
+                } else {
+                    maybePreResolveNextSoloTrack(_soloState.value, forceOnQueueAdd = false)
+                }
             }
             val knownDur = resolveKnownDurationMs(room)
             if (knownDur > 0L) _durationMs.value = knownDur
@@ -1416,22 +1421,36 @@ class PlaybackController(
 
     private fun maybePreResolveNextSoloTrack(solo: SoloPlaybackState, forceOnQueueAdd: Boolean) {
         val nextTrack = solo.queue.firstOrNull() ?: return
-        if (nextTrack.id.isBlank() || nextTrack.id == preResolvedNextTrackId) return
-        if (!forceOnQueueAdd) {
-            val dur = resolveKnownDurationMs(null)
-            if (dur <= 0L || _positionMs.value < (dur * 0.30).toLong()) return
-        }
+        val isPlayingNow = runCatching {
+            exoPlayer?.playbackState == Player.STATE_READY && exoPlayer?.isPlaying == true
+        }.getOrDefault(false)
+        if (!PreResolvePolicy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = isPlayingNow,
+                isResolvingCurrentTrack = isResolvingStream,
+                currentTrackId = solo.currentTrack?.id,
+                nextTrackId = nextTrack.id,
+                alreadyPreResolvedTrackId = preResolvedNextTrackId
+            )
+        ) return
         preResolvedNextTrackId = nextTrack.id
         preResolveJob?.cancel()
         preResolveJob = scope.launch(Dispatchers.IO) {
             try {
+                if (offlineDownloadManager?.resolveOfflinePlaybackDecision(nextTrack.id)
+                    is com.listen.samebeat.data.download.OfflinePlaybackDecision.PlayLocalFile
+                ) {
+                    return@launch
+                }
                 val prefs = preferencesRepository.preferences.value
+                Log.d(TAG, "[SameBeatPlayback] Pre-resolving next solo track=${nextTrack.id} (${nextTrack.title}) [no-WebView]")
                 resolveStreamRethrowingCancellation {
                     streamExtractor.resolve(
                         track = nextTrack,
                         dataSaver = prefs.dataSaver,
                         excludedClients = emptySet(),
-                        bypassCache = false
+                        bypassCache = false,
+                        allowWebView = false,
+                        recordDiagnostics = false
                     )
                 }
             } catch (ce: CancellationException) {
@@ -1592,15 +1611,17 @@ class PlaybackController(
 
     private fun maybePreResolveNextTrack(room: RoomState, forceOnQueueAdd: Boolean = false) {
         val nextTrack = room.queue.firstOrNull() ?: return
-        if (nextTrack.id.isBlank() || nextTrack.id == room.currentTrack?.id) return
-        if (preResolvedNextTrackId == nextTrack.id) return
-
-        val shouldTrigger = forceOnQueueAdd || run {
-            val dur = _durationMs.value
-            val pos = _positionMs.value
-            dur > 0L && pos >= (dur * 30L) / 100L
-        }
-        if (!shouldTrigger) return
+        val isPlayingNow = runCatching {
+            exoPlayer?.playbackState == Player.STATE_READY && exoPlayer?.isPlaying == true
+        }.getOrDefault(false)
+        if (!PreResolvePolicy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = isPlayingNow,
+                isResolvingCurrentTrack = isResolvingStream,
+                currentTrackId = room.currentTrack?.id,
+                nextTrackId = nextTrack.id,
+                alreadyPreResolvedTrackId = preResolvedNextTrackId
+            )
+        ) return
 
         preResolvedNextTrackId = nextTrack.id
         val dataSaver = preferencesRepository.preferences.value.dataSaver
@@ -1608,12 +1629,20 @@ class PlaybackController(
         preResolveJob?.cancel()
         preResolveJob = scope.launch(Dispatchers.IO) {
             try {
-                Log.d(TAG, "[SameBeatPlayback] Pre-resolving next track=${nextTrack.id} (${nextTrack.title})")
+                if (offlineDownloadManager?.resolveOfflinePlaybackDecision(nextTrack.id)
+                    is com.listen.samebeat.data.download.OfflinePlaybackDecision.PlayLocalFile
+                ) {
+                    return@launch
+                }
+                Log.d(TAG, "[SameBeatPlayback] Pre-resolving next track=${nextTrack.id} (${nextTrack.title}) [no-WebView]")
                 resolveStreamRethrowingCancellation {
                     streamExtractor.resolve(
                         track = nextTrack,
                         dataSaver = dataSaver,
-                        bypassCache = false
+                        excludedClients = emptySet(),
+                        bypassCache = false,
+                        allowWebView = false,
+                        recordDiagnostics = false
                     )
                 }
             } catch (ce: CancellationException) {
@@ -2036,6 +2065,7 @@ class PlaybackController(
         _isBuffering.value = bufferingNow
         _isActuallyPlaying.value = playingNow
 
+        val timing = streamExtractor.lastResolveTiming ?: cachedSource?.timingSnapshot
         _diagnostics.value = PlaybackDiagnostics(
             exoStateLabel = stateLabel,
             isPlaying = exoPlaying,
@@ -2051,6 +2081,9 @@ class PlaybackController(
                 ?: cachedSource?.mimeType?.takeIf { it.isNotBlank() }
                 ?: "None",
             lastProbeHttpCode = cachedSource?.probeHttpCode ?: streamExtractor.lastProbeHttpCode,
+            lastResolveMs = timing?.totalResolveMs,
+            lastProbeMs = timing?.totalProbeMs,
+            clientTimingBreakdown = timing?.toClientBreakdownString()?.takeIf { it.isNotBlank() },
             lastChunkError = lastChunkErrorMsg,
             lastPlaybackError = lastPlaybackErrorMsg ?: streamExtractor.lastProbeError
         )
@@ -2118,6 +2151,26 @@ object PlaybackErrorRetentionPolicy {
         isReady: Boolean,
         isPlaying: Boolean
     ): String? = if (isReady && isPlaying) null else currentError
+}
+
+/**
+ * Pure policy gating single-track background Up Next pre-resolution so it runs only after the
+ * current song is actively playing and never competes with cold-start extraction.
+ */
+object PreResolvePolicy {
+    fun shouldPreResolveNextTrack(
+        isCurrentlyPlaying: Boolean,
+        isResolvingCurrentTrack: Boolean,
+        currentTrackId: String?,
+        nextTrackId: String?,
+        alreadyPreResolvedTrackId: String?
+    ): Boolean {
+        if (!isCurrentlyPlaying || isResolvingCurrentTrack) return false
+        val next = nextTrackId?.trim().orEmpty()
+        if (next.isEmpty()) return false
+        if (next == currentTrackId?.trim()) return false
+        return next != alreadyPreResolvedTrackId
+    }
 }
 
 /**

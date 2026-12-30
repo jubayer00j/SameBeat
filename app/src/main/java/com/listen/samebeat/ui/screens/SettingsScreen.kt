@@ -1333,6 +1333,19 @@ fun SettingsScreen(
                                 value = playbackDiagnostics.lastProbeHttpCode?.toString() ?: "N/A",
                                 highlight = playbackDiagnostics.lastProbeHttpCode in setOf(200, 206)
                             )
+                            if (playbackDiagnostics.lastResolveMs != null) {
+                                DiagnosticRow(
+                                    label = "Resolve / Probe",
+                                    value = "${playbackDiagnostics.lastResolveMs}ms / ${playbackDiagnostics.lastProbeMs ?: 0}ms",
+                                    highlight = playbackDiagnostics.lastResolveMs <= 3_000L
+                                )
+                            }
+                            if (!playbackDiagnostics.clientTimingBreakdown.isNullOrBlank()) {
+                                DiagnosticRow(
+                                    label = "Client Timings",
+                                    value = playbackDiagnostics.clientTimingBreakdown
+                                )
+                            }
                             if (!playbackDiagnostics.lastChunkError.isNullOrBlank()) {
                                 DiagnosticRow(
                                     label = "Last Chunk Error",

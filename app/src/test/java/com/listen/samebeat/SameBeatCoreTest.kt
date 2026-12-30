@@ -5325,7 +5325,7 @@ class SameBeatCoreTest {
     }
 
     @Test
-    fun clientPriority_prefersAuthAndAndroidVrBeforeNewPipeAndNeverPromotesNewPipe() {
+    fun clientPriority_keepsHiddenWebViewDeadLastAndPromotesStickyNewPipeWhenBreakerClosed() {
         // Anonymous default: ANDROID_VR -> NEWPIPE_WEB -> WEB_REMIX -> WEBVIEW_INTERCEPT
         assertEquals(
             listOf(
@@ -5341,13 +5341,13 @@ class SameBeatCoreTest {
             )
         )
 
-        // Anonymous with c=VISIONOS circuit breaker open: demotes NEWPIPE_WEB to last resort behind WEBVIEW_INTERCEPT
+        // Anonymous with c=VISIONOS circuit breaker open: demotes NEWPIPE_WEB behind WEB_REMIX, STILL ahead of WEBVIEW_INTERCEPT
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_VR,
                 StreamClientId.WEB_REMIX,
-                StreamClientId.WEBVIEW_INTERCEPT,
-                StreamClientId.NEWPIPE_WEB
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
                 preferredClient = null,
@@ -5356,23 +5356,52 @@ class SameBeatCoreTest {
             )
         )
 
-        // With cookies: ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> NEWPIPE_WEB -> WEBVIEW_INTERCEPT
+        // With cookies & sticky NEWPIPE_WEB (breaker closed): NEWPIPE_WEB is promoted to #1 and WEBVIEW_INTERCEPT stays dead last
         assertEquals(
             listOf(
+                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.ANDROID_MUSIC,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.ANDROID_VR,
-                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
                 preferredClient = StreamClientId.NEWPIPE_WEB,
                 hasAuthCookies = true,
-                preferAuthenticatedFallback = false
+                preferAuthenticatedFallback = true,
+                visionOsCircuitOpen = false
             )
         )
 
-        // preferredClient = NEWPIPE_WEB must NOT jump ahead of ANDROID_VR even when anonymous
+        // Anonymous & sticky NEWPIPE_WEB (breaker closed): promoted to #1 ahead of ANDROID_VR
+        assertEquals(
+            listOf(
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = StreamClientId.NEWPIPE_WEB,
+                hasAuthCookies = false,
+                visionOsCircuitOpen = false
+            )
+        )
+
+        // Sticky NEWPIPE_WEB is NOT promoted when c=VISIONOS circuit breaker is open, and WEBVIEW_INTERCEPT is NEVER promoted
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = StreamClientId.NEWPIPE_WEB,
+                hasAuthCookies = false,
+                visionOsCircuitOpen = true
+            )
+        )
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_VR,
@@ -5381,8 +5410,9 @@ class SameBeatCoreTest {
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
-                preferredClient = StreamClientId.NEWPIPE_WEB,
-                hasAuthCookies = false
+                preferredClient = StreamClientId.WEBVIEW_INTERCEPT,
+                hasAuthCookies = false,
+                visionOsCircuitOpen = false
             )
         )
     }
@@ -5707,14 +5737,14 @@ class SameBeatCoreTest {
 
     @Test
     fun visionOsCircuitBreaker_demotesToLastResortAndNeverHardSkipsNewPipe() {
-        // With cookies & breaker open: NEWPIPE_WEB stays in plan at the very end after WEBVIEW_INTERCEPT
+        // With cookies & breaker open: NEWPIPE_WEB stays ahead of WEBVIEW_INTERCEPT (WEBVIEW_INTERCEPT is ALWAYS dead last)
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_MUSIC,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.ANDROID_VR,
-                StreamClientId.WEBVIEW_INTERCEPT,
-                StreamClientId.NEWPIPE_WEB
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
                 preferredClient = null,
@@ -5723,13 +5753,13 @@ class SameBeatCoreTest {
             )
         )
 
-        // Anonymous & breaker open: NEWPIPE_WEB stays in plan at the very end after WEBVIEW_INTERCEPT
+        // Anonymous & breaker open: NEWPIPE_WEB demotes behind WEB_REMIX, STILL ahead of WEBVIEW_INTERCEPT
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_VR,
                 StreamClientId.WEB_REMIX,
-                StreamClientId.WEBVIEW_INTERCEPT,
-                StreamClientId.NEWPIPE_WEB
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
                 preferredClient = null,
@@ -5738,10 +5768,25 @@ class SameBeatCoreTest {
             )
         )
 
-        // VisionOS fallback allowed only when breaker is closed OR no clients remain after current
-        assertTrue(YouTubeStreamExtractor.shouldAllowVisionOsFallback(visionOsCircuitOpen = false, remainingClientsAfterCurrent = 3))
-        assertFalse(YouTubeStreamExtractor.shouldAllowVisionOsFallback(visionOsCircuitOpen = true, remainingClientsAfterCurrent = 2))
-        assertTrue(YouTubeStreamExtractor.shouldAllowVisionOsFallback(visionOsCircuitOpen = true, remainingClientsAfterCurrent = 0))
+        // VisionOS fallback allowed when breaker is closed OR zero non-WebView clients remain after current
+        assertTrue(
+            YouTubeStreamExtractor.shouldAllowVisionOsFallback(
+                visionOsCircuitOpen = false,
+                remainingNonWebViewClientsAfterCurrent = 3
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldAllowVisionOsFallback(
+                visionOsCircuitOpen = true,
+                remainingNonWebViewClientsAfterCurrent = 2
+            )
+        )
+        assertTrue(
+            YouTubeStreamExtractor.shouldAllowVisionOsFallback(
+                visionOsCircuitOpen = true,
+                remainingNonWebViewClientsAfterCurrent = 0
+            )
+        )
 
         // Last-resort retry runs iff breaker is open, NEWPIPE_WEB wasn't explicitly excluded, and VisionOS wasn't tried yet
         assertTrue(
@@ -5905,6 +5950,243 @@ class SameBeatCoreTest {
         )
         assertNull(
             policy.nextErrorOnPlaybackStateChanged(initialErr, isReady = true, isPlaying = true)
+        )
+    }
+
+    @Test
+    fun stickyWorkingClient_promotesWithTtlAndDemotesOnFailure() {
+        val extractor = YouTubeStreamExtractor()
+        val t0 = System.currentTimeMillis()
+        val visionUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2000000"
+
+        // Trip VisionOS breaker first, then real NEWPIPE_WEB playback promotes it & clears breaker
+        extractor.tripVisionOsCircuitBreaker(nowMs = t0, reason = "HTTP 403 @ byte 0")
+        assertTrue(extractor.isVisionOsBlocked(t0 + 1_000L))
+
+        extractor.recordPlaybackSuccess(StreamClientId.NEWPIPE_WEB, visionUrl, nowMs = t0 + 2_000L)
+        assertEquals(StreamClientId.NEWPIPE_WEB, extractor.activeLastWorkingClient(t0 + 3_000L))
+        assertEquals("NewPipeExtractor", extractor.lastWorkingClientLabel)
+        assertFalse(extractor.isVisionOsBlocked(t0 + 3_000L))
+
+        // Stays sticky inside 25m TTL, expires right at TTL boundary
+        assertEquals(
+            StreamClientId.NEWPIPE_WEB,
+            extractor.activeLastWorkingClient(t0 + 2_000L + YouTubeStreamExtractor.STICKY_CLIENT_TTL_MS - 1L)
+        )
+        assertNull(
+            extractor.activeLastWorkingClient(t0 + 2_000L + YouTubeStreamExtractor.STICKY_CLIENT_TTL_MS)
+        )
+
+        // Immediately demoted by blacklistClientForTrack or tripVisionOsCircuitBreaker
+        extractor.recordPlaybackSuccess(StreamClientId.NEWPIPE_WEB, null, nowMs = t0)
+        extractor.blacklistClientForTrack("vid_1", StreamClientId.NEWPIPE_WEB, nowMs = t0 + 500L)
+        assertNull(extractor.activeLastWorkingClient(t0 + 600L))
+
+        extractor.recordPlaybackSuccess(StreamClientId.NEWPIPE_WEB, null, nowMs = t0 + 1_000L)
+        extractor.tripVisionOsCircuitBreaker(nowMs = t0 + 1_500L, reason = "byte-0 403")
+        assertNull(extractor.activeLastWorkingClient(t0 + 1_600L))
+
+        // HiddenWebView is never promoted as sticky lastWorkingClient
+        extractor.recordPlaybackSuccess(StreamClientId.WEBVIEW_INTERCEPT, null, nowMs = t0 + 2_000L)
+        assertNull(extractor.activeLastWorkingClient(t0 + 2_100L))
+    }
+
+    @Test
+    fun deterministicFailureSessionCooldowns_skipDeadClientsAcrossSongs() {
+        val expectedMs = YouTubeStreamExtractor.DETERMINISTIC_FAILURE_COOLDOWN_MS
+        assertEquals(8L * 60L * 1000L, expectedMs)
+
+        // Deterministic errors trigger 8m session cooldown
+        assertEquals(
+            expectedMs,
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.ANDROID_MUSIC,
+                "Player API HTTP 400 (INVALID_ARGUMENT)"
+            )
+        )
+        assertEquals(
+            expectedMs,
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.ANDROID_VR,
+                "LOGIN_REQUIRED: Sign in to confirm you're not a bot"
+            )
+        )
+        assertEquals(
+            expectedMs,
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.WEB_REMIX,
+                "ciphered (6; decipher: ParsingException: Could not parse deobfuscation function)"
+            )
+        )
+        assertEquals(
+            expectedMs,
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.WEBVIEW_INTERCEPT,
+                "aborted(sabr_only) (loaded=true, gv=4, media=true)"
+            )
+        )
+
+        // Transient errors do NOT trigger deterministic session cooldown
+        assertNull(
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.NEWPIPE_WEB,
+                "java.io.IOException: read timed out"
+            )
+        )
+        assertNull(
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.ANDROID_VR,
+                "Player API HTTP 500"
+            )
+        )
+        assertNull(
+            YouTubeStreamExtractor.deterministicCooldownMsForError(
+                StreamClientId.NEWPIPE_WEB,
+                "HTTP 403 Forbidden"
+            )
+        )
+
+        // Session cooldown persists across clearTrackCooldowns and expires after 8m
+        val extractor = YouTubeStreamExtractor()
+        val t0 = 5_000_000L
+        assertNotNull(
+            extractor.recordSessionCooldownIfDeterministic(
+                StreamClientId.ANDROID_MUSIC,
+                "Player API HTTP 400",
+                nowMs = t0
+            )
+        )
+        assertTrue(extractor.isClientOnSessionCooldown(StreamClientId.ANDROID_MUSIC, t0 + 60_000L))
+        extractor.clearTrackCooldowns("songA")
+        assertTrue(extractor.isClientOnSessionCooldown(StreamClientId.ANDROID_MUSIC, t0 + 60_000L))
+        assertTrue(extractor.isClientOnSessionCooldown(StreamClientId.ANDROID_MUSIC, t0 + expectedMs - 1L))
+        assertFalse(extractor.isClientOnSessionCooldown(StreamClientId.ANDROID_MUSIC, t0 + expectedMs))
+    }
+
+    @Test
+    fun resolveTimingSnapshotAndRedundantProbeSkip_formatsBreakdownAndSkipsFreshProbes() {
+        val snap = com.listen.samebeat.data.stream.ResolveTimingSnapshot(
+            totalResolveMs = 1_450L,
+            totalProbeMs = 310L,
+            cacheHit = false,
+            attempts = listOf(
+                com.listen.samebeat.data.stream.ClientAttemptTiming("ANDROID_MUSIC", 0L, 0L, "SKIP(cd)"),
+                com.listen.samebeat.data.stream.ClientAttemptTiming("NewPipeExtractor", 1_450L, 310L, "OK(200)")
+            )
+        )
+        assertEquals(
+            "ANDROID_MUSIC:0ms[SKIP(cd)] -> NewPipeExtractor:1450ms(probe 310ms)[OK(200)]",
+            snap.toClientBreakdownString()
+        )
+        assertTrue(snap.toCompactSummary().contains("resolve=1450ms probe=310ms"))
+
+        val diag = com.listen.samebeat.playback.PlaybackDiagnostics(
+            exoStateLabel = "READY",
+            isPlaying = true,
+            activeClient = "NewPipeExtractor",
+            lastProbeHttpCode = 200,
+            lastResolveMs = 1_450L,
+            lastProbeMs = 310L,
+            clientTimingBreakdown = snap.toClientBreakdownString()
+        )
+        val clipboard = diag.toClipboardSummary()
+        assertTrue(clipboard.contains("Resolve Timing: resolve=1450ms | probe=310ms"))
+        assertTrue(clipboard.contains("Client Timings: ANDROID_MUSIC:0ms[SKIP(cd)] -> NewPipeExtractor:1450ms(probe 310ms)[OK(200)]"))
+
+        // Fresh cache entries (<= 10m) skip redundant probe; stale entries re-probe
+        val now = 2_000_000L
+        assertTrue(YouTubeStreamExtractor.shouldSkipCacheReprobe(now - 60_000L, now))
+        assertTrue(YouTubeStreamExtractor.shouldSkipCacheReprobe(now - YouTubeStreamExtractor.FRESH_CACHE_SKIP_PROBE_MS, now))
+        assertFalse(YouTubeStreamExtractor.shouldSkipCacheReprobe(now - YouTubeStreamExtractor.FRESH_CACHE_SKIP_PROBE_MS - 1L, now))
+        assertFalse(YouTubeStreamExtractor.shouldSkipCacheReprobe(0L, now))
+
+        // Sticky working client skips redundant pre-playback probe when bypassCache=false
+        assertTrue(
+            YouTubeStreamExtractor.shouldSkipPrePlaybackProbe(
+                clientId = StreamClientId.NEWPIPE_WEB,
+                stickyWorkingClient = StreamClientId.NEWPIPE_WEB,
+                bypassCache = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldSkipPrePlaybackProbe(
+                clientId = StreamClientId.NEWPIPE_WEB,
+                stickyWorkingClient = StreamClientId.NEWPIPE_WEB,
+                bypassCache = true
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldSkipPrePlaybackProbe(
+                clientId = StreamClientId.ANDROID_VR,
+                stickyWorkingClient = StreamClientId.NEWPIPE_WEB,
+                bypassCache = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldSkipPrePlaybackProbe(
+                clientId = StreamClientId.WEBVIEW_INTERCEPT,
+                stickyWorkingClient = StreamClientId.WEBVIEW_INTERCEPT,
+                bypassCache = false
+            )
+        )
+    }
+
+    @Test
+    fun preResolvePolicy_runsOnlyWhenCurrentTrackPlayingAndSkipsSameOrAlreadyResolved() {
+        val policy = com.listen.samebeat.playback.PreResolvePolicy
+        assertTrue(
+            policy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = true,
+                isResolvingCurrentTrack = false,
+                currentTrackId = "track_1",
+                nextTrackId = "track_2",
+                alreadyPreResolvedTrackId = null
+            )
+        )
+        assertFalse(
+            policy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = false,
+                isResolvingCurrentTrack = false,
+                currentTrackId = "track_1",
+                nextTrackId = "track_2",
+                alreadyPreResolvedTrackId = null
+            )
+        )
+        assertFalse(
+            policy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = true,
+                isResolvingCurrentTrack = true,
+                currentTrackId = "track_1",
+                nextTrackId = "track_2",
+                alreadyPreResolvedTrackId = null
+            )
+        )
+        assertFalse(
+            policy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = true,
+                isResolvingCurrentTrack = false,
+                currentTrackId = "track_1",
+                nextTrackId = "track_1",
+                alreadyPreResolvedTrackId = null
+            )
+        )
+        assertFalse(
+            policy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = true,
+                isResolvingCurrentTrack = false,
+                currentTrackId = "track_1",
+                nextTrackId = "track_2",
+                alreadyPreResolvedTrackId = "track_2"
+            )
+        )
+        assertFalse(
+            policy.shouldPreResolveNextTrack(
+                isCurrentlyPlaying = true,
+                isResolvingCurrentTrack = false,
+                currentTrackId = "track_1",
+                nextTrackId = "   ",
+                alreadyPreResolvedTrackId = null
+            )
         )
     }
 }
