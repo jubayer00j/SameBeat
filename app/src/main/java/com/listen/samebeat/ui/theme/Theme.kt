@@ -564,21 +564,21 @@ private fun buildTypography(tokens: SameBeatThemeTokens): Typography = Typograph
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
-        color = tokens.primaryText
+        color = Color.Unspecified
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 21.sp,
-        color = tokens.primaryText
+        color = Color.Unspecified
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
         lineHeight = 19.sp,
-        color = tokens.secondaryText
+        color = Color.Unspecified
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -592,7 +592,7 @@ private fun buildTypography(tokens: SameBeatThemeTokens): Typography = Typograph
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 15.sp,
-        color = tokens.secondaryText
+        color = Color.Unspecified
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,

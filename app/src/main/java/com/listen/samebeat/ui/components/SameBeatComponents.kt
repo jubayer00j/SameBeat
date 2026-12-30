@@ -712,6 +712,11 @@ fun AuroraNowPlayingCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(12.dp))
+                    val discoverTextColor = if (themeTokens.isMinimalStyle) {
+                        SameBeatColors.Background
+                    } else {
+                        SameBeatColors.PrimaryText
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -722,7 +727,7 @@ fun AuroraNowPlayingCard(
                     ) {
                         Text(
                             text = "Open Discover",
-                            color = SameBeatColors.PrimaryText,
+                            color = discoverTextColor,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,

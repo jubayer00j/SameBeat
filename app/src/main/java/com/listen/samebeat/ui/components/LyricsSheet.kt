@@ -1199,6 +1199,11 @@ private fun EmptyLyricsPlaceholder(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val pasteTextColor = if (LocalSameBeatTheme.current.isMinimalStyle) {
+                    SameBeatColors.Background
+                } else {
+                    SameBeatColors.PrimaryText
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -1209,7 +1214,7 @@ private fun EmptyLyricsPlaceholder(
                 ) {
                     Text(
                         text = "Paste lyrics",
-                        color = SameBeatColors.PrimaryText,
+                        color = pasteTextColor,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
