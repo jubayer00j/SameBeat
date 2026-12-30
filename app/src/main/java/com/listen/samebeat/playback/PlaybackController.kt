@@ -155,6 +155,8 @@ class PlaybackController(
     private var lastChunkErrorByteOffset: Long? = null
     @Volatile
     private var lastChunkErrorHttpCode: Int? = null
+    @Volatile
+    private var lastChunkErrorCParam: String? = null
     private var lastKnownGoodPositionMs: Long = 0L
     private var lastKnownGoodPositionTrackId: String? = null
     private var lastAutoplaySeedTrackId: String? = null
@@ -247,7 +249,8 @@ class PlaybackController(
     private fun computeResumePositionMs(
         room: RoomState?,
         trackId: String,
-        explicitPosMs: Long = 0L
+        explicitPosMs: Long = 0L,
+        preferRoomTargetWhenPlaying: Boolean = false
     ): Long {
         val knownDur = resolveKnownDurationMs(room)
         val liveExoPos = runCatching { exoPlayer?.currentPosition?.takeIf { it > 0L } }.getOrNull()
@@ -257,7 +260,9 @@ class PlaybackController(
             ?: rememberedPos
             ?: _positionMs.value.coerceAtLeast(0L)
 
-        val chosen = if (room != null && room.isPlaying && (!isRoomAuthority(room) || localPos == 0L)) {
+        val chosen = if (room != null && room.isPlaying &&
+            (!isRoomAuthority(room) || localPos == 0L || preferRoomTargetWhenPlaying || trackReadyWallMs == 0L)
+        ) {
             val roomTarget = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
             if (roomTarget > 0L) roomTarget else localPos
         } else {
@@ -308,10 +313,16 @@ class PlaybackController(
                 trackReadyWallMs = System.currentTimeMillis()
             }
             if (player.isPlaying) {
-                cachedSource?.clientId?.let { streamExtractor.recordPlaybackSuccess(it) }
+                cachedSource?.let { src ->
+                    streamExtractor.recordPlaybackSuccess(src.clientId, src.audioUri.toString())
+                }
                 retryCountForCurrentTrack = 0
                 consecutiveFailedTracks = 0
                 lastPlaybackErrorMsg = null
+                lastChunkErrorMsg = null
+                lastChunkErrorCParam = null
+                lastChunkErrorByteOffset = null
+                lastChunkErrorHttpCode = null
             }
             val knownDur = resolveKnownDurationMs(room)
             if (knownDur > 0L) _durationMs.value = knownDur
@@ -943,6 +954,7 @@ class PlaybackController(
         lastChunkErrorMsg = details.toConciseSummary()
         lastChunkErrorByteOffset = details.byteOffset
         lastChunkErrorHttpCode = details.httpStatusCode
+        lastChunkErrorCParam = details.cParam
         scope.launch {
             publishLiveStateAndDiagnostics()
         }
@@ -950,48 +962,76 @@ class PlaybackController(
 
     /**
      * Automatic silent recovery on HTTP 403 / 410 / 416 / IO timeout / unsupported audio track:
-     * Saves resumePositionMs (respecting synced room position), evicts any partial SimpleCache
-     * entry for the track, invalidates cached URL, excludes failed client (immediately blacklisting
-     * byte-0 / exo==0ms HTTP 403 clients without wasting a same-client retry), and retries seamlessly
-     * through the next fallback client (ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> HiddenWebView)
-     * up to [MAX_SILENT_RETRIES] times without flashing an error banner or stalling in IDLE.
+     * Trips the session-level `c=VISIONOS` circuit breaker on byte-0 HTTP 403, evicts partial
+     * SimpleCache spans (`"${track.id}_a"`), excludes the failing client, suppresses any dead
+     * `IDLE` error state while fallback clients remain, and switches immediately (0ms delay on
+     * byte-0 403/410) preserving `roomSync` target position and `isPlaying`.
      */
     fun onPlayerError(errorInfo: PlaybackErrorInfo) {
         val chunkSummary = lastChunkErrorMsg
         val failedByteOffset = lastChunkErrorByteOffset
+        val failedCParam = lastChunkErrorCParam
         val effectiveHttpStatus = errorInfo.httpStatusCode ?: lastChunkErrorHttpCode
         val combinedMessage = if (!chunkSummary.isNullOrBlank() && !errorInfo.message.contains("chunkErr=")) {
             "${errorInfo.message} ($chunkSummary)"
         } else {
             errorInfo.message
         }
-        lastPlaybackErrorMsg = combinedMessage
         val room = roomSyncRepository.activeRoom.value
         val track = room?.currentTrack ?: _soloState.value.currentTrack
         val failedClient = cachedSource?.clientId
+        val failedUrl = cachedSource?.audioUri?.toString()
         val isHttpAccessDenied = effectiveHttpStatus == 403 || effectiveHttpStatus == 410
-        val isRecoverable = errorInfo.isRecoverableIo || isHttpAccessDenied
+        val isByteZero = failedByteOffset == 0L || errorInfo.savedPositionMs <= 0L
 
         if (track != null) {
             // Evict any partial/corrupt SimpleCache spans (byte-0 or mid-song ~0:32) before retrying
             MediaCacheManager.evictCacheKey(context, "${track.id}_a")
         }
 
-        val allowFreshNewPipeRetry = NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+        val isVisionOs = GoogleVideoChunkHelper.isVisionOsClientParam(failedCParam) ||
+            (!failedUrl.isNullOrBlank() && GoogleVideoChunkHelper.isVisionOsUrl(failedUrl))
+        val willTripVisionOs = isVisionOs && effectiveHttpStatus == 403 && isByteZero
+        val prospectiveExcluded = if (failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
+            failedClientsForCurrentTrack + failedClient
+        } else {
+            failedClientsForCurrentTrack.toSet()
+        }
+
+        val hasRemainingClients = com.listen.samebeat.data.stream.YouTubeStreamExtractor
+            .buildOrderedClientPlan(
+                preferredClient = null,
+                excludedClients = prospectiveExcluded,
+                hasAuthCookies = streamExtractor.hasAuthCookies(),
+                preferAuthenticatedFallback = true,
+                visionOsCircuitOpen = streamExtractor.isVisionOsBlocked() || willTripVisionOs
+            )
+            .isNotEmpty()
+
+        val decision = ByteZeroPlaybackRecoveryPolicy.decide(
             failedClient = failedClient,
-            isHttpAccessDenied = isHttpAccessDenied,
-            alreadyRetriedOnce = newPipeMidSongRetryUsed,
+            failedUrl = failedUrl,
+            failedCParam = failedCParam,
+            effectiveHttpStatus = effectiveHttpStatus,
+            isRecoverableIo = errorInfo.isRecoverableIo,
             savedPositionMs = errorInfo.savedPositionMs,
-            failedByteOffset = failedByteOffset
+            failedByteOffset = failedByteOffset,
+            alreadyRetriedNewPipeMidSong = newPipeMidSongRetryUsed,
+            retryCountSoFar = retryCountForCurrentTrack,
+            maxSilentRetries = MAX_SILENT_RETRIES,
+            hasRemainingFallbackClients = hasRemainingClients
         )
 
+        if (decision.shouldTripVisionOsCircuitBreaker) {
+            streamExtractor.tripVisionOsCircuitBreaker("HTTP 403 @ byte 0 (c=VISIONOS)")
+        }
+
         if (track != null && failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
-            if (allowFreshNewPipeRetry) {
-                // Allow ONE fresh NewPipeExtractor re-resolution ONLY on genuine mid-song chunk 403/410
-                // before excluding or blacklisting NewPipeExtractor for this track.
+            if (decision.shouldAllowFreshSameClientRetry) {
+                // Allow ONE fresh NewPipeExtractor re-resolution ONLY on genuine mid-song non-VISIONOS 403/410
                 newPipeMidSongRetryUsed = true
                 streamExtractor.invalidateCache(track.id)
-            } else {
+            } else if (decision.shouldExcludeFailedClient) {
                 failedClientsForCurrentTrack.add(failedClient)
                 if (isHttpAccessDenied) {
                     streamExtractor.blacklistClientForTrack(track.id, failedClient)
@@ -1003,23 +1043,12 @@ class PlaybackController(
             streamExtractor.invalidateCache(track.id)
         }
 
-        val hasRemainingClients = com.listen.samebeat.data.stream.YouTubeStreamExtractor
-            .buildOrderedClientPlan(
-                preferredClient = null,
-                excludedClients = failedClientsForCurrentTrack,
-                hasAuthCookies = true,
-                preferAuthenticatedFallback = true
-            )
-            .isNotEmpty()
-
-        if (track != null && isRecoverable &&
-            retryCountForCurrentTrack < MAX_SILENT_RETRIES &&
-            (hasRemainingClients || !isHttpAccessDenied)
-        ) {
+        if (track != null && decision.shouldRetrySilently) {
             val resumePositionMs = computeResumePositionMs(
                 room = room,
                 trackId = track.id,
-                explicitPosMs = errorInfo.savedPositionMs
+                explicitPosMs = errorInfo.savedPositionMs,
+                preferRoomTargetWhenPlaying = isByteZero
             )
             recordKnownGoodPosition(track.id, resumePositionMs)
             _positionMs.value = resumePositionMs
@@ -1031,13 +1060,21 @@ class PlaybackController(
                 failedClientsForCurrentTrack.clear()
             }
 
-            // Keep buffering state active synchronously so ExoPlayer IDLE transition never stalls the UI
+            // Suppress stale failed-client diagnostics and dead IDLE state during silent fallback recovery
+            if (decision.suppressDeadErrorState) {
+                cachedSource = null
+                lastPlaybackErrorMsg = null
+            } else {
+                lastPlaybackErrorMsg = combinedMessage
+            }
             isResolvingStream = true
             Log.i(
                 TAG,
                 "[SameBeatPlayback] Silent recovery #$currentRetry/$MAX_SILENT_RETRIES " +
-                    "track=${track.id} http=$effectiveHttpStatus byteOffset=$failedByteOffset " +
-                    "resumePosMs=$resumePositionMs excluded=${failedClientsForCurrentTrack.map { it.label }}"
+                    "track=${track.id} http=$effectiveHttpStatus c=${failedCParam.orEmpty()} " +
+                    "byteOffset=$failedByteOffset visionOsTripped=${decision.shouldTripVisionOsCircuitBreaker} " +
+                    "delayMs=${decision.retryDelayMs} resumePosMs=$resumePositionMs " +
+                    "excluded=${failedClientsForCurrentTrack.map { it.label }} err=$combinedMessage"
             )
             publishLiveStateAndDiagnostics()
 
@@ -1048,8 +1085,9 @@ class PlaybackController(
                     if (gen != activeLoadGeneration) return@launch
                     isResolvingStream = true
                     publishLiveStateAndDiagnostics()
-                    // Fast switch on HTTP 403/410 (150ms), brief backoff on transient IO
-                    delay(if (isHttpAccessDenied) 150L else 300L * currentRetry)
+                    if (decision.retryDelayMs > 0L) {
+                        delay(decision.retryDelayMs)
+                    }
                     if (gen != activeLoadGeneration) return@launch
                     val latestRoom = roomSyncRepository.activeRoom.value
                     val latestTrack = latestRoom?.currentTrack ?: _soloState.value.currentTrack ?: return@launch
@@ -1058,7 +1096,8 @@ class PlaybackController(
                     val latestResumePos = computeResumePositionMs(
                         room = latestRoom,
                         trackId = latestTrack.id,
-                        explicitPosMs = resumePositionMs
+                        explicitPosMs = resumePositionMs,
+                        preferRoomTargetWhenPlaying = isByteZero
                     )
                     val shouldPlayLocally = if (latestRoom != null) {
                         latestRoom.isPlaying && !preferencesRepository.preferences.value.remoteMode && !isLocallyPausedBySleepTimer
@@ -1083,6 +1122,7 @@ class PlaybackController(
             return
         }
 
+        lastPlaybackErrorMsg = combinedMessage
         isResolvingStream = false
         _isBuffering.value = false
         service?.resetPlayerCleanly()
@@ -1666,10 +1706,13 @@ class PlaybackController(
                 lastSelectedAudioMime = null
                 lastPlaybackErrorMsg = null
                 lastChunkErrorMsg = null
+                lastChunkErrorCParam = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
                 streamExtractor.resetDiagnostics()
             } else {
+                cachedSource = null
+                lastChunkErrorCParam = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
             }
@@ -1960,11 +2003,11 @@ class PlaybackController(
 
         val rawState = runCatching { player?.playbackState }.getOrNull()
         val stateLabel = when (rawState) {
-            Player.STATE_IDLE -> "IDLE"
+            Player.STATE_IDLE -> if (isResolvingStream) "RESOLVING" else "IDLE"
             Player.STATE_BUFFERING -> "BUFFERING"
             Player.STATE_READY -> "READY"
             Player.STATE_ENDED -> "ENDED"
-            else -> "DETACHED"
+            else -> if (isResolvingStream) "RESOLVING" else "DETACHED"
         }
         val exoPlaying = runCatching { player?.isPlaying == true }.getOrDefault(false)
         val exoPos = runCatching { player?.currentPosition?.coerceAtLeast(0L) ?: 0L }.getOrDefault(0L)
@@ -2009,7 +2052,7 @@ class PlaybackController(
 
     companion object {
         private const val TAG = "SameBeatPlayback"
-        private const val MAX_SILENT_RETRIES = 4
+        private const val MAX_SILENT_RETRIES = 5
         private const val MAX_CONSECUTIVE_FAILED_TRACKS = 3
         private const val INITIAL_PLAYBACK_GRACE_MS = 5_000L
         private const val DRIFT_RESYNC_COOLDOWN_MS = 8_000L
@@ -2152,8 +2195,8 @@ object AutoSkipPolicy {
  * occurs (e.g. expired/throttled googlevideo chunk at ~0:32) before blacklisting NewPipeExtractor
  * for the current track.
  *
- * Byte-0 / `exo == 0ms` HTTP 403 failures return `false` so PlaybackController immediately blacklists
- * the failing client and switches to the next fallback client instead of looping on byte 0.
+ * Byte-0 / `exo == 0ms` HTTP 403 failures and `c=VISIONOS` streams return `false` so
+ * PlaybackController immediately blacklists the failing client and switches to the next fallback.
  */
 object NewPipeMidSongRetryPolicy {
     fun shouldAllowFreshRetry(
@@ -2161,12 +2204,84 @@ object NewPipeMidSongRetryPolicy {
         isHttpAccessDenied: Boolean,
         alreadyRetriedOnce: Boolean,
         savedPositionMs: Long = 1L,
-        failedByteOffset: Long? = null
+        failedByteOffset: Long? = null,
+        isVisionOs: Boolean = false
     ): Boolean {
+        if (isVisionOs) return false
         val isByteZeroFailure = savedPositionMs <= 0L || failedByteOffset == 0L
         if (isByteZeroFailure) return false
         return failedClient == StreamClientId.NEWPIPE_WEB &&
             isHttpAccessDenied &&
             !alreadyRetriedOnce
+    }
+}
+
+/**
+ * Decision produced by [ByteZeroPlaybackRecoveryPolicy] when ExoPlayer reports a stream failure.
+ */
+data class PlaybackRecoveryDecision(
+    val shouldRetrySilently: Boolean,
+    val shouldTripVisionOsCircuitBreaker: Boolean,
+    val shouldEvictMediaCache: Boolean,
+    val shouldAllowFreshSameClientRetry: Boolean,
+    val shouldExcludeFailedClient: Boolean,
+    val retryDelayMs: Long,
+    val suppressDeadErrorState: Boolean
+)
+
+/**
+ * Pure, unit-testable recovery policy for byte-0 HTTP 403 and mid-stream failures:
+ *  - Trips the session-level `c=VISIONOS` circuit breaker on byte-0 HTTP 403.
+ *  - Switches immediately (`retryDelayMs = 0L`) on byte-0 403/410 while fallback clients remain.
+ *  - Suppresses dead `IDLE` error state whenever a silent fallback retry will run.
+ */
+object ByteZeroPlaybackRecoveryPolicy {
+    fun decide(
+        failedClient: StreamClientId?,
+        failedUrl: String?,
+        failedCParam: String?,
+        effectiveHttpStatus: Int?,
+        isRecoverableIo: Boolean,
+        savedPositionMs: Long,
+        failedByteOffset: Long?,
+        alreadyRetriedNewPipeMidSong: Boolean,
+        retryCountSoFar: Int,
+        maxSilentRetries: Int,
+        hasRemainingFallbackClients: Boolean
+    ): PlaybackRecoveryDecision {
+        val isHttpAccessDenied = effectiveHttpStatus == 403 || effectiveHttpStatus == 410
+        val isByteZero = failedByteOffset == 0L || savedPositionMs <= 0L
+        val isVisionOs = GoogleVideoChunkHelper.isVisionOsClientParam(failedCParam) ||
+            (!failedUrl.isNullOrBlank() && GoogleVideoChunkHelper.isVisionOsUrl(failedUrl))
+        val shouldTripVisionOsCircuitBreaker = isVisionOs && effectiveHttpStatus == 403 && isByteZero
+        val allowFreshNewPipe = !isVisionOs && NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+            failedClient = failedClient,
+            isHttpAccessDenied = isHttpAccessDenied,
+            alreadyRetriedOnce = alreadyRetriedNewPipeMidSong,
+            savedPositionMs = savedPositionMs,
+            failedByteOffset = failedByteOffset,
+            isVisionOs = false
+        )
+        val shouldExcludeFailedClient = failedClient != null &&
+            failedClient != StreamClientId.DIRECT_URL &&
+            !allowFreshNewPipe
+        val isRecoverable = isRecoverableIo || isHttpAccessDenied
+        val canRetry = isRecoverable &&
+            retryCountSoFar < maxSilentRetries &&
+            (hasRemainingFallbackClients || allowFreshNewPipe || !isHttpAccessDenied)
+        val retryDelayMs = when {
+            isHttpAccessDenied && isByteZero -> 0L
+            isHttpAccessDenied -> 150L
+            else -> 300L * (retryCountSoFar + 1)
+        }
+        return PlaybackRecoveryDecision(
+            shouldRetrySilently = canRetry,
+            shouldTripVisionOsCircuitBreaker = shouldTripVisionOsCircuitBreaker,
+            shouldEvictMediaCache = true,
+            shouldAllowFreshSameClientRetry = allowFreshNewPipe,
+            shouldExcludeFailedClient = shouldExcludeFailedClient,
+            retryDelayMs = retryDelayMs,
+            suppressDeadErrorState = canRetry
+        )
     }
 }

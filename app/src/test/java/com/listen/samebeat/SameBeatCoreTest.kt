@@ -226,8 +226,8 @@ class SameBeatCoreTest {
         val defaultPlan = YouTubeStreamExtractor.buildOrderedClientPlan(preferredClient = null)
         assertEquals(
             listOf(
-                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
@@ -3899,13 +3899,13 @@ class SameBeatCoreTest {
         )
         assertEquals(5_000L, YouTubeStreamExtractor.BOT_BLOCK_COOLDOWN_MS)
 
-        // With local cookies (no bot-block yet): ANDROID_MUSIC inserted before WEB_REMIX
+        // With local cookies: always prefer ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR before NEWPIPE_WEB
         assertEquals(
             listOf(
-                StreamClientId.NEWPIPE_WEB,
-                StreamClientId.ANDROID_VR,
                 StreamClientId.ANDROID_MUSIC,
                 StreamClientId.WEB_REMIX,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
@@ -3915,13 +3915,13 @@ class SameBeatCoreTest {
             )
         )
 
-        // On LOGIN_REQUIRED / bot-block with local cookies: authenticated fallbacks jump to front
+        // On LOGIN_REQUIRED / bot-block with local cookies: authenticated fallbacks lead ahead of ANDROID_VR and NEWPIPE_WEB
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_MUSIC,
                 StreamClientId.WEB_REMIX,
-                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
@@ -5323,4 +5323,283 @@ class SameBeatCoreTest {
         assertNull(policy.castVote(closed, "charlie", "opt_0"))
         assertNull(policy.closePoll(closed, requesterUid = "host", hostUid = "host", nowMs = 3_000L))
     }
+
+    @Test
+    fun clientPriority_prefersAuthAndAndroidVrBeforeNewPipeAndNeverPromotesNewPipe() {
+        // Anonymous default: ANDROID_VR -> NEWPIPE_WEB -> WEB_REMIX -> WEBVIEW_INTERCEPT
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = null,
+                hasAuthCookies = false,
+                visionOsCircuitOpen = false
+            )
+        )
+
+        // Anonymous with c=VISIONOS circuit breaker open: demotes NEWPIPE_WEB behind WEB_REMIX too
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = null,
+                hasAuthCookies = false,
+                visionOsCircuitOpen = true
+            )
+        )
+
+        // With cookies: ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> NEWPIPE_WEB -> WEBVIEW_INTERCEPT
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = StreamClientId.NEWPIPE_WEB,
+                hasAuthCookies = true,
+                preferAuthenticatedFallback = false
+            )
+        )
+
+        // preferredClient = NEWPIPE_WEB must NOT jump ahead of ANDROID_VR even when anonymous
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_VR,
+                StreamClientId.NEWPIPE_WEB,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = StreamClientId.NEWPIPE_WEB,
+                hasAuthCookies = false
+            )
+        )
+    }
+
+    @Test
+    fun visionOsRankingAndCircuitBreaker_deprioritizesPotlessAndPersistsAcrossTrackCooldownClear() {
+        val noPotVision = AudioCandidate(
+            url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2000000",
+            mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+            bitrate = 256_000
+        )
+        val withPotVision = AudioCandidate(
+            url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&c=VISIONOS&pot=TOKEN_OK&clen=2000000",
+            mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+            bitrate = 128_000
+        )
+        val androidVrMuxed = AudioCandidate(
+            url = "https://rr2---sn-abc.googlevideo.com/videoplayback?itag=18&c=ANDROID_VR&clen=4000000",
+            mimeType = "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+            bitrate = 500_000,
+            isMuxed = true
+        )
+        val androidVrOpus = AudioCandidate(
+            url = "https://rr2---sn-abc.googlevideo.com/videoplayback?itag=251&c=ANDROID_VR&clen=2000000",
+            mimeType = "audio/webm; codecs=\"opus\"",
+            bitrate = 160_000
+        )
+
+        val ranked = YouTubeStreamExtractor.rankAudioCandidates(
+            candidates = listOf(noPotVision, withPotVision, androidVrMuxed, androidVrOpus),
+            dataSaver = false,
+            excludeVisionOs = false
+        )
+        assertEquals(
+            listOf(androidVrOpus.url, androidVrMuxed.url, withPotVision.url, noPotVision.url),
+            ranked.map { it.url }
+        )
+
+        val filtered = YouTubeStreamExtractor.rankAudioCandidates(
+            candidates = listOf(noPotVision, withPotVision, androidVrOpus),
+            dataSaver = false,
+            excludeVisionOs = true
+        )
+        assertEquals(listOf(androidVrOpus.url), filtered.map { it.url })
+
+        val extractor = YouTubeStreamExtractor()
+        val t0 = 1_000_000L
+        assertFalse(extractor.isVisionOsBlocked(t0))
+
+        // recordPlaybackSuccess ignores NEWPIPE_WEB and c=VISIONOS URLs
+        extractor.recordPlaybackSuccess(StreamClientId.NEWPIPE_WEB, noPotVision.url)
+        extractor.recordPlaybackSuccess(StreamClientId.ANDROID_VR, withPotVision.url)
+
+        // Trip circuit breaker -> stays blocked across clearTrackCooldowns and expires after 25m
+        extractor.tripVisionOsCircuitBreaker(nowMs = t0, reason = "HTTP 403 @ byte 0")
+        assertTrue(extractor.isVisionOsBlocked(t0 + 60_000L))
+        extractor.clearTrackCooldowns("vid_1")
+        assertTrue(extractor.isVisionOsBlocked(t0 + 60_000L))
+        assertTrue(extractor.isVisionOsBlocked(t0 + YouTubeStreamExtractor.VISIONOS_CIRCUIT_BREAKER_MS - 1L))
+        assertFalse(extractor.isVisionOsBlocked(t0 + YouTubeStreamExtractor.VISIONOS_CIRCUIT_BREAKER_MS))
+    }
+
+    @Test
+    fun unifiedProbeAndOpenRequestBuilder_sharesPlaybackHttpClientAndMatchesHeadersAndRanges() {
+        val helper = com.listen.samebeat.playback.GoogleVideoChunkHelper
+        val extractor = YouTubeStreamExtractor()
+        assertTrue(extractor.streamHttpClient === com.listen.samebeat.playback.PlaybackHttpClient.shared)
+
+        val musicUrl = "https://rr2---sn-xyz.googlevideo.com/videoplayback?itag=140&c=ANDROID_MUSIC&clen=3000000"
+        assertEquals(helper.ANDROID_MUSIC_USER_AGENT, helper.resolveMatchingUserAgent(musicUrl, "Mozilla/5.0"))
+
+        val rawHeaders = mapOf(
+            "Cookie" to "SAPISID=secret",
+            "Origin" to "https://music.youtube.com",
+            "Referer" to "https://music.youtube.com/",
+            "Authorization" to "SAPISIDHASH abc",
+            "Range" to "bytes=0-1023"
+        )
+
+        // c=VISIONOS probe mirrors open(): unbounded byte-0 GET (no Range: header, no &range=), stripped web headers
+        val visionUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2463536&range=0-512"
+        val visionProbe = helper.prepareProbeRequest(visionUrl, "Mozilla/5.0", rawHeaders)
+        val visionOpen = helper.prepareStreamRequest(visionUrl, "Mozilla/5.0", rawHeaders, useQueryRange = false)
+        assertEquals(visionOpen.url, visionProbe.url)
+        assertEquals(visionOpen.userAgent, visionProbe.userAgent)
+        assertEquals(visionOpen.headers, visionProbe.headers)
+        assertNull(visionProbe.httpRangeHeader)
+        assertFalse(visionProbe.url.contains("range="))
+        assertFalse(visionProbe.headers.containsKey("Cookie"))
+        assertEquals("identity", visionProbe.headers["Accept-Encoding"])
+        assertEquals("*/*", visionProbe.headers["Accept"])
+        assertTrue(helper.isUnPoTokenedVisionOsUrl(visionUrl))
+        assertFalse(helper.isUnPoTokenedVisionOsUrl("$visionUrl&pot=VALID"))
+
+        // Non-VISIONOS googlevideo probe mirrors open(): uses &range=0-1023 query param with NO Range: header
+        val vrUrl = "https://rr2---sn-xyz.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR&clen=4000000"
+        val vrProbe = helper.prepareProbeRequest(vrUrl, "Mozilla/5.0", rawHeaders)
+        val vrOpenChunk = helper.prepareStreamRequest(
+            vrUrl,
+            "Mozilla/5.0",
+            rawHeaders,
+            useQueryRange = true,
+            rangeStartByte = 0L,
+            rangeEndByte = 1023L
+        )
+        assertEquals(vrOpenChunk, vrProbe)
+        assertTrue(vrProbe.url.contains("range=0-1023"))
+        assertNull(vrProbe.httpRangeHeader)
+        assertFalse(vrProbe.headers.containsKey("Cookie"))
+
+        // WEB_REMIX preserves web headers
+        val remixUrl = "https://rr3---sn-xyz.googlevideo.com/videoplayback?itag=140&c=WEB_REMIX&clen=4000000"
+        val remixProbe = helper.prepareProbeRequest(remixUrl, "Chrome/134", rawHeaders)
+        assertEquals("SAPISID=secret", remixProbe.headers["Cookie"])
+        assertEquals("https://music.youtube.com", remixProbe.headers["Origin"])
+        assertEquals("https://music.youtube.com/", remixProbe.headers["Referer"])
+        assertNull(remixProbe.httpRangeHeader)
+        assertTrue(remixProbe.url.contains("range=0-1023"))
+    }
+
+    @Test
+    fun byteZeroPlaybackRecoveryPolicy_tripsVisionOsBreakerAndSwitchesWithoutDeadIdleState() {
+        val policy = com.listen.samebeat.playback.ByteZeroPlaybackRecoveryPolicy
+        val visionUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=2000000"
+
+        // c=VISIONOS HTTP 403 @ byte 0 with fallback clients remaining
+        val visionByte0 = policy.decide(
+            failedClient = StreamClientId.NEWPIPE_WEB,
+            failedUrl = visionUrl,
+            failedCParam = "VISIONOS",
+            effectiveHttpStatus = 403,
+            isRecoverableIo = true,
+            savedPositionMs = 0L,
+            failedByteOffset = 0L,
+            alreadyRetriedNewPipeMidSong = false,
+            retryCountSoFar = 0,
+            maxSilentRetries = 5,
+            hasRemainingFallbackClients = true
+        )
+        assertTrue(visionByte0.shouldRetrySilently)
+        assertTrue(visionByte0.shouldTripVisionOsCircuitBreaker)
+        assertTrue(visionByte0.shouldEvictMediaCache)
+        assertFalse(visionByte0.shouldAllowFreshSameClientRetry)
+        assertTrue(visionByte0.shouldExcludeFailedClient)
+        assertEquals(0L, visionByte0.retryDelayMs)
+        assertTrue(visionByte0.suppressDeadErrorState)
+
+        // Non-VISIONOS HTTP 403 @ byte 0 switches immediately without tripping VISIONOS breaker
+        val vrByte0 = policy.decide(
+            failedClient = StreamClientId.ANDROID_VR,
+            failedUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR",
+            failedCParam = "ANDROID_VR",
+            effectiveHttpStatus = 403,
+            isRecoverableIo = true,
+            savedPositionMs = 0L,
+            failedByteOffset = 0L,
+            alreadyRetriedNewPipeMidSong = false,
+            retryCountSoFar = 1,
+            maxSilentRetries = 5,
+            hasRemainingFallbackClients = true
+        )
+        assertTrue(vrByte0.shouldRetrySilently)
+        assertFalse(vrByte0.shouldTripVisionOsCircuitBreaker)
+        assertEquals(0L, vrByte0.retryDelayMs)
+        assertTrue(vrByte0.suppressDeadErrorState)
+
+        // No fallback clients left -> surface terminal error cleanly
+        val exhausted = policy.decide(
+            failedClient = StreamClientId.WEBVIEW_INTERCEPT,
+            failedUrl = null,
+            failedCParam = null,
+            effectiveHttpStatus = 403,
+            isRecoverableIo = true,
+            savedPositionMs = 0L,
+            failedByteOffset = 0L,
+            alreadyRetriedNewPipeMidSong = false,
+            retryCountSoFar = 3,
+            maxSilentRetries = 5,
+            hasRemainingFallbackClients = false
+        )
+        assertFalse(exhausted.shouldRetrySilently)
+        assertFalse(exhausted.suppressDeadErrorState)
+
+        // Mid-song 403 on non-VISIONOS NEWPIPE_WEB still gets one fresh retry; c=VISIONOS does NOT
+        val midSongWeb = policy.decide(
+            failedClient = StreamClientId.NEWPIPE_WEB,
+            failedUrl = "https://rr1---sn-xyz.googlevideo.com/videoplayback?itag=140&c=WEB",
+            failedCParam = "WEB",
+            effectiveHttpStatus = 403,
+            isRecoverableIo = true,
+            savedPositionMs = 32_000L,
+            failedByteOffset = 524_288L,
+            alreadyRetriedNewPipeMidSong = false,
+            retryCountSoFar = 0,
+            maxSilentRetries = 5,
+            hasRemainingFallbackClients = true
+        )
+        assertTrue(midSongWeb.shouldAllowFreshSameClientRetry)
+        assertFalse(midSongWeb.shouldExcludeFailedClient)
+        assertEquals(150L, midSongWeb.retryDelayMs)
+
+        val midSongVision = policy.decide(
+            failedClient = StreamClientId.NEWPIPE_WEB,
+            failedUrl = visionUrl,
+            failedCParam = "VISIONOS",
+            effectiveHttpStatus = 403,
+            isRecoverableIo = true,
+            savedPositionMs = 32_000L,
+            failedByteOffset = 524_288L,
+            alreadyRetriedNewPipeMidSong = false,
+            retryCountSoFar = 0,
+            maxSilentRetries = 5,
+            hasRemainingFallbackClients = true
+        )
+        assertFalse(midSongVision.shouldAllowFreshSameClientRetry)
+        assertTrue(midSongVision.shouldExcludeFailedClient)
+        assertFalse(midSongVision.shouldTripVisionOsCircuitBreaker)
+    }
 }
+

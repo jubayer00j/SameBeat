@@ -217,7 +217,6 @@ class SameBeatPlaybackService : MediaSessionService() {
                     "[SameBeatPlayback] onPlayerError code=${error.errorCodeName} http=$httpStatus recoverable=$isRecoverable posMs=$savedPos"
                 )
                 val controller = (application as? SameBeatApp)?.container?.playbackController
-                controller?.onExoPlayerStateChanged()
                 controller?.onPlayerError(
                     PlaybackErrorInfo(
                         errorCode = error.errorCode,
