@@ -1845,7 +1845,7 @@ class OfflineDownloadManager(
             val label = DeviceExportHelper.formatSavedTrackLabel(track)
             val sizeLabel = DownloadStorageHelper.formatBytes(bytesWritten)
             val notif = androidx.core.app.NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
-                .setSmallIcon(com.listen.samebeat.R.drawable.ic_notification_samebeat)
+                .setSmallIcon(com.listen.samebeat.R.drawable.ic_stat_samebeat)
                 .setContentTitle("Saved to device")
                 .setContentText("$label ($sizeLabel)")
                 .setColor(android.graphics.Color.parseColor("#10B981"))

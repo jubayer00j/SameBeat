@@ -489,7 +489,7 @@ class SameBeatPlaybackService : MediaSessionService() {
             }
             val accentColor = if (isJoin) Color.parseColor("#22D3EE") else Color.parseColor("#A78BFA")
             val notif = NotificationCompat.Builder(this, CHANNEL_ROOM_ACTIVITY)
-                .setSmallIcon(R.drawable.ic_notification_samebeat)
+                .setSmallIcon(R.drawable.ic_stat_samebeat)
                 .setContentTitle("Room Activity • ${event.roomCode}")
                 .setContentText(message)
                 .setColor(accentColor)
@@ -601,7 +601,7 @@ class SameBeatPlaybackService : MediaSessionService() {
         val safeArt = cachedArtworkBitmap?.takeUnless { it.isRecycled }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification_samebeat)
+            .setSmallIcon(R.drawable.ic_stat_samebeat)
             .setSubText(roomLabel)
             .setContentTitle(title)
             .setContentText(artist)
