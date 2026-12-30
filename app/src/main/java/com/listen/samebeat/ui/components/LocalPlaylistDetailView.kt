@@ -120,7 +120,7 @@ fun LocalPlaylistDetailView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background),
+            .background(SameBeatColors.BackdropBrush),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -432,7 +432,7 @@ fun LocalPlaylistDetailView(
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             title = { Text("Rename playlist", fontWeight = FontWeight.Bold) },
             text = {
@@ -473,7 +473,7 @@ fun LocalPlaylistDetailView(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             textContentColor = SameBeatColors.SecondaryText,
             title = { Text("Delete playlist?", fontWeight = FontWeight.Bold) },
@@ -615,7 +615,7 @@ fun AddToLocalPlaylistSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText
     ) {
         ForceDarkDialogSystemBars()

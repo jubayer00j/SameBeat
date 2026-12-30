@@ -1057,12 +1057,28 @@ fun FloatingRoomBottomDock(
     }
     val tabHPad = if (visibleTabs.size >= 4) 13.dp else 20.dp
 
+    val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+    val dockShape = RoundedCornerShape(999.dp)
+
     Row(
         modifier = modifier
-            .shadow(18.dp, RoundedCornerShape(999.dp), ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(RoundedCornerShape(999.dp))
-            .background(SameBeatColors.SurfaceCard.copy(alpha = 0.96f))
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+            .shadow(themeTokens.cardShadowDp, dockShape, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(dockShape)
+            .background(themeTokens.dockSurface)
+            .then(
+                if (themeTokens.isGlassStyle && themeTokens.glassSheenBrush != null) {
+                    Modifier.background(themeTokens.glassSheenBrush)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (themeTokens.isGlassStyle && themeTokens.glassSpecularBorderBrush != null) {
+                    Modifier.border(1.dp, themeTokens.glassSpecularBorderBrush, dockShape)
+                } else {
+                    Modifier.border(1.dp, themeTokens.borderSubtle, dockShape)
+                }
+            )
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1073,12 +1089,21 @@ fun FloatingRoomBottomDock(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(
-                        if (active) Brush.horizontalGradient(
-                            listOf(
-                                SameBeatColors.AuroraCyan.copy(alpha = 0.18f),
-                                SameBeatColors.AuroraEmerald.copy(alpha = 0.14f)
+                        when {
+                            !active -> Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                            !themeTokens.enableAuroraGlow -> Brush.horizontalGradient(
+                                listOf(
+                                    themeTokens.accentPrimary.copy(alpha = 0.16f),
+                                    themeTokens.accentPrimary.copy(alpha = 0.16f)
+                                )
                             )
-                        ) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                            else -> Brush.horizontalGradient(
+                                listOf(
+                                    themeTokens.accentPrimary.copy(alpha = 0.18f),
+                                    themeTokens.accentSecondary.copy(alpha = 0.14f)
+                                )
+                            )
+                        }
                     )
                     .clickable { onSelectTab(tab) }
                     .padding(horizontal = tabHPad, vertical = 6.dp),
@@ -1087,13 +1112,13 @@ fun FloatingRoomBottomDock(
                 Icon(
                     imageVector = tab.icon,
                     contentDescription = tab.label,
-                    tint = if (active) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    tint = if (active) themeTokens.accentPrimary else themeTokens.secondaryText,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tab.label,
-                    color = if (active) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    color = if (active) themeTokens.accentPrimary else themeTokens.secondaryText,
                     fontSize = 11.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,

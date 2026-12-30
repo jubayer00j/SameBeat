@@ -118,7 +118,7 @@ fun ArtistChannelScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .background(SameBeatColors.BackdropBrush)
     ) {
         when {
             uiState.isLoading && uiState.details == null -> {
@@ -603,7 +603,7 @@ fun ArtistChannelScreen(
             ModalBottomSheet(
                 onDismissRequest = { optionsTrack = null },
                 sheetState = sheetState,
-                containerColor = SameBeatColors.SurfaceCard,
+                containerColor = SameBeatColors.SheetSurface,
                 contentColor = SameBeatColors.PrimaryText
             ) {
                 ForceDarkDialogSystemBars()

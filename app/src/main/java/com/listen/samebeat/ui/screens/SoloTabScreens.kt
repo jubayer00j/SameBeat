@@ -298,7 +298,7 @@ fun SoloMainShellScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .background(SameBeatColors.BackdropBrush)
     ) {
         // Main Tab Content
         when {
@@ -550,7 +550,7 @@ fun SoloMainShellScreen(
             ModalBottomSheet(
                 onDismissRequest = { optionsTrack = null },
                 sheetState = sheetState,
-                containerColor = SameBeatColors.SurfaceCard,
+                containerColor = SameBeatColors.SheetSurface,
                 contentColor = SameBeatColors.PrimaryText
             ) {
                 ForceDarkDialogSystemBars()
@@ -2126,10 +2126,17 @@ private fun SoloLibraryTab(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
+                                    val libMenuTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
                                     androidx.compose.material3.DropdownMenu(
                                         expanded = menuExpanded,
                                         onDismissRequest = { menuExpanded = false },
-                                        modifier = Modifier.background(SameBeatColors.ElevatedSurface)
+                                        modifier = Modifier
+                                            .background(libMenuTokens.menuSurface)
+                                            .border(
+                                                1.dp,
+                                                if (libMenuTokens.isGlassStyle) libMenuTokens.borderHighlight else libMenuTokens.borderSubtle,
+                                                RoundedCornerShape(8.dp)
+                                            )
                                     ) {
                                         androidx.compose.material3.DropdownMenuItem(
                                             text = { Text("Rename", color = SameBeatColors.PrimaryText) },
@@ -2515,7 +2522,7 @@ private fun SoloLibraryTab(
 
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { if (!isCreating) showCreatePlaylistDialog = false },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             title = {
                 Text(
@@ -2684,7 +2691,7 @@ private fun SoloLibraryTab(
     renamingPlaylist?.let { target ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { renamingPlaylist = null },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             title = { Text("Rename playlist", fontWeight = FontWeight.Bold) },
             text = {
@@ -2728,7 +2735,7 @@ private fun SoloLibraryTab(
         )
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pendingDeleteDownload = null },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             textContentColor = SameBeatColors.SecondaryText,
             title = {

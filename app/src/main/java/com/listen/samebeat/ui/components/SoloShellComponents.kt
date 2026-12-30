@@ -70,6 +70,7 @@ import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.listen.samebeat.data.model.Track
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -82,8 +83,8 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 }
 
 /**
- * Midnight Aurora 4-tab floating bottom dock for the Solo-First shell.
- * Displays a live emerald indicator badge on the Rooms tab whenever inside an active room.
+ * 4-tab floating bottom dock for the Solo-First shell, adapting to the active UI style
+ * (Midnight Aurora / Liquid Glass / Minimal Pro).
  */
 @Composable
 fun MainFloatingBottomDock(
@@ -92,14 +93,29 @@ fun MainFloatingBottomDock(
     onSelectTab: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val themeTokens = LocalSameBeatTheme.current
+    val dockShape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .shadow(18.dp, RoundedCornerShape(999.dp))
-            .clip(RoundedCornerShape(999.dp))
-            .background(SameBeatColors.SurfaceCard.copy(alpha = 0.96f))
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+            .shadow(themeTokens.cardShadowDp, dockShape)
+            .clip(dockShape)
+            .background(themeTokens.dockSurface)
+            .then(
+                if (themeTokens.isGlassStyle && themeTokens.glassSheenBrush != null) {
+                    Modifier.background(themeTokens.glassSheenBrush)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (themeTokens.isGlassStyle && themeTokens.glassSpecularBorderBrush != null) {
+                    Modifier.border(1.dp, themeTokens.glassSpecularBorderBrush, dockShape)
+                } else {
+                    Modifier.border(1.dp, themeTokens.borderSubtle, dockShape)
+                }
+            )
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
@@ -110,7 +126,10 @@ fun MainFloatingBottomDock(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (selected) Color(0x1A22D3EE) else Color.Transparent)
+                    .background(
+                        if (selected) themeTokens.accentPrimary.copy(alpha = if (themeTokens.isGlassStyle) 0.20f else 0.14f)
+                        else Color.Transparent
+                    )
                     .clickable { onSelectTab(tab) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -120,7 +139,7 @@ fun MainFloatingBottomDock(
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
-                        tint = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                        tint = if (selected) themeTokens.accentPrimary else themeTokens.secondaryText,
                         modifier = Modifier.size(21.dp)
                     )
                     if (tab == MainTab.ROOMS && hasActiveRoom) {
@@ -129,15 +148,15 @@ fun MainFloatingBottomDock(
                                 .align(Alignment.TopEnd)
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(SameBeatColors.AuroraEmerald)
-                                .border(1.dp, SameBeatColors.SurfaceCard, CircleShape)
+                                .background(themeTokens.accentSecondary)
+                                .border(1.dp, themeTokens.surfaceCard, CircleShape)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tab.label,
-                    color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    color = if (selected) themeTokens.accentPrimary else themeTokens.secondaryText,
                     fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -150,8 +169,8 @@ fun MainFloatingBottomDock(
 }
 
 /**
- * Sleek Midnight Aurora persistent mini-player floating directly above the bottom dock
- * whenever a track is loaded (solo or in a room).
+ * Persistent mini-player floating directly above the bottom dock whenever a track is loaded.
+ * Adapts border animation and surface materials to Midnight Aurora, Liquid Glass, and Minimal Pro.
  */
 @Composable
 fun PersistentMiniPlayerBar(
@@ -171,6 +190,7 @@ fun PersistentMiniPlayerBar(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val themeTokens = LocalSameBeatTheme.current
     val effectiveDuration = durationMs.takeIf { it > 0L } ?: track.durationMs
     val progress = if (effectiveDuration > 0L) {
         (positionMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
@@ -186,10 +206,14 @@ fun PersistentMiniPlayerBar(
         }.getOrDefault(false)
     }
 
-    var rawAccent by remember(track.thumbUrl) { mutableStateOf(SameBeatColors.AuroraCyan) }
-    LaunchedEffect(track.thumbUrl) {
+    var rawAccent by remember(track.thumbUrl, themeTokens.style) { mutableStateOf(themeTokens.accentPrimary) }
+    LaunchedEffect(track.thumbUrl, themeTokens.style) {
+        if (!themeTokens.enableAuroraGlow) {
+            rawAccent = themeTokens.accentPrimary
+            return@LaunchedEffect
+        }
         val url = track.thumbUrl.takeIf { it.isNotBlank() } ?: run {
-            rawAccent = SameBeatColors.AuroraCyan
+            rawAccent = themeTokens.accentPrimary
             return@LaunchedEffect
         }
         val extracted = withContext(Dispatchers.IO) {
@@ -213,7 +237,7 @@ fun PersistentMiniPlayerBar(
                 Color(ColorUtils.HSLToColor(hsl))
             }.getOrNull()
         }
-        rawAccent = extracted ?: SameBeatColors.AuroraCyan
+        rawAccent = extracted ?: themeTokens.accentPrimary
     }
     val paletteAccent by animateColorAsState(
         targetValue = rawAccent,
@@ -221,7 +245,7 @@ fun PersistentMiniPlayerBar(
         label = "miniPlayerBorderAccent"
     )
 
-    val shouldAnimateBorder = isPlaying && !isBuffering && !reducedMotion
+    val shouldAnimateBorder = themeTokens.enableAnimatedBorder && isPlaying && !isBuffering && !reducedMotion
     val beamAngleState = if (shouldAnimateBorder) {
         val transition = rememberInfiniteTransition(label = "miniPlayerBorderBeam")
         transition.animateFloat(
@@ -236,12 +260,16 @@ fun PersistentMiniPlayerBar(
     } else null
 
     val cornerShape = RoundedCornerShape(20.dp)
-    val baseBorderArgb = SameBeatColors.BorderSubtle.toArgb()
-    val staticHighlightArgb = if (!activeRoomCode.isNullOrBlank()) {
-        SameBeatColors.AuroraEmerald.copy(alpha = 0.42f).toArgb()
-    } else {
-        paletteAccent.copy(alpha = 0.28f).toArgb()
+    val baseBorderArgb = themeTokens.borderSubtle.toArgb()
+    val staticHighlightArgb = when {
+        !themeTokens.enableAuroraGlow -> themeTokens.borderSubtle.toArgb()
+        !activeRoomCode.isNullOrBlank() -> themeTokens.accentSecondary.copy(alpha = 0.42f).toArgb()
+        else -> paletteAccent.copy(alpha = 0.28f).toArgb()
     }
+    val primaryBeamArgb = themeTokens.accentPrimary.toArgb()
+    val secondaryBeamArgb = themeTokens.accentSecondary.toArgb()
+    val tertiaryBeamArgb = themeTokens.accentTertiary.toArgb()
+    val transparentBaseArgb = ColorUtils.setAlphaComponent(baseBorderArgb, 0)
     val shaderMatrix = remember { Matrix() }
     val strokeRect = remember { RectF() }
     val basePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
@@ -249,15 +277,24 @@ fun PersistentMiniPlayerBar(
     val cachedShaderRef = remember { arrayOfNulls<Shader>(1) }
     val cachedSizeRef = remember { FloatArray(2) { -1f } }
     val cachedAccentRef = remember { intArrayOf(0) }
+    val cachedStyleRef = remember { intArrayOf(-1) }
     val accentArgb = paletteAccent.toArgb()
+    val styleOrdinal = themeTokens.style.ordinal
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .shadow(16.dp, cornerShape)
+            .shadow(themeTokens.cardShadowDp, cornerShape)
             .clip(cornerShape)
-            .background(SameBeatColors.SurfaceCard.copy(alpha = 0.97f))
+            .background(themeTokens.miniPlayerSurface)
+            .then(
+                if (themeTokens.isGlassStyle && themeTokens.glassSheenBrush != null) {
+                    Modifier.background(themeTokens.glassSheenBrush)
+                } else {
+                    Modifier
+                }
+            )
             .drawWithContent {
                 drawContent()
                 val strokePx = if (shouldAnimateBorder) 1.75.dp.toPx() else 1.15.dp.toPx()
@@ -278,24 +315,26 @@ fun PersistentMiniPlayerBar(
                         if (cachedShaderRef[0] == null ||
                             cachedSizeRef[0] != size.width ||
                             cachedSizeRef[1] != size.height ||
-                            cachedAccentRef[0] != accentArgb
+                            cachedAccentRef[0] != accentArgb ||
+                            cachedStyleRef[0] != styleOrdinal
                         ) {
                             cachedSizeRef[0] = size.width
                             cachedSizeRef[1] = size.height
                             cachedAccentRef[0] = accentArgb
+                            cachedStyleRef[0] = styleOrdinal
                             val blendedAccent = ColorUtils.setAlphaComponent(accentArgb, 235)
                             cachedShaderRef[0] = SweepGradient(
                                 cx,
                                 cy,
                                 intArrayOf(
-                                    0x001F242E,
-                                    0x001F242E,
+                                    transparentBaseArgb,
+                                    transparentBaseArgb,
                                     ColorUtils.setAlphaComponent(accentArgb, 85),
                                     blendedAccent,
-                                    0xFF22D3EE.toInt(),
-                                    0xFF10B981.toInt(),
-                                    0xFFA78BFA.toInt(),
-                                    0x001F242E
+                                    primaryBeamArgb,
+                                    secondaryBeamArgb,
+                                    tertiaryBeamArgb,
+                                    transparentBaseArgb
                                 ),
                                 floatArrayOf(0f, 0.42f, 0.54f, 0.65f, 0.76f, 0.85f, 0.93f, 1f)
                             )
@@ -308,7 +347,7 @@ fun PersistentMiniPlayerBar(
                             beamPaint.shader = shader
                             nc.drawRoundRect(strokeRect, cornerPx, cornerPx, beamPaint)
                         }
-                    } else {
+                    } else if (themeTokens.enableAuroraGlow) {
                         basePaint.strokeWidth = 1.dp.toPx()
                         basePaint.color = staticHighlightArgb
                         nc.drawRoundRect(strokeRect, cornerPx, cornerPx, basePaint)

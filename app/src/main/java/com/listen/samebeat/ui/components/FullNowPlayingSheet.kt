@@ -148,7 +148,7 @@ fun FullNowPlayingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .background(SameBeatColors.BackdropBrush)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -623,10 +623,17 @@ private fun SoloQueueRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
+            val queueMenuTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(SameBeatColors.ElevatedSurface)
+                modifier = Modifier
+                    .background(queueMenuTokens.menuSurface)
+                    .border(
+                        1.dp,
+                        if (queueMenuTokens.isGlassStyle) queueMenuTokens.borderHighlight else queueMenuTokens.borderSubtle,
+                        RoundedCornerShape(8.dp)
+                    )
             ) {
                 DropdownMenuItem(
                     text = { Text("Play now", color = SameBeatColors.PrimaryText) },
@@ -726,10 +733,17 @@ fun NowPlayingOverflowMenuButton(
                 modifier = Modifier.size(21.dp)
             )
         }
+        val overflowMenuTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.background(SameBeatColors.ElevatedSurface)
+            modifier = Modifier
+                .background(overflowMenuTokens.menuSurface)
+                .border(
+                    1.dp,
+                    if (overflowMenuTokens.isGlassStyle) overflowMenuTokens.borderHighlight else overflowMenuTokens.borderSubtle,
+                    RoundedCornerShape(8.dp)
+                )
         ) {
             DropdownMenuItem(
                 text = { Text("Equalizer", color = SameBeatColors.AuroraLavender) },

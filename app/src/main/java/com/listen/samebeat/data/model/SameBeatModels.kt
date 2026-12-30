@@ -812,8 +812,39 @@ data class UserPreferences(
     val smartDownloadsEnabled: Boolean = false,
     val smartDownloadBudgetMb: Int = 500,
     val defaultLyricsProvider: String = "AUTO",
-    val karaokeSweepEnabled: Boolean = true
+    val karaokeSweepEnabled: Boolean = true,
+    val uiStyle: SameBeatUiStyle = SameBeatUiStyle.MIDNIGHT_AURORA
 )
+
+enum class SameBeatUiStyle(
+    val id: String,
+    val displayName: String,
+    val subtitle: String
+) {
+    MIDNIGHT_AURORA(
+        id = "MIDNIGHT_AURORA",
+        displayName = "Midnight Aurora",
+        subtitle = "OLED black with cyan & emerald aurora glow"
+    ),
+    LIQUID_GLASS(
+        id = "LIQUID_GLASS",
+        displayName = "Liquid Glass",
+        subtitle = "Translucent frosted glass & specular highlights"
+    ),
+    MINIMAL_PRO(
+        id = "MINIMAL_PRO",
+        displayName = "Minimal Pro",
+        subtitle = "Flat charcoal, crisp contrast, zero glow"
+    );
+
+    companion object {
+        fun fromId(raw: String?): SameBeatUiStyle {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true) }
+                ?: MIDNIGHT_AURORA
+        }
+    }
+}
 
 object LyricsFontScaleUtils {
     const val MIN_SCALE = 0.85f

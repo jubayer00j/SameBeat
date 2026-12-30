@@ -184,7 +184,7 @@ fun LyricsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText,
         dragHandle = {
             Box(

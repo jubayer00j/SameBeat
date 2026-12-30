@@ -625,7 +625,7 @@ fun RoomChatView(
         ModalBottomSheet(
             onDismissRequest = { actionTargetMessage = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.SheetSurface,
             dragHandle = null
         ) {
             ForceDarkDialogSystemBars()
@@ -1299,20 +1299,37 @@ private fun GroupedChatBubbleItem(
                             }
                         }
                     } else {
+                        val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
                         val bubbleBgModifier = if (isOwn) {
                             Modifier
                                 .clip(bubbleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF0A242B), Color(0xFF0E2F36))
-                                    )
+                                .background(themeTokens.ownChatBubbleBrush)
+                                .then(
+                                    if (themeTokens.isGlassStyle && themeTokens.glassSheenBrush != null) {
+                                        Modifier.background(themeTokens.glassSheenBrush)
+                                    } else {
+                                        Modifier
+                                    }
                                 )
-                                .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.35f), bubbleShape)
+                                .border(1.dp, themeTokens.ownChatBubbleBorder, bubbleShape)
                         } else {
                             Modifier
                                 .clip(bubbleShape)
-                                .background(SameBeatColors.SurfaceCard)
-                                .border(1.dp, SameBeatColors.BorderSubtle, bubbleShape)
+                                .background(themeTokens.otherChatBubbleBg)
+                                .then(
+                                    if (themeTokens.isGlassStyle && themeTokens.glassSheenBrush != null) {
+                                        Modifier.background(themeTokens.glassSheenBrush)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(
+                                    if (themeTokens.isGlassStyle && themeTokens.glassSpecularBorderBrush != null) {
+                                        Modifier.border(1.dp, themeTokens.glassSpecularBorderBrush, bubbleShape)
+                                    } else {
+                                        Modifier.border(1.dp, themeTokens.otherChatBubbleBorder, bubbleShape)
+                                    }
+                                )
                         }
 
                         val (fontSizeSp, lineHeightSp, padH, padV) = when (emojiSize) {
@@ -1993,7 +2010,7 @@ private fun ShareTrackToChatSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.SheetSurface,
         dragHandle = null
     ) {
         ForceDarkDialogSystemBars()

@@ -98,7 +98,7 @@ fun PlaylistDetailView(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .background(SameBeatColors.BackdropBrush)
             .navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 148.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)

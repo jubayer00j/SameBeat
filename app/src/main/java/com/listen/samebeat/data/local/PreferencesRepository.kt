@@ -91,7 +91,10 @@ class PreferencesRepository(context: Context) {
         smartDownloadsEnabled = prefs.getBoolean(KEY_SMART_DOWNLOADS, false),
         smartDownloadBudgetMb = prefs.getInt(KEY_SMART_DOWNLOAD_BUDGET_MB, 500).coerceIn(100, 4000),
         defaultLyricsProvider = prefs.getString(KEY_DEFAULT_LYRICS_PROVIDER, "AUTO") ?: "AUTO",
-        karaokeSweepEnabled = prefs.getBoolean(KEY_KARAOKE_SWEEP_ENABLED, true)
+        karaokeSweepEnabled = prefs.getBoolean(KEY_KARAOKE_SWEEP_ENABLED, true),
+        uiStyle = com.listen.samebeat.data.model.SameBeatUiStyle.fromId(
+            prefs.getString(KEY_UI_STYLE, com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA.id)
+        )
     )
 
     fun update(transform: (UserPreferences) -> UserPreferences) {
@@ -131,6 +134,7 @@ class PreferencesRepository(context: Context) {
             .putInt(KEY_SMART_DOWNLOAD_BUDGET_MB, updated.smartDownloadBudgetMb)
             .putString(KEY_DEFAULT_LYRICS_PROVIDER, updated.defaultLyricsProvider)
             .putBoolean(KEY_KARAOKE_SWEEP_ENABLED, updated.karaokeSweepEnabled)
+            .putString(KEY_UI_STYLE, updated.uiStyle.id)
             .apply()
         _preferences.value = updated
     }
@@ -179,9 +183,11 @@ class PreferencesRepository(context: Context) {
         private const val KEY_SMART_DOWNLOAD_BUDGET_MB = "smart_download_budget_mb"
         private const val KEY_DEFAULT_LYRICS_PROVIDER = "default_lyrics_provider"
         private const val KEY_KARAOKE_SWEEP_ENABLED = "karaoke_sweep_enabled"
+        private const val KEY_UI_STYLE = "ui_style"
         private const val KEY_ROMANIZED_TRACK_IDS = "romanized_track_ids"
         private const val KEY_YTM_BANNER_DISMISSED_AT = "ytm_banner_dismissed_at_ms"
         private const val KEY_LAST_SEEN_NOTIFICATION_TOP_ID = "last_seen_notification_top_id"
+        private const val KEY_CACHED_SUBSCRIBED_ARTISTS = "cached_subscribed_artists_json"
     }
 
     /** Persisted ID of the top notification the user saw when they last opened the panel. */
@@ -219,6 +225,45 @@ class PreferencesRepository(context: Context) {
         }
         prefs.edit().putStringSet(key, capped).apply()
         return capped
+    }
+
+    fun loadCachedSubscribedArtists(): List<com.listen.samebeat.data.model.SimilarArtistItem> {
+        val raw = prefs.getString(KEY_CACHED_SUBSCRIBED_ARTISTS, null)?.takeIf { it.isNotBlank() }
+            ?: return emptyList()
+        return runCatching {
+            val arr = com.google.gson.JsonParser.parseString(raw).asJsonArray
+            arr.mapNotNull { el ->
+                val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                val channelId = obj.get("channelId")?.asString?.trim().orEmpty()
+                val name = obj.get("name")?.asString?.trim().orEmpty()
+                if (channelId.isBlank() || name.isBlank()) return@mapNotNull null
+                com.listen.samebeat.data.model.SimilarArtistItem(
+                    channelId = channelId,
+                    name = name,
+                    subscriberText = obj.get("subscriberText")?.asString.orEmpty(),
+                    thumbUrl = obj.get("thumbUrl")?.asString.orEmpty()
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCachedSubscribedArtists(artists: List<com.listen.samebeat.data.model.SimilarArtistItem>) {
+        if (artists.isEmpty()) {
+            prefs.edit().remove(KEY_CACHED_SUBSCRIBED_ARTISTS).apply()
+            return
+        }
+        runCatching {
+            val arr = com.google.gson.JsonArray()
+            artists.take(1500).forEach { artist ->
+                arr.add(com.google.gson.JsonObject().apply {
+                    addProperty("channelId", artist.channelId)
+                    addProperty("name", artist.name)
+                    addProperty("subscriberText", artist.subscriberText)
+                    addProperty("thumbUrl", artist.thumbUrl)
+                })
+            }
+            prefs.edit().putString(KEY_CACHED_SUBSCRIBED_ARTISTS, arr.toString()).apply()
+        }
     }
 }
 

@@ -66,7 +66,7 @@ fun AuthModalSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText
     ) {
         com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()

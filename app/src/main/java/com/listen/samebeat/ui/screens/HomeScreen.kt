@@ -148,7 +148,7 @@ fun HomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .background(SameBeatColors.BackdropBrush)
     ) {
         LazyColumn(
             modifier = Modifier
@@ -558,7 +558,7 @@ fun HomeScreen(
         }
         AlertDialog(
             onDismissRequest = { roomPendingDelete = null },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             title = {
                 com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
                 Text(
@@ -649,7 +649,7 @@ private fun RoomPasswordDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.DialogSurface,
         title = {
             com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -754,7 +754,7 @@ private fun ChooseUsernameDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.DialogSurface,
         title = {
             com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
             Text(
@@ -923,7 +923,7 @@ private fun RoomDefaultsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText
     ) {
         com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()

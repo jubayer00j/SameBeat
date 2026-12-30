@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -95,13 +96,18 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.listen.samebeat.data.model.HostSettings
 import com.listen.samebeat.data.model.RoomState
+import com.listen.samebeat.data.model.SameBeatUiStyle
 import com.listen.samebeat.data.model.UserPreferences
 import com.listen.samebeat.data.model.UserProfile
 import com.listen.samebeat.data.model.YtMusicStatus
 import com.listen.samebeat.playback.PlaybackDiagnostics
 import com.listen.samebeat.ui.components.MemberAvatar
 import com.listen.samebeat.ui.components.formatTimeMs
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.SameBeatThemeTokens
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
 import kotlin.math.roundToInt
 
 @Composable
@@ -140,6 +146,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val themeTokens = LocalSameBeatTheme.current
     val usernameFocusRequester = remember { FocusRequester() }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
@@ -178,7 +185,7 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .sameBeatAppBackdrop(themeTokens)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -542,6 +549,115 @@ fun SettingsScreen(
                                 Text("Connect", color = SameBeatColors.AuroraCyan, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
+                    }
+                }
+            }
+
+            // Appearance (Switchable 3-Style UI Theme)
+            item {
+                SettingsSectionCard(
+                    title = "Appearance",
+                    icon = Icons.Rounded.Palette,
+                    badge = preferences.uiStyle.displayName
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Choose how cards, sheets, chat bubbles, and controls look across the app.",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.sp,
+                            lineHeight = 16.5.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SameBeatUiStyle.entries.forEach { style ->
+                                val selected = preferences.uiStyle == style
+                                val previewTokens = SameBeatThemeTokens.forStyle(style)
+                                val chipShape = RoundedCornerShape(14.dp)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(chipShape)
+                                        .background(
+                                            if (selected) SameBeatColors.AuroraCyan.copy(alpha = 0.14f)
+                                            else SameBeatColors.ElevatedSurface
+                                        )
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                            shape = chipShape
+                                        )
+                                        .clickable {
+                                            onUpdatePreferences { it.copy(uiStyle = style) }
+                                        }
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    // Miniature theme preview swatch
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(previewTokens.backdropBrush)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (previewTokens.isGlassStyle) previewTokens.borderHighlight else previewTokens.borderSubtle,
+                                                shape = RoundedCornerShape(9.dp)
+                                            )
+                                            .padding(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(16.dp)
+                                                .align(Alignment.TopStart)
+                                                .sameBeatCardSurface(RoundedCornerShape(5.dp), previewTokens)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.62f)
+                                                .height(5.dp)
+                                                .align(Alignment.BottomStart)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(previewTokens.auroraGradient)
+                                        )
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .clip(CircleShape)
+                                                    .background(SameBeatColors.AuroraCyan),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = SameBeatColors.Background,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = style.displayName,
+                                        color = if (selected) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = preferences.uiStyle.subtitle,
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 11.5.sp,
+                            maxLines = 2
+                        )
                     }
                 }
             }
@@ -1133,7 +1249,7 @@ fun SettingsScreen(
                 SettingsSectionCard(
                     title = "About",
                     icon = Icons.Rounded.Info,
-                    badge = "v${com.listen.samebeat.BuildConfig.VERSION_NAME} (b${com.listen.samebeat.BuildConfig.VERSION_CODE})"
+                    badge = "v${com.listen.samebeat.BuildConfig.VERSION_NAME}"
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
@@ -1232,7 +1348,7 @@ fun SettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { showClearDownloadsConfirm = false },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             textContentColor = SameBeatColors.SecondaryText,
             title = { Text("Clear all downloads?", fontWeight = FontWeight.Bold) },
@@ -1274,7 +1390,7 @@ fun SettingsScreen(
         val languages = listOf("English", "Bengali (বাংলা)", "Hindi (हिन्दी)", "Spanish", "Japanese")
         AlertDialog(
             onDismissRequest = { showLanguagePicker = false },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             title = {
                 com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
                 Text("App Language", color = SameBeatColors.PrimaryText)
@@ -1327,12 +1443,11 @@ private fun SettingsSectionCard(
     badge: String? = null,
     content: @Composable () -> Unit
 ) {
+    val themeTokens = LocalSameBeatTheme.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(18.dp))
+            .sameBeatCardSurface(RoundedCornerShape(18.dp), themeTokens)
             .padding(horizontal = 15.dp, vertical = 14.dp)
     ) {
         Row(
@@ -1584,7 +1699,7 @@ private fun DownloadsAndStorageBottomSheet(
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SameBeatColors.SurfaceCard,
+        containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText
     ) {
         com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()

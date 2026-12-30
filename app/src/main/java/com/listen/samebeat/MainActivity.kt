@@ -55,6 +55,7 @@ import com.listen.samebeat.ui.screens.SettingsScreen
 import com.listen.samebeat.ui.screens.YouTubeMusicConnectorScreen
 import com.listen.samebeat.ui.theme.SameBeatColors
 import com.listen.samebeat.ui.theme.SameBeatTheme
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -86,7 +87,8 @@ class MainActivity : ComponentActivity() {
                 enforceDarkSystemBars(view)
             }
 
-            SameBeatTheme {
+            val preferences by viewModel.preferences.collectAsState()
+            SameBeatTheme(uiStyle = preferences.uiStyle) {
                 val navController = rememberNavController()
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -97,7 +99,6 @@ class MainActivity : ComponentActivity() {
                 val usernameError by viewModel.usernameError.collectAsState()
                 val isClaimingUsername by viewModel.isClaimingUsername.collectAsState()
                 val showInitialUsernamePrompt by viewModel.showInitialUsernamePrompt.collectAsState()
-                val preferences by viewModel.preferences.collectAsState()
                 val ytMusicStatus by viewModel.ytMusicStatus.collectAsState()
                 val ytMusicError by viewModel.ytMusicError.collectAsState()
                 val isSyncingYtm by viewModel.isSyncingYtm.collectAsState()
@@ -171,14 +172,26 @@ class MainActivity : ComponentActivity() {
                 val storageSummary by viewModel.storageSummary.collectAsState()
                 var showLeaveRoomChoiceDialog by remember { mutableStateOf(false) }
                 var pendingSaveToDeviceTrack by remember { mutableStateOf<com.listen.samebeat.data.model.Track?>(null) }
+                val hapticFeedbackTick by viewModel.hapticFeedbackTick.collectAsState()
+                LaunchedEffect(hapticFeedbackTick) {
+                    if (hapticFeedbackTick > 0L) {
+                        runCatching {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        }
+                    }
+                }
                 val saveToDeviceLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                     contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
                 ) { result ->
                     val targetTrack = pendingSaveToDeviceTrack
                     pendingSaveToDeviceTrack = null
                     val uri = result.data?.data
-                    if (result.resultCode == android.app.Activity.RESULT_OK && targetTrack != null && uri != null) {
-                        viewModel.exportTrackToDeviceUri(targetTrack, uri)
+                    if (result.resultCode == android.app.Activity.RESULT_OK && targetTrack != null) {
+                        if (uri != null) {
+                            viewModel.exportTrackToDeviceUri(targetTrack, uri)
+                        } else {
+                            viewModel.showMessage("Couldn't save \"${targetTrack.title}\": Invalid destination")
+                        }
                     }
                 }
                 val launchSaveToDevice: (com.listen.samebeat.data.model.Track) -> Unit = { track ->
@@ -246,11 +259,16 @@ class MainActivity : ComponentActivity() {
                             onRelaunchInstaller = viewModel::relaunchUpdateInstaller
                         )
                     } else {
+                    val activeThemeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
                     Scaffold(
-                        containerColor = SameBeatColors.Background,
+                        containerColor = activeThemeTokens.background,
                         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
                     ) { _ ->
-                        Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .sameBeatAppBackdrop(activeThemeTokens)
+                        ) {
                             NavHost(
                                 navController = navController,
                                 startDestination = ROUTE_HOME
@@ -666,7 +684,7 @@ class MainActivity : ComponentActivity() {
                         )
                         androidx.compose.material3.AlertDialog(
                             onDismissRequest = { showLeaveRoomChoiceDialog = false },
-                            containerColor = SameBeatColors.SurfaceCard,
+                            containerColor = SameBeatColors.DialogSurface,
                             titleContentColor = SameBeatColors.PrimaryText,
                             textContentColor = SameBeatColors.SecondaryText,
                             title = {
@@ -745,7 +763,7 @@ class MainActivity : ComponentActivity() {
                     if (pendingSdDownload != null) {
                         androidx.compose.material3.AlertDialog(
                             onDismissRequest = viewModel::dismissSdFallbackDownload,
-                            containerColor = SameBeatColors.SurfaceCard,
+                            containerColor = SameBeatColors.DialogSurface,
                             titleContentColor = SameBeatColors.PrimaryText,
                             textContentColor = SameBeatColors.SecondaryText,
                             title = {
@@ -1031,7 +1049,7 @@ class MainActivity : ComponentActivity() {
                     ) { data ->
                         Snackbar(
                             snackbarData = data,
-                            containerColor = SameBeatColors.SurfaceCard,
+                            containerColor = SameBeatColors.DialogSurface,
                             contentColor = SameBeatColors.PrimaryText,
                             actionColor = SameBeatColors.AuroraCyan
                         )

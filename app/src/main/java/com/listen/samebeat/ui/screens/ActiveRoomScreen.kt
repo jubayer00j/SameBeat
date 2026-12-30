@@ -289,7 +289,7 @@ fun ActiveRoomScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.Background)
+            .background(SameBeatColors.BackdropBrush)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -1122,10 +1122,17 @@ private fun QueueTrackRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
+            val roomMenuTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(SameBeatColors.ElevatedSurface)
+                modifier = Modifier
+                    .background(roomMenuTokens.menuSurface)
+                    .border(
+                        1.dp,
+                        if (roomMenuTokens.isGlassStyle) roomMenuTokens.borderHighlight else roomMenuTokens.borderSubtle,
+                        RoundedCornerShape(8.dp)
+                    )
             ) {
                 DropdownMenuItem(
                     text = { Text("Play now", color = SameBeatColors.PrimaryText) },
@@ -1981,7 +1988,7 @@ private fun DiscoverTabContent(
         ModalBottomSheet(
             onDismissRequest = { optionsTrack = null },
             sheetState = sheetState,
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.SheetSurface,
             contentColor = SameBeatColors.PrimaryText
         ) {
             com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
@@ -2478,7 +2485,7 @@ private fun RoomLibraryTabContent(
     optionsTrack?.let { track ->
         ModalBottomSheet(
             onDismissRequest = { optionsTrack = null },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.SheetSurface,
             dragHandle = null
         ) {
             com.listen.samebeat.ui.components.ForceDarkDialogSystemBars()
