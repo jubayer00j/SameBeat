@@ -568,7 +568,20 @@ class MainActivity : ComponentActivity() {
                                         onAddToPlaylist = { track -> globalAddToPlaylistTrack = track },
                                         onDownloadTrack = viewModel::downloadTrack,
                                         onRemoveDownload = { track -> viewModel.deleteDownload(track.id) },
-                                        onSaveToDevice = launchSaveToDevice
+                                        onSaveToDevice = launchSaveToDevice,
+                                        onKickMember = viewModel::kickRoomMember,
+                                        onBlockMember = viewModel::blockRoomMember,
+                                        onUnblockMember = viewModel::unblockRoomMember,
+                                        onTransferHost = viewModel::transferRoomHost,
+                                        onSelectPlaybackMode = viewModel::setRoomPlaybackControlMode,
+                                        onSetMemberPlaybackAllowed = viewModel::setRoomMemberPlaybackAllowed,
+                                        onCreatePoll = { question, options, onDone ->
+                                            viewModel.createRoomPoll(question, options, onCreated = onDone)
+                                        },
+                                        onVotePoll = viewModel::voteInRoomPoll,
+                                        onClosePoll = viewModel::closeRoomPoll,
+                                        onDeletePoll = viewModel::deleteRoomPoll,
+                                        onRestrictedPlaybackTap = viewModel::showRestrictedPlaybackMessage
                                     )
                                 }
                             }

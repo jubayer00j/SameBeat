@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -771,7 +772,10 @@ fun NowPlayingOverflowMenuButton(
     sleepTimerLabel: String? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     onShareToChat: ((Track) -> Unit)? = null,
-    onSaveToDevice: ((Track) -> Unit)? = null
+    onSaveToDevice: ((Track) -> Unit)? = null,
+    roomMemberCount: Int? = null,
+    onOpenRoomMembers: (() -> Unit)? = null,
+    onOpenCreatePoll: (() -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
@@ -794,6 +798,45 @@ fun NowPlayingOverflowMenuButton(
             containerColor = if (overflowMenuTokens.isGlassStyle) Color.Transparent else overflowMenuTokens.menuSurface,
             modifier = Modifier.sameBeatGlassPopupSurface(RoundedCornerShape(16.dp), overflowMenuTokens)
         ) {
+            if (onOpenRoomMembers != null) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = if (roomMemberCount != null) "Members ($roomMemberCount)" else "Members",
+                            color = SameBeatColors.PrimaryText
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onOpenRoomMembers()
+                    }
+                )
+            }
+            if (onOpenCreatePoll != null) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Poll,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    text = { Text("Create poll", color = SameBeatColors.PrimaryText) },
+                    onClick = {
+                        expanded = false
+                        onOpenCreatePoll()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Equalizer", color = SameBeatColors.AuroraLavender) },
                 onClick = {

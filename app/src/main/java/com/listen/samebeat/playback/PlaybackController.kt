@@ -13,6 +13,7 @@ import com.listen.samebeat.data.local.ListenAgainDao
 import com.listen.samebeat.data.local.ListenAgainEntity
 import com.listen.samebeat.data.local.PreferencesRepository
 import com.listen.samebeat.data.model.RepeatMode
+import com.listen.samebeat.data.model.RoomPermissionPolicy
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.remote.RoomSyncRepository
@@ -222,6 +223,9 @@ class PlaybackController(
         val uid = currentUserUidProvider().trim()
         return uid.isNotBlank() && room.hostUid == uid
     }
+
+    private fun canControlRoomPlayback(room: RoomState): Boolean =
+        RoomPermissionPolicy.canControlPlayback(room, currentUserUidProvider().trim())
 
     private fun resolveKnownDurationMs(room: RoomState? = roomSyncRepository.activeRoom.value): Long {
         val exoDur = runCatching { exoPlayer?.duration?.takeIf { it > 0L } }.getOrNull()
@@ -514,6 +518,10 @@ class PlaybackController(
         }
         val prefs = preferencesRepository.preferences.value
         val wasLocallySleepPaused = isLocallyPausedBySleepTimer
+        if (!canControlRoomPlayback(room) && !(wasLocallySleepPaused && room.isPlaying)) {
+            _statusBanner.value = RoomPermissionPolicy.RESTRICTED_PLAYBACK_MESSAGE
+            return
+        }
         val knownDur = resolveKnownDurationMs(room)
         val targetPos = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
         val clampedTargetPos = if (knownDur > 0L) targetPos.coerceIn(0L, knownDur) else targetPos.coerceAtLeast(0L)
@@ -683,6 +691,10 @@ class PlaybackController(
             publishLiveStateAndDiagnostics()
             return
         }
+        if (!canControlRoomPlayback(room)) {
+            _statusBanner.value = RoomPermissionPolicy.RESTRICTED_PLAYBACK_MESSAGE
+            return
+        }
         val track = room.currentTrack ?: return
         val clamped = positionMs.coerceAtLeast(0L)
         val knownDur = resolveKnownDurationMs(room)
@@ -714,6 +726,10 @@ class PlaybackController(
             publishLiveStateAndDiagnostics()
             return
         }
+        if (!canControlRoomPlayback(room)) {
+            _statusBanner.value = RoomPermissionPolicy.RESTRICTED_PLAYBACK_MESSAGE
+            return
+        }
         val next = roomSyncRepository.skipToNext()
         if (next != null) {
             ensurePlaybackServiceStarted()
@@ -738,6 +754,10 @@ class PlaybackController(
                 ensurePlaybackServiceStarted()
             }
             publishLiveStateAndDiagnostics()
+            return
+        }
+        if (!canControlRoomPlayback(room)) {
+            _statusBanner.value = RoomPermissionPolicy.RESTRICTED_PLAYBACK_MESSAGE
             return
         }
         roomSyncRepository.skipToPrevious()
@@ -843,9 +863,15 @@ class PlaybackController(
         }
         val roomCurrent = room.currentTrack
         val isHost = isRoomAuthority(room)
+        val canControl = canControlRoomPlayback(room)
         if (room.queue.isNotEmpty() || room.repeatMode != RepeatMode.OFF) {
-            lastRoomAutoplaySeedTrackId = null
-            roomSyncRepository.skipToNext()
+            if (canControl) {
+                lastRoomAutoplaySeedTrackId = null
+                roomSyncRepository.skipToNext()
+            } else {
+                // Restricted listener waits cleanly for host/allowed controller sync.
+                runCatching { exoPlayer?.pause() }
+            }
         } else if (
             innerTubeClient != null &&
             RoomAutoplayPolicy.shouldFetchRelated(
@@ -901,12 +927,14 @@ class PlaybackController(
         } else if (!isHost && room.autoplay && room.queue.isEmpty() && room.repeatMode == RepeatMode.OFF) {
             // Non-host waits cleanly for the host to fetch related tracks and push to RTDB.
             runCatching { exoPlayer?.pause() }
-        } else {
+        } else if (canControl) {
             roomSyncRepository.updatePlaybackState(
                 isPlaying = false,
                 positionMs = 0L,
                 durationMs = resolveKnownDurationMs(room)
             )
+        } else {
+            runCatching { exoPlayer?.pause() }
         }
         publishLiveStateAndDiagnostics()
     }
@@ -1142,6 +1170,29 @@ class PlaybackController(
         scope.launch {
             roomSyncRepository.leaveRoom(explicitUid)
         }
+    }
+
+    fun handleRemovedFromRoom() {
+        roomAutoplayGeneration.incrementAndGet()
+        roomAutoplayJob?.cancel()
+        roomAutoplayJob = null
+        lastRoomAutoplaySeedTrackId = null
+        isLocallyPausedBySleepTimer = false
+        nextLoadGeneration()
+        resolveJob?.cancel()
+        preResolveJob?.cancel()
+        isResolvingStream = false
+        _isBuffering.value = false
+        runCatching {
+            exoPlayer?.playWhenReady = false
+            exoPlayer?.pause()
+        }
+        service?.resetPlayerCleanly()
+        clearLoadedTrackState()
+        _positionMs.value = 0L
+        _durationMs.value = 0L
+        service?.stopForegroundSafely()
+        publishLiveStateAndDiagnostics()
     }
 
     fun clearStatusBanner() {

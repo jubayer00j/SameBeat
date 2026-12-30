@@ -80,6 +80,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material.icons.rounded.SkipNext
@@ -187,7 +188,13 @@ fun RoomChatView(
     onSendSticker: (BuiltInSticker, ChatMessage?) -> Unit = { _, _ -> },
     onSendRemoteSticker: (ChatMediaItem, ChatMessage?) -> Unit = { _, _ -> },
     onSendImageUri: (Uri, ChatMessage?) -> Unit = { _, _ -> },
-    onShowChatMessage: (String) -> Unit = {}
+    onShowChatMessage: (String) -> Unit = {},
+    isHost: Boolean = false,
+    onOpenCreatePoll: () -> Unit = {},
+    onVotePoll: (String, String) -> Unit = { _, _ -> },
+    onClosePoll: (String) -> Unit = {},
+    onDeletePoll: (String) -> Unit = {},
+    onRestrictedPlaybackTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -378,9 +385,22 @@ fun RoomChatView(
                 onClick = onOpenPlayerTab,
                 onSkipPrevious = onSkipPrevious,
                 onTogglePlayPause = onTogglePlayPause,
-                onSkipNext = onSkipNext
+                onSkipNext = onSkipNext,
+                onRestrictedPlaybackTap = onRestrictedPlaybackTap
             )
             Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        if (room.polls.isNotEmpty()) {
+            RoomPollsBanner(
+                polls = room.polls,
+                currentUid = currentUid,
+                isHost = isHost,
+                onVote = onVotePoll,
+                onClosePoll = onClosePoll,
+                onDeletePoll = onDeletePoll,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
         }
 
         // Message list + floating "Jump to latest" button
@@ -683,6 +703,7 @@ fun RoomChatView(
             receiveContentListener = receiveContentListener,
             isEditing = editingMessage != null,
             isMediaPanelOpen = activeMediaTab != ComposerMediaTab.NONE,
+            isHost = isHost,
             focusRequester = composerFocusRequester,
             onFieldFocused = {
                 if (activeMediaTab != ComposerMediaTab.NONE) {
@@ -723,6 +744,13 @@ fun RoomChatView(
                     photoPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
+                }
+            },
+            onOpenCreatePoll = {
+                if (editingMessage == null && isHost) {
+                    activeMediaTab = ComposerMediaTab.NONE
+                    keyboardController?.hide()
+                    onOpenCreatePoll()
                 }
             },
             onToggleMediaPanel = {
@@ -994,7 +1022,8 @@ private fun ChatNowPlayingMiniBar(
     onClick: () -> Unit,
     onSkipPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onSkipNext: () -> Unit
+    onSkipNext: () -> Unit,
+    onRestrictedPlaybackTap: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -1042,8 +1071,7 @@ private fun ChatNowPlayingMiniBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             IconButton(
-                onClick = onSkipPrevious,
-                enabled = canControlPlayback,
+                onClick = { if (canControlPlayback) onSkipPrevious() else onRestrictedPlaybackTap() },
                 modifier = Modifier.size(30.dp)
             ) {
                 Icon(
@@ -1074,7 +1102,7 @@ private fun ChatNowPlayingMiniBar(
                             )
                         }
                     }
-                    .clickable(enabled = canControlPlayback, onClick = onTogglePlayPause),
+                    .clickable(onClick = { if (canControlPlayback) onTogglePlayPause() else onRestrictedPlaybackTap() }),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1086,8 +1114,7 @@ private fun ChatNowPlayingMiniBar(
                 )
             }
             IconButton(
-                onClick = onSkipNext,
-                enabled = canControlPlayback,
+                onClick = { if (canControlPlayback) onSkipNext() else onRestrictedPlaybackTap() },
                 modifier = Modifier.size(30.dp)
             ) {
                 Icon(
@@ -2103,15 +2130,18 @@ private fun ChatComposerPill(
     receiveContentListener: ReceiveContentListener,
     isEditing: Boolean = false,
     isMediaPanelOpen: Boolean = false,
+    isHost: Boolean = false,
     focusRequester: FocusRequester,
     onFieldFocused: () -> Unit,
     onSend: () -> Unit,
     onOpenShareTrack: () -> Unit,
     onOpenImagePicker: () -> Unit,
+    onOpenCreatePoll: () -> Unit = {},
     onToggleMediaPanel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val canSend = ChatValidation.validate(draftState.text.toString()) is ChatValidation.Result.Valid
+    val actionIconSize = if (isHost && !isEditing) 30.dp else 34.dp
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(26.dp))
@@ -2125,7 +2155,7 @@ private fun ChatComposerPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        IconButton(onClick = onOpenShareTrack, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onOpenShareTrack, modifier = Modifier.size(actionIconSize)) {
             Icon(
                 imageVector = Icons.Rounded.MusicNote,
                 contentDescription = "Share track to chat",
@@ -2136,7 +2166,7 @@ private fun ChatComposerPill(
         IconButton(
             onClick = onOpenImagePicker,
             enabled = !isEditing,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(actionIconSize)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Image,
@@ -2145,7 +2175,20 @@ private fun ChatComposerPill(
                 modifier = Modifier.size(20.dp)
             )
         }
-        IconButton(onClick = onToggleMediaPanel, modifier = Modifier.size(34.dp)) {
+        if (isHost && !isEditing) {
+            IconButton(
+                onClick = onOpenCreatePoll,
+                modifier = Modifier.size(actionIconSize)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Poll,
+                    contentDescription = "Create poll",
+                    tint = SameBeatColors.AuroraCyan,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+        IconButton(onClick = onToggleMediaPanel, modifier = Modifier.size(actionIconSize)) {
             Icon(
                 imageVector = Icons.Rounded.SentimentSatisfiedAlt,
                 contentDescription = if (isMediaPanelOpen) "Switch to keyboard" else "Open emoji, GIF & sticker picker",

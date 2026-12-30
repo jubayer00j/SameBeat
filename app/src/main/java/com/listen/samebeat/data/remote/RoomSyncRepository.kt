@@ -22,12 +22,22 @@ import com.listen.samebeat.data.model.ChatMediaType
 import com.listen.samebeat.data.model.ChatMessage
 import com.listen.samebeat.data.model.ChatPermissions
 import com.listen.samebeat.data.model.ChatSendStatus
+import com.listen.samebeat.data.model.BlockedRoomMember
 import com.listen.samebeat.data.model.ChatValidation
 import com.listen.samebeat.data.model.HostSettings
+import com.listen.samebeat.data.model.PlaybackControlMode
 import com.listen.samebeat.data.model.RoomActivityEvent
 import com.listen.samebeat.data.model.RoomActivityType
 import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.RoomMember
+import com.listen.samebeat.data.model.RoomModerationPolicy
+import com.listen.samebeat.data.model.RoomPermissionPolicy
+import com.listen.samebeat.data.model.RoomPlaybackPermissions
+import com.listen.samebeat.data.model.RoomPoll
+import com.listen.samebeat.data.model.RoomPollOption
+import com.listen.samebeat.data.model.RoomPollPolicy
+import com.listen.samebeat.data.model.RoomRemovalEvent
+import com.listen.samebeat.data.model.RoomRemovalReason
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.TypingMember
@@ -58,6 +68,9 @@ class PasswordRequiredException(val roomCode: String, val roomTitle: String) :
 
 class InvalidRoomPasswordException(message: String = "Incorrect room password") :
     IllegalArgumentException(message)
+
+class RoomBlockedException(val roomCode: String) :
+    IllegalAccessException("You are blocked from joining this room")
 
 data class LiveRoomPresence(
     val memberCount: Int,
@@ -93,6 +106,9 @@ class RoomSyncRepository(
     private val _roomActivityEvents = MutableSharedFlow<RoomActivityEvent>(extraBufferCapacity = 32)
     val roomActivityEvents: SharedFlow<RoomActivityEvent> = _roomActivityEvents.asSharedFlow()
 
+    private val _roomRemovalEvents = MutableSharedFlow<RoomRemovalEvent>(extraBufferCapacity = 8)
+    val roomRemovalEvents: SharedFlow<RoomRemovalEvent> = _roomRemovalEvents.asSharedFlow()
+
     private val _recentRoomsLivePresence = MutableStateFlow<Map<String, LiveRoomPresence>>(emptyMap())
     val recentRoomsLivePresence: StateFlow<Map<String, LiveRoomPresence>> = _recentRoomsLivePresence.asStateFlow()
 
@@ -102,10 +118,15 @@ class RoomSyncRepository(
     private var membersChildListener: ChildEventListener? = null
     private var relayChildRef: DatabaseReference? = null
     private var relayChildListener: ChildEventListener? = null
+    private var connectedInfoRef: DatabaseReference? = null
+    private var connectedInfoListener: ValueEventListener? = null
     private var chatDbJob: Job? = null
     private var userActiveRoomRef: DatabaseReference? = null
     private var userActiveRoomListener: ValueEventListener? = null
     private var currentMemberUid: String? = null
+
+    @Volatile
+    private var lastObservedHostUid: String? = null
 
     @Volatile
     private var activeRoomSessionKey: ByteArray? = null
@@ -429,7 +450,10 @@ class RoomSyncRepository(
             avatarUrl = user.avatarUrl,
             isHost = true,
             isRemote = false,
-            joinedAt = now
+            joinedAt = now,
+            username = user.username.trim(),
+            isOnline = true,
+            lastSeenMs = now
         )
 
         val cleanPassword = roomPassword?.trim().orEmpty()
@@ -467,6 +491,7 @@ class RoomSyncRepository(
                 val userRoomRef = db.getReference("users").child(safeUid).child("activeRoomCode")
                 val metaMap: Map<String, Any> = if (isProtected) {
                     mapOf(
+                        "hostUid" to safeUid,
                         "isPasswordProtected" to true,
                         "passwordSalt" to passwordSalt,
                         "passwordHash" to passwordHash,
@@ -475,6 +500,7 @@ class RoomSyncRepository(
                     )
                 } else {
                     mapOf(
+                        "hostUid" to safeUid,
                         "isPasswordProtected" to false,
                         "chatKeySalt" to chatKeySalt,
                         "wrappedChatKey" to wrappedChatKey
@@ -482,8 +508,9 @@ class RoomSyncRepository(
                 }
                 roomRef.setValue(room.toFirebaseMap(useServerTimestamp = true, metaMap = metaMap)).await()
                 userRoomRef.setValue(code).await()
-                roomRef.child("members").child(safeUid).onDisconnect().removeValue()
                 userRoomRef.onDisconnect().removeValue()
+                lastObservedHostUid = safeUid
+                attachMemberPresence(roomRef, safeUid)
                 attachRoomListener(code, roomRef, initialMemberIds = setOf(safeUid))
             }
             _activeRoom.value = room
@@ -552,6 +579,13 @@ class RoomSyncRepository(
                 return Result.failure(IllegalStateException("Room $code is no longer active."))
             }
 
+            if (snapshot.child("blocked").hasChild(safeUid) ||
+                !RoomModerationPolicy.canJoinRoom(safeUid, parsed.blockedMembers.map { it.uid }.toSet())
+            ) {
+                currentMemberUid = null
+                return Result.failure(RoomBlockedException(code))
+            }
+
             if (parsed.hostSettings.signInRequired && user.isAnonymous) {
                 currentMemberUid = null
                 return Result.failure(IllegalAccessException("This room requires signing in with Google or Email."))
@@ -591,20 +625,26 @@ class RoomSyncRepository(
             localChatCipher.saveRoomSessionKey(code, resolvedSessionKey)
 
             val effectiveName = user.username.ifBlank { user.displayName }.ifBlank { "Listener" }
+            val nowJoinMs = System.currentTimeMillis()
             val member = RoomMember(
                 uid = safeUid,
                 displayName = effectiveName,
                 avatarUrl = user.avatarUrl,
                 isHost = parsed.hostUid == safeUid,
                 isRemote = preferRemoteMode || (parsed.hostSettings.guestsJoinRemote && parsed.hostUid != safeUid),
-                joinedAt = System.currentTimeMillis()
+                joinedAt = nowJoinMs,
+                username = user.username.trim(),
+                isOnline = true,
+                lastSeenMs = nowJoinMs
             )
             val existingMemberIds = parsed.members.map { it.uid }.toSet() + safeUid
 
             roomRef.child("members").child(safeUid).setValue(member.toFirebaseMap()).await()
+            runCatching { roomRef.child("removed").child(safeUid).removeValue() }
             userRoomRef.setValue(code).await()
-            roomRef.child("members").child(safeUid).onDisconnect().removeValue()
             userRoomRef.onDisconnect().removeValue()
+            lastObservedHostUid = parsed.hostUid
+            attachMemberPresence(roomRef, safeUid)
 
             val updated = parsed.copy(members = parsed.members.filterNot { it.uid == safeUid } + member)
             latestLegacyRemoteMessages = parsed.chatMessages
@@ -614,9 +654,18 @@ class RoomSyncRepository(
             persistRecentRoom(updated)
             Result.success(updated)
         } catch (e: Exception) {
+            val isPermissionDenied = e.message?.contains("permission_denied", ignoreCase = true) == true ||
+                e.message?.contains("permission denied", ignoreCase = true) == true
+            val isBlocked = isPermissionDenied && runCatching {
+                roomRef.child("blocked").child(safeUid).get().await().exists()
+            }.getOrDefault(false)
             currentMemberUid = null
             activeRoomSessionKey = null
-            Result.failure(e)
+            if (isBlocked) {
+                Result.failure(RoomBlockedException(code))
+            } else {
+                Result.failure(e)
+            }
         }
     }
 
@@ -659,12 +708,18 @@ class RoomSyncRepository(
                         typingRef.removeValue().await()
                     }
                     val memberRef = roomRef.child("members").child(uid)
-                    memberRef.onDisconnect().cancel().await()
+                    runCatching { memberRef.child("isOnline").onDisconnect().cancel().await() }
+                    runCatching { memberRef.child("lastSeenMs").onDisconnect().cancel().await() }
+                    runCatching { memberRef.onDisconnect().cancel().await() }
                     memberRef.removeValue().await()
                 }
                 val remainingSnap = roomRef.child("members").get().await()
-                if (!remainingSnap.exists() || remainingSnap.childrenCount == 0L) {
+                val anyOnlineRemaining = remainingSnap.children.any { m ->
+                    m.child("isOnline").safeBoolean(true)
+                }
+                if (!remainingSnap.exists() || remainingSnap.childrenCount == 0L || !anyOnlineRemaining) {
                     runCatching { roomRef.child("chatRelay").removeValue().await() }
+                    runCatching { roomRef.child("polls").removeValue().await() }
                     roomRef.removeValue().await()
                     recentRoomDao.deleteByCode(code)
                     wipeLocalRoomChatAndMedia(code)
@@ -933,6 +988,359 @@ class RoomSyncRepository(
         val room = _activeRoom.value ?: return
         _activeRoom.value = room.copy(hostSettings = settings)
         activeRoomRef?.child("hostSettings")?.setValue(settings.toFirebaseMap())
+    }
+
+    suspend fun kickMember(targetUid: String, requesterUid: String): Result<String> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeRequester = sanitizeKey(requesterUid)
+        val safeTarget = sanitizeKey(targetUid)
+        val memberUids = room.members.map { it.uid }.toSet()
+        if (!RoomModerationPolicy.canKick(room.hostUid, safeRequester, safeTarget, memberUids)) {
+            return Result.failure(IllegalAccessException("Only the host can remove members."))
+        }
+        val targetMember = room.members.firstOrNull { it.uid == safeTarget }
+        val targetLabel = targetMember?.username?.ifBlank { targetMember.displayName }
+            ?.takeIf { it.isNotBlank() } ?: "member"
+        val updatedMembers = room.members.filterNot { it.uid == safeTarget }
+        val updatedAllowed = room.playbackPermissions.allowedUids - safeTarget
+        _activeRoom.value = room.copy(
+            members = updatedMembers,
+            playbackPermissions = room.playbackPermissions.copy(allowedUids = updatedAllowed)
+        )
+        val ref = activeRoomRef
+        if (ref != null) {
+            val updates = mutableMapOf<String, Any?>(
+                "removed/$safeTarget" to mapOf(
+                    "reason" to RoomRemovalReason.KICKED.name,
+                    "timestampMs" to ServerValue.TIMESTAMP
+                ),
+                "members/$safeTarget" to null
+            )
+            if (safeTarget in room.playbackPermissions.allowedUids) {
+                updates["playbackPermissions/allowedUids/$safeTarget"] = null
+            }
+            val writeResult = runCatching { ref.updateChildren(updates).await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't remove member."))
+            }
+        }
+        return Result.success(targetLabel)
+    }
+
+    suspend fun blockMember(targetUid: String, requesterUid: String): Result<String> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeRequester = sanitizeKey(requesterUid)
+        val safeTarget = sanitizeKey(targetUid)
+        if (!RoomModerationPolicy.canBlock(room.hostUid, safeRequester, safeTarget)) {
+            return Result.failure(IllegalAccessException("Only the host can block members."))
+        }
+        val nowMs = System.currentTimeMillis()
+        val targetMember = room.members.firstOrNull { it.uid == safeTarget }
+        val targetName = targetMember?.displayName?.ifBlank { "Listener" } ?: "Listener"
+        val targetUsername = targetMember?.username.orEmpty()
+        val targetAvatar = targetMember?.avatarUrl.orEmpty()
+        val blockedEntry = BlockedRoomMember(
+            uid = safeTarget,
+            displayName = targetName,
+            username = targetUsername,
+            avatarUrl = targetAvatar,
+            blockedAtMs = nowMs
+        )
+        val updatedMembers = room.members.filterNot { it.uid == safeTarget }
+        val updatedBlocked = (room.blockedMembers.filterNot { it.uid == safeTarget } + blockedEntry)
+            .sortedByDescending { it.blockedAtMs }
+        val updatedAllowed = room.playbackPermissions.allowedUids - safeTarget
+        _activeRoom.value = room.copy(
+            members = updatedMembers,
+            blockedMembers = updatedBlocked,
+            playbackPermissions = room.playbackPermissions.copy(allowedUids = updatedAllowed)
+        )
+        val ref = activeRoomRef
+        if (ref != null) {
+            val blockedMap = mapOf(
+                "uid" to safeTarget,
+                "displayName" to targetName,
+                "username" to targetUsername,
+                "avatarUrl" to targetAvatar,
+                "blockedAtMs" to ServerValue.TIMESTAMP
+            )
+            val updates = mutableMapOf<String, Any?>(
+                "blocked/$safeTarget" to blockedMap,
+                "removed/$safeTarget" to mapOf(
+                    "reason" to RoomRemovalReason.BLOCKED.name,
+                    "timestampMs" to ServerValue.TIMESTAMP
+                ),
+                "members/$safeTarget" to null
+            )
+            if (safeTarget in room.playbackPermissions.allowedUids) {
+                updates["playbackPermissions/allowedUids/$safeTarget"] = null
+            }
+            val writeResult = runCatching { ref.updateChildren(updates).await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't block member."))
+            }
+        }
+        return Result.success(targetUsername.ifBlank { targetName })
+    }
+
+    suspend fun unblockMember(targetUid: String, requesterUid: String): Result<String> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeRequester = sanitizeKey(requesterUid)
+        val safeTarget = sanitizeKey(targetUid)
+        val blockedUids = room.blockedMembers.map { it.uid }.toSet()
+        if (!RoomModerationPolicy.canUnblock(room.hostUid, safeRequester, safeTarget, blockedUids)) {
+            return Result.failure(IllegalAccessException("Only the host can unblock members."))
+        }
+        val target = room.blockedMembers.firstOrNull { it.uid == safeTarget }
+        val targetLabel = target?.username?.ifBlank { target.displayName }?.takeIf { it.isNotBlank() } ?: "user"
+        _activeRoom.value = room.copy(blockedMembers = room.blockedMembers.filterNot { it.uid == safeTarget })
+        val ref = activeRoomRef
+        if (ref != null) {
+            val updates = mapOf<String, Any?>(
+                "blocked/$safeTarget" to null,
+                "removed/$safeTarget" to null
+            )
+            val writeResult = runCatching { ref.updateChildren(updates).await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't unblock user."))
+            }
+        }
+        return Result.success(targetLabel)
+    }
+
+    suspend fun transferHost(targetUid: String, requesterUid: String): Result<String> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeRequester = sanitizeKey(requesterUid)
+        val safeTarget = sanitizeKey(targetUid)
+        val memberUids = room.members.map { it.uid }.toSet()
+        if (!RoomModerationPolicy.canTransferHost(room.hostUid, safeRequester, safeTarget, memberUids)) {
+            return Result.failure(IllegalAccessException("Only the current host can transfer host."))
+        }
+        val targetMember = room.members.firstOrNull { it.uid == safeTarget }
+        val targetLabel = targetMember?.username?.ifBlank { targetMember.displayName }
+            ?.takeIf { it.isNotBlank() } ?: "member"
+        val updatedPermissions = RoomPermissionPolicy.onHostTransferred(
+            permissions = room.playbackPermissions,
+            previousHostUid = safeRequester,
+            newHostUid = safeTarget
+        )
+        val updatedMembers = room.members.map { m ->
+            when (m.uid) {
+                safeTarget -> m.copy(isHost = true)
+                safeRequester -> m.copy(isHost = false)
+                else -> m
+            }
+        }
+        val prevHost = lastObservedHostUid
+        lastObservedHostUid = safeTarget
+        _activeRoom.value = room.copy(
+            hostUid = safeTarget,
+            members = updatedMembers,
+            playbackPermissions = updatedPermissions
+        )
+        val ref = activeRoomRef
+        if (ref != null) {
+            val updates = mutableMapOf<String, Any?>(
+                "meta/hostUid" to safeTarget,
+                "hostUid" to safeTarget,
+                "members/$safeRequester/isHost" to false,
+                "members/$safeTarget/isHost" to true
+            )
+            if (safeTarget in room.playbackPermissions.allowedUids) {
+                updates["playbackPermissions/allowedUids/$safeTarget"] = null
+            }
+            val writeResult = runCatching { ref.updateChildren(updates).await() }
+            if (writeResult.isFailure) {
+                lastObservedHostUid = prevHost
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't transfer host."))
+            }
+        }
+        appendHostTransferredNotice(targetLabel)
+        return Result.success(targetLabel)
+    }
+
+    suspend fun updatePlaybackControlMode(mode: PlaybackControlMode, requesterUid: String): Result<Unit> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        if (sanitizeKey(requesterUid) != room.hostUid) {
+            return Result.failure(IllegalAccessException("Only the host can change playback permissions."))
+        }
+        _activeRoom.value = room.copy(playbackPermissions = room.playbackPermissions.copy(mode = mode))
+        val ref = activeRoomRef
+        if (ref != null) {
+            val writeResult = runCatching { ref.child("playbackPermissions").child("mode").setValue(mode.name).await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't update permissions."))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun setMemberPlaybackAllowed(
+        targetUid: String,
+        allow: Boolean,
+        requesterUid: String
+    ): Result<Unit> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeRequester = sanitizeKey(requesterUid)
+        val safeTarget = sanitizeKey(targetUid)
+        if (safeRequester != room.hostUid) {
+            return Result.failure(IllegalAccessException("Only the host can change playback permissions."))
+        }
+        val nextPerms = RoomPermissionPolicy.toggleMemberPermission(
+            permissions = room.playbackPermissions,
+            targetUid = safeTarget,
+            hostUid = room.hostUid,
+            allow = allow
+        )
+        _activeRoom.value = room.copy(playbackPermissions = nextPerms)
+        val ref = activeRoomRef
+        if (ref != null) {
+            val updates = mapOf<String, Any?>(
+                "playbackPermissions/mode" to nextPerms.mode.name,
+                "playbackPermissions/allowedUids/$safeTarget" to if (allow) true else null
+            )
+            val writeResult = runCatching { ref.updateChildren(updates).await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't update member permissions."))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun createPoll(
+        question: String,
+        rawOptions: List<String>,
+        creator: UserProfile
+    ): Result<RoomPoll> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeUid = sanitizeKey(creator.uid)
+        if (safeUid != room.hostUid) {
+            return Result.failure(IllegalAccessException("Only the host can create polls."))
+        }
+        val validated = when (val res = RoomPollPolicy.validateCreate(question, rawOptions)) {
+            is RoomPollPolicy.ValidationResult.Invalid -> return Result.failure(IllegalArgumentException(res.reason))
+            is RoomPollPolicy.ValidationResult.Valid -> res
+        }
+        val nowMs = System.currentTimeMillis()
+        val pollId = "poll_${nowMs}_${Random.nextInt(100, 999)}"
+        val options = validated.options.mapIndexed { idx, text ->
+            RoomPollOption(id = "opt_$idx", text = text)
+        }
+        val creatorName = creator.username.ifBlank { creator.displayName }.ifBlank { "Host" }
+        val poll = RoomPoll(
+            id = pollId,
+            question = validated.question,
+            options = options,
+            createdByUid = safeUid,
+            createdByName = creatorName,
+            createdAtMs = nowMs,
+            isClosed = false,
+            closedAtMs = 0L
+        )
+        val updatedPolls = (listOf(poll) + room.polls)
+            .sortedWith(compareBy<RoomPoll> { it.isClosed }.thenByDescending { it.createdAtMs })
+            .take(RoomPollPolicy.MAX_STORED_POLLS)
+        _activeRoom.value = room.copy(polls = updatedPolls)
+        val ref = activeRoomRef
+        if (ref != null) {
+            val pollMap = mapOf<String, Any>(
+                "id" to poll.id,
+                "question" to poll.question,
+                "options" to poll.options.associate { it.id to it.text },
+                "createdByUid" to poll.createdByUid,
+                "createdByName" to poll.createdByName,
+                "createdAtMs" to ServerValue.TIMESTAMP,
+                "isClosed" to false
+            )
+            val updates = mutableMapOf<String, Any?>(
+                "polls/$pollId" to pollMap
+            )
+            val keepIds = updatedPolls.map { it.id }.toSet()
+            room.polls.filter { it.id !in keepIds }.forEach { old ->
+                updates["polls/${old.id}"] = null
+            }
+            val writeResult = runCatching { ref.updateChildren(updates).await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't create poll."))
+            }
+        }
+        return Result.success(poll)
+    }
+
+    suspend fun voteInPoll(pollId: String, optionId: String, voterUid: String): Result<Unit> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeUid = sanitizeKey(voterUid)
+        val target = room.polls.firstOrNull { it.id == pollId }
+            ?: return Result.failure(IllegalStateException("Poll no longer exists."))
+        val updatedPoll = RoomPollPolicy.castVote(target, safeUid, optionId)
+            ?: return Result.failure(IllegalStateException(if (target.isClosed) "This poll is closed." else "Couldn't submit vote."))
+        _activeRoom.value = room.copy(
+            polls = room.polls.map { if (it.id == pollId) updatedPoll else it }
+        )
+        val ref = activeRoomRef
+        if (ref != null) {
+            val writeResult = runCatching {
+                ref.child("polls").child(pollId).child("votes").child(safeUid).setValue(optionId).await()
+            }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't save vote."))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun closePoll(pollId: String, requesterUid: String): Result<Unit> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        val safeUid = sanitizeKey(requesterUid)
+        val target = room.polls.firstOrNull { it.id == pollId }
+            ?: return Result.failure(IllegalStateException("Poll no longer exists."))
+        val closed = RoomPollPolicy.closePoll(target, safeUid, room.hostUid, System.currentTimeMillis())
+            ?: return Result.failure(IllegalAccessException("Only the host can close an open poll."))
+        _activeRoom.value = room.copy(
+            polls = room.polls.map { if (it.id == pollId) closed else it }
+                .sortedWith(compareBy<RoomPoll> { it.isClosed }.thenByDescending { it.createdAtMs })
+        )
+        val ref = activeRoomRef
+        if (ref != null) {
+            val writeResult = runCatching {
+                ref.child("polls").child(pollId).updateChildren(
+                    mapOf(
+                        "isClosed" to true,
+                        "closedAtMs" to ServerValue.TIMESTAMP
+                    )
+                ).await()
+            }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't close poll."))
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun deletePoll(pollId: String, requesterUid: String): Result<Unit> {
+        val room = _activeRoom.value ?: return Result.failure(IllegalStateException("Not in an active room."))
+        if (sanitizeKey(requesterUid) != room.hostUid) {
+            return Result.failure(IllegalAccessException("Only the host can delete polls."))
+        }
+        _activeRoom.value = room.copy(polls = room.polls.filterNot { it.id == pollId })
+        val ref = activeRoomRef
+        if (ref != null) {
+            val writeResult = runCatching { ref.child("polls").child(pollId).removeValue().await() }
+            if (writeResult.isFailure) {
+                _activeRoom.value = room
+                return Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Couldn't delete poll."))
+            }
+        }
+        return Result.success(Unit)
     }
 
     fun sendChatMessage(
@@ -1489,14 +1897,42 @@ class RoomSyncRepository(
                     }
                     return
                 }
+                val myUid = currentMemberUid
+                if (!myUid.isNullOrBlank()) {
+                    if (snapshot.child("blocked").hasChild(myUid)) {
+                        handleForcedRemovalLocalCleanup(code, roomRef, myUid, RoomRemovalReason.BLOCKED)
+                        return
+                    }
+                    if (!snapshot.child("members").hasChild(myUid)) {
+                        val reasonRaw = snapshot.child("removed").child(myUid).child("reason").safeString()
+                        val reason = if (reasonRaw == RoomRemovalReason.BLOCKED.name) {
+                            RoomRemovalReason.BLOCKED
+                        } else {
+                            RoomRemovalReason.KICKED
+                        }
+                        handleForcedRemovalLocalCleanup(code, roomRef, myUid, reason)
+                        return
+                    }
+                }
                 runCatching { parseRoomSnapshot(code, snapshot) }
                     .onSuccess { parsed ->
+                        val prevHost = lastObservedHostUid
+                        if (prevHost != null && parsed.hostUid.isNotBlank() && parsed.hostUid != prevHost) {
+                            lastObservedHostUid = parsed.hostUid
+                            val newHostMember = parsed.members.firstOrNull { it.uid == parsed.hostUid }
+                            val newHostName = newHostMember?.username?.ifBlank { newHostMember.displayName }
+                                ?.takeIf { it.isNotBlank() } ?: "Member"
+                            appendHostTransferredNotice(newHostName)
+                        } else if (prevHost == null && parsed.hostUid.isNotBlank()) {
+                            lastObservedHostUid = parsed.hostUid
+                        }
                         latestLegacyRemoteMessages = parsed.chatMessages
                         val mergedChat = mergeAllChatMessages()
                         _activeRoom.value = parsed.copy(chatMessages = mergedChat)
                         persistRecentRoom(parsed)
-                        val activeUids = parsed.members.map { it.uid }.toSet()
-                        pruneChatRelayNodes(roomRef, activeUids)
+                        val onlineUids = parsed.members.filter { it.isOnline }.map { it.uid }.toSet()
+                            .ifEmpty { parsed.members.map { it.uid }.toSet() }
+                        pruneChatRelayNodes(roomRef, onlineUids)
                     }
             }
 
@@ -1594,7 +2030,9 @@ class RoomSyncRepository(
         )
 
         val myUid = currentMemberUid.orEmpty()
-        val activeUids = _activeRoom.value?.members?.map { it.uid }?.toSet().orEmpty() +
+        val allMembers = _activeRoom.value?.members.orEmpty()
+        val activeUids = allMembers.filter { it.isOnline }.map { it.uid }.toSet()
+            .ifEmpty { allMembers.map { it.uid }.toSet() } +
             setOfNotNull(myUid.takeIf { it.isNotBlank() })
 
         // Already processed locally: just check if new acks allow immediate deletion
@@ -1910,6 +2348,83 @@ class RoomSyncRepository(
         latestLegacyRemoteMessages = emptyList()
     }
 
+    private fun attachMemberPresence(roomRef: DatabaseReference, uid: String) {
+        val db = firebaseManager.database ?: return
+        connectedInfoRef?.let { ref ->
+            connectedInfoListener?.let { listener ->
+                runCatching { ref.removeEventListener(listener) }
+            }
+        }
+        val infoRef = db.getReference(".info/connected")
+        val memberRef = roomRef.child("members").child(uid)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.safeBoolean(false)) return
+                if (currentMemberUid != uid) return
+                runCatching {
+                    memberRef.child("isOnline").onDisconnect().setValue(false)
+                    memberRef.child("lastSeenMs").onDisconnect().setValue(ServerValue.TIMESTAMP)
+                    memberRef.child("isOnline").setValue(true)
+                    memberRef.child("lastSeenMs").setValue(ServerValue.TIMESTAMP)
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        connectedInfoRef = infoRef
+        connectedInfoListener = listener
+        infoRef.addValueEventListener(listener)
+    }
+
+    private fun handleForcedRemovalLocalCleanup(
+        code: String,
+        roomRef: DatabaseReference,
+        uid: String,
+        reason: RoomRemovalReason
+    ) {
+        detachRoomListener()
+        resetChatMemoryState()
+        _activeRoom.value = null
+        _userActiveRoomCode.value = null
+        currentMemberUid = null
+        activeRoomSessionKey = null
+        _roomRemovalEvents.tryEmit(RoomRemovalEvent(roomCode = code, reason = reason))
+        scope.launch {
+            if (reason == RoomRemovalReason.KICKED) {
+                runCatching { roomRef.child("removed").child(uid).removeValue().await() }
+            }
+            runCatching {
+                val userRoomRef = firebaseManager.database?.getReference("users")
+                    ?.child(uid)?.child("activeRoomCode")
+                userRoomRef?.onDisconnect()?.cancel()?.await()
+                userRoomRef?.removeValue()?.await()
+            }
+            runCatching {
+                roomRef.child("members").child(uid).child("isOnline").onDisconnect().cancel().await()
+                roomRef.child("members").child(uid).child("lastSeenMs").onDisconnect().cancel().await()
+            }
+            wipeLocalRoomChatAndMedia(code)
+        }
+    }
+
+    private fun appendHostTransferredNotice(newHostName: String) {
+        val clean = newHostName.trim().ifBlank { "Member" }
+        val handle = if (clean.startsWith("@") || clean.contains(" ")) clean else "@$clean"
+        val nowMs = System.currentTimeMillis()
+        val sysMsg = ChatMessage(
+            id = "sys_host_${nowMs}_${Random.nextInt(100, 999)}",
+            senderUid = "system",
+            senderName = "System",
+            text = "$handle is now the host",
+            timestampMs = nowMs,
+            isSystemEvent = true
+        )
+        localSystemMessages.add(sysMsg)
+        _activeRoom.value?.let { current ->
+            _activeRoom.value = current.copy(chatMessages = mergeAllChatMessages())
+        }
+    }
+
     private fun detachRoomListener() {
         chatDbJob?.cancel()
         chatDbJob = null
@@ -1928,12 +2443,20 @@ class RoomSyncRepository(
         if (rRef != null && rListener != null) {
             runCatching { rRef.removeEventListener(rListener) }
         }
+        val cRef = connectedInfoRef
+        val cListener = connectedInfoListener
+        if (cRef != null && cListener != null) {
+            runCatching { cRef.removeEventListener(cListener) }
+        }
         activeRoomRef = null
         activeRoomListener = null
         membersChildRef = null
         membersChildListener = null
         relayChildRef = null
         relayChildListener = null
+        connectedInfoRef = null
+        connectedInfoListener = null
+        lastObservedHostUid = null
     }
 
     private fun detachUserActiveRoomListener() {
@@ -1966,7 +2489,8 @@ class RoomSyncRepository(
     private fun parseRoomSnapshot(code: String, snapshot: DataSnapshot): RoomState {
         val now = System.currentTimeMillis()
         val title = snapshot.child("title").safeString("Listening Room")
-        val hostUid = snapshot.child("hostUid").safeString()
+        val hostUid = snapshot.child("meta").child("hostUid").safeString()
+            .ifBlank { snapshot.child("hostUid").safeString() }
         val createdAt = snapshot.child("createdAt").safeLong(0L)
             .takeIf { it > 0L }
             ?: snapshot.child("createdAtMs").safeLong(now)
@@ -1989,11 +2513,69 @@ class RoomSyncRepository(
                 uid = uid,
                 displayName = m.child("displayName").safeString("Listener"),
                 avatarUrl = m.child("avatarUrl").safeString(),
-                isHost = m.child("isHost").safeBoolean(false),
+                isHost = (hostUid.isNotBlank() && uid == hostUid) ||
+                    (hostUid.isBlank() && m.child("isHost").safeBoolean(false)),
                 isRemote = m.child("isRemote").safeBoolean(false),
-                joinedAt = m.child("joinedAt").safeLong(0L)
+                joinedAt = m.child("joinedAt").safeLong(0L),
+                username = m.child("username").safeString(),
+                isOnline = m.child("isOnline").safeBoolean(true),
+                lastSeenMs = m.child("lastSeenMs").safeLong(0L)
             )
         }
+        val blockedMembers = snapshot.child("blocked").children.mapNotNull { b ->
+            val uid = b.key ?: b.child("uid").safeString()
+            if (uid.isBlank()) return@mapNotNull null
+            BlockedRoomMember(
+                uid = uid,
+                displayName = b.child("displayName").safeString("Listener"),
+                username = b.child("username").safeString(),
+                avatarUrl = b.child("avatarUrl").safeString(),
+                blockedAtMs = b.child("blockedAtMs").safeLong(0L)
+            )
+        }.sortedByDescending { it.blockedAtMs }
+        val permSnap = snapshot.child("playbackPermissions")
+        val playbackMode = PlaybackControlMode.fromRaw(permSnap.child("mode").safeString())
+        val allowedUids = permSnap.child("allowedUids").children.mapNotNull { child ->
+            if (child.safeBoolean(false)) child.key?.takeIf { it.isNotBlank() } else null
+        }.toSet()
+        val playbackPermissions = RoomPlaybackPermissions(
+            mode = playbackMode,
+            allowedUids = allowedUids
+        )
+        val polls = snapshot.child("polls").children.mapNotNull { pSnap ->
+            val pollId = pSnap.key ?: pSnap.child("id").safeString()
+            val question = pSnap.child("question").safeString()
+            if (pollId.isBlank() || question.isBlank()) return@mapNotNull null
+            val votesByOption = mutableMapOf<String, MutableSet<String>>()
+            pSnap.child("votes").children.forEach { v ->
+                val voterUid = v.key?.takeIf { it.isNotBlank() } ?: return@forEach
+                val chosenOptionId = v.safeString()
+                if (chosenOptionId.isNotBlank()) {
+                    votesByOption.getOrPut(chosenOptionId) { mutableSetOf() }.add(voterUid)
+                }
+            }
+            val options = pSnap.child("options").children.mapNotNull { opt ->
+                val optId = opt.key?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val optText = opt.safeString()
+                if (optText.isBlank()) return@mapNotNull null
+                RoomPollOption(
+                    id = optId,
+                    text = optText,
+                    voterUids = votesByOption[optId].orEmpty().toSet()
+                )
+            }.sortedBy { it.id }
+            if (options.size < RoomPollPolicy.MIN_OPTIONS) return@mapNotNull null
+            RoomPoll(
+                id = pollId,
+                question = question,
+                options = options,
+                createdByUid = pSnap.child("createdByUid").safeString(),
+                createdByName = pSnap.child("createdByName").safeString("Host"),
+                createdAtMs = pSnap.child("createdAtMs").safeLong(0L),
+                isClosed = pSnap.child("isClosed").safeBoolean(false),
+                closedAtMs = pSnap.child("closedAtMs").safeLong(0L)
+            )
+        }.sortedWith(compareBy<RoomPoll> { it.isClosed }.thenByDescending { it.createdAtMs })
         val hs = snapshot.child("hostSettings")
         val hostSettings = HostSettings(
             guestsJoinRemote = hs.child("guestsJoinRemote").safeBoolean(false),
@@ -2098,7 +2680,10 @@ class RoomSyncRepository(
             members = members,
             hostSettings = hostSettings,
             chatMessages = chatMessages,
-            typingMembers = activeTyping
+            typingMembers = activeTyping,
+            playbackPermissions = playbackPermissions,
+            blockedMembers = blockedMembers,
+            polls = polls
         )
     }
 
@@ -2138,7 +2723,10 @@ class RoomSyncRepository(
         "autoplay" to autoplay,
         "queue" to queue.map { it.withQueueRowId().toFirebaseMap() },
         "members" to members.associate { it.uid to it.toFirebaseMap() },
-        "hostSettings" to hostSettings.toFirebaseMap()
+        "hostSettings" to hostSettings.toFirebaseMap(),
+        "playbackPermissions" to mapOf(
+            "mode" to playbackPermissions.mode.name
+        )
     )
 
     private fun Track.toFirebaseMap(): Map<String, Any> = mapOf(
@@ -2159,7 +2747,10 @@ class RoomSyncRepository(
         "avatarUrl" to avatarUrl,
         "isHost" to isHost,
         "isRemote" to isRemote,
-        "joinedAt" to joinedAt
+        "joinedAt" to joinedAt,
+        "username" to username,
+        "isOnline" to isOnline,
+        "lastSeenMs" to lastSeenMs
     )
 
     private fun HostSettings.toFirebaseMap(): Map<String, Any> = mapOf(

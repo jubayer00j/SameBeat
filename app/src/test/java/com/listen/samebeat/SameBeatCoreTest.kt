@@ -5161,8 +5161,166 @@ class SameBeatCoreTest {
         assertTrue(statements.any { it.contains("index_room_chat_messages_roomCode") && !it.contains("timestampMs") })
         assertTrue("Migration must be non-destructive (no DROP)", statements.none { it.contains("DROP", ignoreCase = true) })
     }
+
+    @Test
+    fun roomPermissionPolicy_enforcesEveryoneHostOnlySelectedAndHostTransfer() {
+        val defaultPerms = com.listen.samebeat.data.model.RoomPlaybackPermissions()
+        assertEquals(com.listen.samebeat.data.model.PlaybackControlMode.EVERYONE, defaultPerms.mode)
+        assertTrue(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "host", defaultPerms))
+        assertTrue(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "guest", defaultPerms))
+        assertFalse(
+            com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback(
+                hostUid = "host",
+                userUid = "outsider",
+                permissions = defaultPerms,
+                isMember = false
+            )
+        )
+
+        val hostOnly = defaultPerms.copy(mode = com.listen.samebeat.data.model.PlaybackControlMode.HOST_ONLY)
+        assertTrue(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "host", hostOnly))
+        assertFalse(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "friend1", hostOnly))
+
+        // Granting a friend from HOST_ONLY automatically switches to SELECTED
+        val selected = com.listen.samebeat.data.model.RoomPermissionPolicy.toggleMemberPermission(
+            permissions = hostOnly,
+            targetUid = "friend1",
+            hostUid = "host",
+            allow = true
+        )
+        assertEquals(com.listen.samebeat.data.model.PlaybackControlMode.SELECTED, selected.mode)
+        assertTrue(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "host", selected))
+        assertTrue(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "friend1", selected))
+        assertFalse(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "friend2", selected))
+
+        // Host transfer keeps new host allowed and strips redundant allowedUids entry
+        val transferred = com.listen.samebeat.data.model.RoomPermissionPolicy.onHostTransferred(
+            permissions = selected,
+            previousHostUid = "host",
+            newHostUid = "friend1"
+        )
+        assertFalse("friend1" in transferred.allowedUids)
+        assertTrue(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("friend1", "friend1", transferred))
+        assertFalse(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("friend1", "host", transferred))
+
+        // Revoking removes member from allowedUids
+        val revoked = com.listen.samebeat.data.model.RoomPermissionPolicy.toggleMemberPermission(
+            permissions = selected,
+            targetUid = "friend1",
+            hostUid = "host",
+            allow = false
+        )
+        assertFalse(com.listen.samebeat.data.model.RoomPermissionPolicy.canControlPlayback("host", "friend1", revoked))
+    }
+
+    @Test
+    fun roomModerationPolicy_handlesKickBlockUnblockAndSelfProtection() {
+        val members = setOf("host", "alice", "bob")
+        val blocked = emptySet<String>()
+
+        // Self-kick, self-block, and self-transfer are always rejected
+        assertNull(com.listen.samebeat.data.model.RoomModerationPolicy.applyKick(members, blocked, "host", "host", "host"))
+        assertNull(com.listen.samebeat.data.model.RoomModerationPolicy.applyBlock(members, blocked, "host", "host", "host"))
+        assertFalse(com.listen.samebeat.data.model.RoomModerationPolicy.canTransferHost("host", "host", "host", members))
+
+        // Non-host requests are rejected
+        assertNull(com.listen.samebeat.data.model.RoomModerationPolicy.applyKick(members, blocked, "host", "alice", "bob"))
+        assertNull(com.listen.samebeat.data.model.RoomModerationPolicy.applyBlock(members, blocked, "host", "alice", "bob"))
+        assertFalse(com.listen.samebeat.data.model.RoomModerationPolicy.canTransferHost("host", "alice", "bob", members))
+
+        // Kick removes from members without blocking, so rejoin remains allowed
+        val afterKick = com.listen.samebeat.data.model.RoomModerationPolicy.applyKick(members, blocked, "host", "host", "alice")
+        assertNotNull(afterKick)
+        assertFalse("alice" in afterKick!!.memberUids)
+        assertFalse("alice" in afterKick.blockedUids)
+        assertTrue(com.listen.samebeat.data.model.RoomModerationPolicy.canJoinRoom("alice", afterKick.blockedUids))
+
+        // Cannot kick someone who is not in members
+        assertNull(com.listen.samebeat.data.model.RoomModerationPolicy.applyKick(afterKick.memberUids, afterKick.blockedUids, "host", "host", "alice"))
+
+        // Block removes from members and prevents rejoin
+        val afterBlock = com.listen.samebeat.data.model.RoomModerationPolicy.applyBlock(members, blocked, "host", "host", "bob")
+        assertNotNull(afterBlock)
+        assertFalse("bob" in afterBlock!!.memberUids)
+        assertTrue("bob" in afterBlock.blockedUids)
+        assertFalse(com.listen.samebeat.data.model.RoomModerationPolicy.canJoinRoom("bob", afterBlock.blockedUids))
+
+        // Unblock restores rejoin ability
+        val afterUnblock = com.listen.samebeat.data.model.RoomModerationPolicy.applyUnblock(
+            afterBlock.memberUids,
+            afterBlock.blockedUids,
+            "host",
+            "host",
+            "bob"
+        )
+        assertNotNull(afterUnblock)
+        assertTrue(com.listen.samebeat.data.model.RoomModerationPolicy.canJoinRoom("bob", afterUnblock!!.blockedUids))
+
+        // Transfer host only allows existing non-host member
+        assertTrue(com.listen.samebeat.data.model.RoomModerationPolicy.canTransferHost("host", "host", "alice", members))
+        assertFalse(com.listen.samebeat.data.model.RoomModerationPolicy.canTransferHost("host", "host", "stranger", members))
+    }
+
+    @Test
+    fun roomPollPolicy_validatesInputsTalliesVotesHandlesChangesAndClose() {
+        val policy = com.listen.samebeat.data.model.RoomPollPolicy
+
+        assertTrue(policy.validateCreate("   ", listOf("A", "B")) is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Invalid)
+        assertTrue(policy.validateCreate("Q".repeat(141), listOf("A", "B")) is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Invalid)
+        assertTrue(policy.validateCreate("Next song?", listOf("Only one", "  ")) is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Invalid)
+        assertTrue(policy.validateCreate("Next song?", listOf("1", "2", "3", "4", "5")) is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Invalid)
+        assertTrue(policy.validateCreate("Next song?", listOf("A".repeat(61), "B")) is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Invalid)
+        assertTrue(policy.validateCreate("Next song?", listOf("Lo-fi", "lo-fi")) is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Invalid)
+
+        val valid = policy.validateCreate("  Next vibe?  ", listOf(" Chill ", "Party", " "))
+        assertTrue(valid is com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Valid)
+        val validResult = valid as com.listen.samebeat.data.model.RoomPollPolicy.ValidationResult.Valid
+        assertEquals("Next vibe?", validResult.question)
+        assertEquals(listOf("Chill", "Party"), validResult.options)
+
+        val poll = com.listen.samebeat.data.model.RoomPoll(
+            id = "poll_1",
+            question = validResult.question,
+            options = listOf(
+                com.listen.samebeat.data.model.RoomPollOption(id = "opt_0", text = "Chill"),
+                com.listen.samebeat.data.model.RoomPollOption(id = "opt_1", text = "Party")
+            ),
+            createdByUid = "host",
+            createdAtMs = 1_000L
+        )
+
+        // Single vote per user & vote change while open
+        val v1 = policy.castVote(poll, "alice", "opt_0")!!
+        val v2 = policy.castVote(v1, "bob", "opt_1")!!
+        val v3 = policy.castVote(v2, "alice", "opt_1")!!
+        assertNull(policy.castVote(v3, "charlie", "opt_99"))
+        assertEquals("opt_1", v3.userVoteOptionId("alice"))
+
+        val wonTally = policy.tally(v3)
+        assertEquals(2, wonTally.totalVotes)
+        assertEquals(setOf("opt_1"), wonTally.winningOptionIds)
+        assertEquals(0, wonTally.options[0].voteCount)
+        assertEquals(100, wonTally.options[1].percentage)
+
+        // Duplicate UID in malformed remote data is only counted once
+        val dupPoll = poll.copy(
+            options = listOf(
+                com.listen.samebeat.data.model.RoomPollOption(id = "opt_0", text = "Chill", voterUids = setOf("alice")),
+                com.listen.samebeat.data.model.RoomPollOption(id = "opt_1", text = "Party", voterUids = setOf("alice", "bob"))
+            )
+        )
+        assertEquals(2, policy.tally(dupPoll).totalVotes)
+
+        // Tie detection
+        val tiePoll = policy.castVote(v2, "alice", "opt_0")!!
+        assertEquals(setOf("opt_0", "opt_1"), policy.tally(tiePoll).winningOptionIds)
+
+        // Only host can close poll, and closed poll rejects further votes
+        assertNull(policy.closePoll(v3, requesterUid = "alice", hostUid = "host", nowMs = 2_000L))
+        val closed = policy.closePoll(v3, requesterUid = "host", hostUid = "host", nowMs = 2_000L)
+        assertNotNull(closed)
+        assertTrue(closed!!.isClosed)
+        assertNull(policy.castVote(closed, "charlie", "opt_0"))
+        assertNull(policy.closePoll(closed, requesterUid = "host", hostUid = "host", nowMs = 3_000L))
+    }
 }
-
-
-
-

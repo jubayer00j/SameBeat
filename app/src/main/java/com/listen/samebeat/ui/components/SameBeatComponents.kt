@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -461,6 +462,7 @@ fun AuroraNowPlayingCard(
     isDownloading: Boolean = false,
     onDownloadTrack: ((Track) -> Unit)? = null,
     onRemoveDownload: ((Track) -> Unit)? = null,
+    canControlPlayback: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -489,6 +491,7 @@ fun AuroraNowPlayingCard(
             isDownloading = isDownloading,
             onDownloadTrack = onDownloadTrack,
             onRequestDeleteDownload = { showDeleteDownloadConfirm = true },
+            canControlPlayback = canControlPlayback,
             modifier = modifier
         )
         if (showDeleteDownloadConfirm && track != null) {
@@ -800,8 +803,43 @@ fun AuroraNowPlayingCard(
                 onSeek = onSeek,
                 isPlaying = isPlaying && !isBuffering,
                 accentColor = dynamicAccent,
-                waveEnergy = moodWaveEnergy
+                waveEnergy = moodWaveEnergy,
+                modifier = Modifier.graphicsLayer { alpha = if (canControlPlayback) 1f else 0.48f }
             )
+
+            if (!canControlPlayback) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(SameBeatColors.ElevatedSurface.copy(alpha = 0.85f))
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                            .clickable(onClick = onTogglePlayPause)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = SameBeatColors.SecondaryText,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Playback locked by host",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -836,6 +874,7 @@ fun AuroraNowPlayingCard(
                 }
 
                 Row(
+                    modifier = Modifier.graphicsLayer { alpha = if (canControlPlayback) 1f else 0.48f },
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1079,6 +1118,7 @@ private fun MinimalProHeroNowPlaying(
     isDownloading: Boolean,
     onDownloadTrack: ((Track) -> Unit)?,
     onRequestDeleteDownload: () -> Unit,
+    canControlPlayback: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
@@ -1177,7 +1217,37 @@ private fun MinimalProHeroNowPlaying(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp)
+                    .graphicsLayer { alpha = if (canControlPlayback) 1f else 0.48f }
             )
+
+            if (!canControlPlayback) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(themeTokens.surfaceCard)
+                        .border(1.dp, themeTokens.borderSubtle, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onTogglePlayPause)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = themeTokens.secondaryText,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Playback locked by host",
+                        color = themeTokens.secondaryText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -1203,7 +1273,9 @@ private fun MinimalProHeroNowPlaying(
 
                 IconButton(
                     onClick = onSkipPrevious,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier
+                        .size(48.dp)
+                        .graphicsLayer { alpha = if (canControlPlayback) 1f else 0.48f }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
@@ -1217,6 +1289,7 @@ private fun MinimalProHeroNowPlaying(
                 Box(
                     modifier = Modifier
                         .size(66.dp)
+                        .graphicsLayer { alpha = if (canControlPlayback) 1f else 0.48f }
                         .clip(CircleShape)
                         .background(Color.White)
                         .clickable(onClick = onTogglePlayPause),
@@ -1241,7 +1314,9 @@ private fun MinimalProHeroNowPlaying(
 
                 IconButton(
                     onClick = onSkipNext,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier
+                        .size(48.dp)
+                        .graphicsLayer { alpha = if (canControlPlayback) 1f else 0.48f }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,

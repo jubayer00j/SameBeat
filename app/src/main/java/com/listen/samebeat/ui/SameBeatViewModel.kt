@@ -20,7 +20,11 @@ import com.listen.samebeat.data.model.YtMusicStatus
 import com.listen.samebeat.data.remote.AlreadyInRoomException
 import com.listen.samebeat.data.remote.AuthResult
 import com.listen.samebeat.data.remote.InvalidRoomPasswordException
+import com.listen.samebeat.data.model.PlaybackControlMode
+import com.listen.samebeat.data.model.RoomPermissionPolicy
+import com.listen.samebeat.data.model.RoomRemovalReason
 import com.listen.samebeat.data.remote.PasswordRequiredException
+import com.listen.samebeat.data.remote.RoomBlockedException
 import com.listen.samebeat.data.update.ReleaseConfig
 import com.listen.samebeat.data.update.UpdateDownloadState
 import com.listen.samebeat.playback.PlaybackDiagnostics
@@ -643,6 +647,15 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
             }
         }
         viewModelScope.launch {
+            container.roomSyncRepository.roomRemovalEvents.collect { event ->
+                container.playbackController.handleRemovedFromRoom()
+                _snackbarMessage.value = when (event.reason) {
+                    RoomRemovalReason.KICKED -> "You were removed from the room by the host"
+                    RoomRemovalReason.BLOCKED -> "You were blocked from this room by the host"
+                }
+            }
+        }
+        viewModelScope.launch {
             activeRoom.map { it?.code }.distinctUntilChanged().collect { code ->
                 if (code == null) {
                     bannerAdvanceJob?.cancel()
@@ -792,6 +805,10 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
                     onJoined()
                 }.onFailure { err ->
                     when (err) {
+                        is RoomBlockedException -> {
+                            _pendingPasswordJoin.value = null
+                            _snackbarMessage.value = "You are blocked from joining this room"
+                        }
                         is PasswordRequiredException -> {
                             _pendingPasswordJoin.value = PendingPasswordJoin(
                                 roomCode = err.roomCode,
@@ -878,6 +895,110 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
         container.preferencesRepository.update(transform)
     }
 
+    private fun requireRoomPlaybackPermission(): Boolean {
+        val room = activeRoom.value ?: return true
+        return if (RoomPermissionPolicy.canControlPlayback(room, userProfile.value.uid)) {
+            true
+        } else {
+            _snackbarMessage.value = RoomPermissionPolicy.RESTRICTED_PLAYBACK_MESSAGE
+            false
+        }
+    }
+
+    fun showRestrictedPlaybackMessage() {
+        _snackbarMessage.value = RoomPermissionPolicy.RESTRICTED_PLAYBACK_MESSAGE
+    }
+
+    // Room Members, Moderation, Transfer Host, Permissions & Polls
+    fun kickRoomMember(targetUid: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.kickMember(targetUid, userProfile.value.uid)
+                .onSuccess { label -> _snackbarMessage.value = "Removed $label from the room" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't remove member" }
+        }
+    }
+
+    fun blockRoomMember(targetUid: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.blockMember(targetUid, userProfile.value.uid)
+                .onSuccess { label -> _snackbarMessage.value = "Blocked $label from this room" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't block member" }
+        }
+    }
+
+    fun unblockRoomMember(targetUid: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.unblockMember(targetUid, userProfile.value.uid)
+                .onSuccess { label -> _snackbarMessage.value = "Unblocked $label" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't unblock user" }
+        }
+    }
+
+    fun transferRoomHost(targetUid: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.transferHost(targetUid, userProfile.value.uid)
+                .onSuccess { label -> _snackbarMessage.value = "Host transferred to $label" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't transfer host" }
+        }
+    }
+
+    fun setRoomPlaybackControlMode(mode: PlaybackControlMode) {
+        viewModelScope.launch {
+            container.roomSyncRepository.updatePlaybackControlMode(mode, userProfile.value.uid)
+                .onSuccess { _snackbarMessage.value = "Playback controls: ${mode.label}" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't update permissions" }
+        }
+    }
+
+    fun setRoomMemberPlaybackAllowed(targetUid: String, allow: Boolean) {
+        viewModelScope.launch {
+            container.roomSyncRepository.setMemberPlaybackAllowed(targetUid, allow, userProfile.value.uid)
+                .onSuccess {
+                    _snackbarMessage.value = if (allow) "Playback control allowed" else "Playback control revoked"
+                }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't update member permissions" }
+        }
+    }
+
+    fun createRoomPoll(question: String, options: List<String>, onCreated: () -> Unit = {}) {
+        viewModelScope.launch {
+            container.roomSyncRepository.createPoll(question, options, userProfile.value.copy(
+                username = _claimedUsername.value,
+                displayName = _claimedUsername.value.ifBlank { userProfile.value.displayName }
+            ))
+                .onSuccess {
+                    _snackbarMessage.value = "Poll posted"
+                    onCreated()
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Couldn't create poll"
+                }
+        }
+    }
+
+    fun voteInRoomPoll(pollId: String, optionId: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.voteInPoll(pollId, optionId, userProfile.value.uid)
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't submit vote" }
+        }
+    }
+
+    fun closeRoomPoll(pollId: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.closePoll(pollId, userProfile.value.uid)
+                .onSuccess { _snackbarMessage.value = "Poll closed" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't close poll" }
+        }
+    }
+
+    fun deleteRoomPoll(pollId: String) {
+        viewModelScope.launch {
+            container.roomSyncRepository.deletePoll(pollId, userProfile.value.uid)
+                .onSuccess { _snackbarMessage.value = "Poll deleted" }
+                .onFailure { err -> _snackbarMessage.value = err.localizedMessage ?: "Couldn't delete poll" }
+        }
+    }
+
     // Playback & Queue actions (work in BOTH Solo Mode and Room Mode)
     fun togglePlayPause() = container.playbackController.togglePlayPause()
     fun seekTo(ms: Long) = container.playbackController.seekTo(ms)
@@ -886,6 +1007,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun toggleAutoplay() {
         if (activeRoom.value != null) {
+            if (!requireRoomPlaybackPermission()) return
             container.roomSyncRepository.toggleAutoplay()
         } else {
             container.playbackController.toggleSoloAutoplay()
@@ -894,6 +1016,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun cycleRepeatMode() {
         if (activeRoom.value != null) {
+            if (!requireRoomPlaybackPermission()) return
             container.roomSyncRepository.cycleRepeatMode()
         } else {
             container.playbackController.cycleSoloRepeatMode()
@@ -902,6 +1025,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun shuffleQueue() {
         if (activeRoom.value != null) {
+            if (!requireRoomPlaybackPermission()) return
             container.roomSyncRepository.shuffleQueue()
         } else {
             container.playbackController.shuffleSoloQueue()
@@ -910,6 +1034,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun clearQueue() {
         val inRoom = activeRoom.value != null
+        if (inRoom && !requireRoomPlaybackPermission()) return
         val currentQueue = if (inRoom) {
             activeRoom.value?.queue?.toList().orEmpty()
         } else {
@@ -937,6 +1062,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun moveTrackInQueue(fromIndex: Int, toIndex: Int) {
         if (activeRoom.value != null) {
+            if (!requireRoomPlaybackPermission()) return
             container.roomSyncRepository.moveTrackInQueue(fromIndex, toIndex)
         } else {
             container.playbackController.moveSoloTrackInQueue(fromIndex, toIndex)
@@ -964,6 +1090,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun playTrackNow(track: Track) {
+        if (activeRoom.value != null && !requireRoomPlaybackPermission()) return
         container.playbackController.clearLocalSleepPause()
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
         val taggedTrack = track.copy(addedBy = addedBy)
@@ -976,6 +1103,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun addTrackToQueue(track: Track, playNext: Boolean = false) {
+        if (activeRoom.value != null && !requireRoomPlaybackPermission()) return
         val addedBy = _claimedUsername.value.ifBlank { userProfile.value.displayName }
         val taggedTrack = track.copy(addedBy = addedBy).withQueueRowId()
         if (activeRoom.value != null) {
@@ -994,6 +1122,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun removeTrackFromQueue(index: Int) {
         val inRoom = activeRoom.value != null
+        if (inRoom && !requireRoomPlaybackPermission()) return
         val currentQueue = if (inRoom) {
             activeRoom.value?.queue?.toList().orEmpty()
         } else {
@@ -1019,6 +1148,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
 
     fun undoLastQueueChange() {
         val inRoom = activeRoom.value != null
+        if (inRoom && !requireRoomPlaybackPermission()) return
         val liveQueue = if (inRoom) {
             activeRoom.value?.queue?.toList().orEmpty()
         } else {
@@ -1245,6 +1375,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun playAllTracks(tracks: List<Track>, playlistTitle: String, shuffle: Boolean = false) {
+        if (activeRoom.value != null && !requireRoomPlaybackPermission()) return
         if (tracks.isEmpty()) {
             _snackbarMessage.value = "No playable songs found in $playlistTitle"
             return
@@ -1272,6 +1403,7 @@ class SameBeatViewModel(private val container: SameBeatContainer) : ViewModel() 
     }
 
     fun queueAllTracks(tracks: List<Track>, playlistTitle: String) {
+        if (activeRoom.value != null && !requireRoomPlaybackPermission()) return
         if (tracks.isEmpty()) {
             _snackbarMessage.value = "No playable songs found in $playlistTitle"
             return

@@ -116,9 +116,11 @@ import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import com.listen.samebeat.data.lyrics.LyricsUiState
 import com.listen.samebeat.data.model.ChatMessage
+import com.listen.samebeat.data.model.PlaybackControlMode
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.RoomMember
+import com.listen.samebeat.data.model.RoomPermissionPolicy
 import com.listen.samebeat.data.model.RoomState
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.data.model.YtMusicStatus
@@ -126,10 +128,12 @@ import com.listen.samebeat.emoji.EmojiCategory
 import com.listen.samebeat.emoji.EmojiTextUtils
 import com.listen.samebeat.ui.PlaylistDetailState
 import com.listen.samebeat.ui.components.AuroraNowPlayingCard
+import com.listen.samebeat.ui.components.CreateRoomPollSheet
 import com.listen.samebeat.ui.components.FloatingRoomBottomDock
 import com.listen.samebeat.ui.components.LyricsBottomSheet
 import com.listen.samebeat.ui.components.MemberAvatar
 import com.listen.samebeat.ui.components.PlaylistDetailView
+import com.listen.samebeat.ui.components.RoomMembersSheet
 import com.listen.samebeat.ui.components.RoomTab
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatElapsedTimer
@@ -241,12 +245,32 @@ fun ActiveRoomScreen(
     onAddToPlaylist: (Track) -> Unit = {},
     onDownloadTrack: (Track) -> Unit = {},
     onRemoveDownload: (Track) -> Unit = {},
-    onSaveToDevice: ((Track) -> Unit)? = null
+    onSaveToDevice: ((Track) -> Unit)? = null,
+    onKickMember: (String) -> Unit = {},
+    onBlockMember: (String) -> Unit = {},
+    onUnblockMember: (String) -> Unit = {},
+    onTransferHost: (String) -> Unit = {},
+    onSelectPlaybackMode: (PlaybackControlMode) -> Unit = {},
+    onSetMemberPlaybackAllowed: (String, Boolean) -> Unit = { _, _ -> },
+    onCreatePoll: (String, List<String>, () -> Unit) -> Unit = { _, _, _ -> },
+    onVotePoll: (String, String) -> Unit = { _, _ -> },
+    onClosePoll: (String) -> Unit = {},
+    onDeletePoll: (String) -> Unit = {},
+    onRestrictedPlaybackTap: () -> Unit = {}
 ) {
     val isMusicAccountConnected = ytMusicStatus == YtMusicStatus.CONNECTED
     var selectedTab by remember { mutableStateOf(RoomTab.QUEUE) }
     var showLyricsSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showMembersSheet by remember { mutableStateOf(false) }
+    var showCreatePollSheet by remember { mutableStateOf(false) }
+    val isHost = room.hostUid.isNotBlank() && room.hostUid == currentUserUid
+    val canControlPlayback = remember(room.hostUid, room.playbackPermissions, room.members, currentUserUid) {
+        RoomPermissionPolicy.canControlPlayback(room, currentUserUid)
+    }
+    val activeMemberCount = remember(room.members) {
+        room.members.count { it.isOnline }.coerceAtLeast(if (room.members.isNotEmpty()) 1 else 0)
+    }
     var elapsedSec by remember(room.createdAtMs, serverTimeOffsetMs) {
         mutableLongStateOf(
             (((System.currentTimeMillis() + serverTimeOffsetMs) - room.createdAtMs) / 1000L).coerceAtLeast(0L)
@@ -287,7 +311,8 @@ fun ActiveRoomScreen(
 
     // Always route system Back inside an active room through the confirmation dialog
     androidx.activity.compose.BackHandler(
-        enabled = !showLyricsSheet && !showSleepTimerSheet && playlistDetailState == null
+        enabled = !showLyricsSheet && !showSleepTimerSheet && !showMembersSheet &&
+            !showCreatePollSheet && playlistDetailState == null
     ) {
         onBack()
     }
@@ -324,6 +349,9 @@ fun ActiveRoomScreen(
                 isPasswordProtected = room.isPasswordProtected,
                 isPlaying = isActuallyPlaying,
                 isBuffering = isBuffering,
+                activeMemberCount = activeMemberCount,
+                totalMemberCount = room.members.size,
+                isHost = isHost,
                 currentTrack = room.currentTrack,
                 isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
                 isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds,
@@ -331,6 +359,8 @@ fun ActiveRoomScreen(
                 onBack = onBack,
                 onShareInvite = { onShareInvite(room.code) },
                 onCopyRoomCode = { onCopyRoomCode(room.code) },
+                onOpenRoomMembers = { showMembersSheet = true },
+                onOpenCreatePoll = { showCreatePollSheet = true },
                 onOpenEqualizer = onOpenEqualizer,
                 onOpenSleepTimer = { showSleepTimerSheet = true },
                 onShareToChat = { track ->
@@ -351,6 +381,7 @@ fun ActiveRoomScreen(
                         durationMs = durationMs,
                         isActuallyPlaying = isActuallyPlaying,
                         isBuffering = isBuffering,
+                        canControlPlayback = canControlPlayback,
                         imageLoader = imageLoader,
                         onTogglePlayPause = onTogglePlayPause,
                         onSeek = onSeek,
@@ -475,13 +506,19 @@ fun ActiveRoomScreen(
                         onDismissFailedMessage = onDismissFailedChatMessage,
                         onSkipPrevious = onSkipPrevious,
                         onSkipNext = onSkipNext,
-                        canControlPlayback = true,
+                        canControlPlayback = canControlPlayback,
                         gifRepository = gifRepository,
                         onSendGif = onSendGif,
                         onSendSticker = onSendSticker,
                         onSendRemoteSticker = onSendRemoteSticker,
                         onSendImageUri = onSendImageUri,
-                        onShowChatMessage = onShowChatMessage
+                        onShowChatMessage = onShowChatMessage,
+                        isHost = isHost,
+                        onOpenCreatePoll = { showCreatePollSheet = true },
+                        onVotePoll = onVotePoll,
+                        onClosePoll = onClosePoll,
+                        onDeletePoll = onDeletePoll,
+                        onRestrictedPlaybackTap = onRestrictedPlaybackTap
                     )
                 }
 
@@ -604,6 +641,31 @@ fun ActiveRoomScreen(
                 onDismiss = { showSleepTimerSheet = false }
             )
         }
+
+        if (showMembersSheet) {
+            RoomMembersSheet(
+                room = room,
+                currentUserUid = currentUserUid,
+                imageLoader = imageLoader,
+                onInviteFriends = { onShareInvite(room.code) },
+                onSelectPlaybackMode = onSelectPlaybackMode,
+                onSetMemberPlaybackAllowed = onSetMemberPlaybackAllowed,
+                onKickMember = onKickMember,
+                onBlockMember = onBlockMember,
+                onUnblockMember = onUnblockMember,
+                onTransferHost = onTransferHost,
+                onDismiss = { showMembersSheet = false }
+            )
+        }
+
+        if (showCreatePollSheet && isHost) {
+            CreateRoomPollSheet(
+                onCreatePoll = { question, options ->
+                    onCreatePoll(question, options) { showCreatePollSheet = false }
+                },
+                onDismiss = { showCreatePollSheet = false }
+            )
+        }
     }
 }
 
@@ -614,6 +676,9 @@ private fun RoomTopBar(
     isPasswordProtected: Boolean,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    activeMemberCount: Int,
+    totalMemberCount: Int,
+    isHost: Boolean,
     currentTrack: Track?,
     isDownloaded: Boolean,
     isDownloading: Boolean,
@@ -621,6 +686,8 @@ private fun RoomTopBar(
     onBack: () -> Unit,
     onShareInvite: () -> Unit,
     onCopyRoomCode: () -> Unit,
+    onOpenRoomMembers: () -> Unit,
+    onOpenCreatePoll: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onShareToChat: (Track) -> Unit,
@@ -635,9 +702,9 @@ private fun RoomTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
             Icon(
@@ -663,12 +730,12 @@ private fun RoomTopBar(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onCopyRoomCode()
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 com.listen.samebeat.ui.components.LiveSameBeatLogo(
-                    size = 19.dp,
+                    size = 18.dp,
                     isPlaying = isPlaying,
                     isBuffering = isBuffering,
                     showHaloRings = true
@@ -678,13 +745,13 @@ private fun RoomTopBar(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = "Password protected room",
                         tint = SameBeatColors.AuroraCyan,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(12.dp)
                     )
                 }
                 Text(
-                    text = "$roomCode • LIVE • ${formatElapsedTimer(elapsedSec)}",
+                    text = "$roomCode • ${formatElapsedTimer(elapsedSec)}",
                     color = SameBeatColors.PrimaryText,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
@@ -693,9 +760,36 @@ private fun RoomTopBar(
             }
         }
 
+        // Live tappable member count badge (opens RoomMembersSheet)
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(SameBeatColors.SurfaceCard)
+                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(999.dp))
+                .clickable(onClick = onOpenRoomMembers)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF10B981))
+            )
+            Text(
+                text = activeMemberCount.toString(),
+                color = SameBeatColors.PrimaryText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             com.listen.samebeat.ui.components.NowPlayingOverflowMenuButton(
                 currentTrack = currentTrack,
@@ -708,7 +802,10 @@ private fun RoomTopBar(
                 sleepTimerLabel = sleepTimerLabel,
                 onOpenSleepTimer = onOpenSleepTimer,
                 onShareToChat = onShareToChat,
-                onSaveToDevice = onSaveToDevice
+                onSaveToDevice = onSaveToDevice,
+                roomMemberCount = totalMemberCount,
+                onOpenRoomMembers = onOpenRoomMembers,
+                onOpenCreatePoll = if (isHost) onOpenCreatePoll else null
             )
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
                 Icon(
@@ -730,6 +827,7 @@ private fun QueueTabContent(
     durationMs: Long,
     isActuallyPlaying: Boolean,
     isBuffering: Boolean,
+    canControlPlayback: Boolean = true,
     imageLoader: ImageLoader,
     onTogglePlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -812,7 +910,8 @@ private fun QueueTabContent(
                 isDownloaded = room.currentTrack != null && room.currentTrack.id in completedDownloadIds,
                 isDownloading = room.currentTrack != null && room.currentTrack.id in downloadingIds,
                 onDownloadTrack = onDownloadTrack,
-                onRemoveDownload = onRemoveDownload
+                onRemoveDownload = onRemoveDownload,
+                canControlPlayback = canControlPlayback
             )
             Spacer(modifier = Modifier.height(12.dp))
         }
@@ -892,6 +991,7 @@ private fun QueueTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .graphicsLayer { alpha = if (canControlPlayback) 1f else 0.52f }
                         .clip(RoundedCornerShape(14.dp))
                         .background(SameBeatColors.ElevatedSurface)
                         .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))

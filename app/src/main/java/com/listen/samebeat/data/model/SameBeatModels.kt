@@ -169,7 +169,10 @@ data class RoomMember(
     val avatarUrl: String = "",
     val isHost: Boolean = false,
     val isRemote: Boolean = false,
-    val joinedAt: Long = System.currentTimeMillis()
+    val joinedAt: Long = System.currentTimeMillis(),
+    val username: String = "",
+    val isOnline: Boolean = true,
+    val lastSeenMs: Long = 0L
 )
 
 data class HostSettings(
@@ -759,7 +762,10 @@ data class RoomState(
     val members: List<RoomMember> = emptyList(),
     val hostSettings: HostSettings = HostSettings(),
     val chatMessages: List<ChatMessage> = emptyList(),
-    val typingMembers: List<TypingMember> = emptyList()
+    val typingMembers: List<TypingMember> = emptyList(),
+    val playbackPermissions: RoomPlaybackPermissions = RoomPlaybackPermissions(),
+    val blockedMembers: List<BlockedRoomMember> = emptyList(),
+    val polls: List<RoomPoll> = emptyList()
 )
 
 data class RecentRoomItem(
