@@ -2144,10 +2144,19 @@ class SameBeatCoreTest {
             )
         )
 
-        // 4) Single full-track URL appends &range=0-<clen-1> when known, omits &range= when unknown
+        // 4) Single full-track URL: c=VISIONOS omits &range= at byte 0 (fallback adds &range=0-<clen-1>);
+        //    non-VISIONOS appends &range=0-<clen-1> when clen is known
+        assertEquals(
+            visionUrl,
+            helper.buildSingleFullTrackUrl(visionUrl, 2_463_536L)
+        )
         assertEquals(
             "$visionUrl&range=0-2463535",
-            helper.buildSingleFullTrackUrl(visionUrl, 2_463_536L)
+            helper.buildSingleFullTrackFallbackUrl(visionUrl, visionUrl, 2_463_536L)
+        )
+        assertEquals(
+            "$smallAndroidVrUrl&range=0-4194303",
+            helper.buildSingleFullTrackUrl(smallAndroidVrUrl, 4_194_304L)
         )
         val stripped = helper.buildSingleFullTrackUrl(visionNoClenUrl, -1L)
         assertFalse(stripped.contains("range="))
@@ -4427,5 +4436,295 @@ class SameBeatCoreTest {
         assertEquals("audio/webm", helper.detectAudioMimeFromHeader(ByteArray(0), "https://rr.googlevideo.com/videoplayback?itag=251"))
         assertEquals("audio/mp4", helper.detectAudioMimeFromHeader(ByteArray(0), "https://rr.googlevideo.com/videoplayback?itag=140"))
     }
+
+    @Test
+    fun visionOsHeaderRangeDeduplication_andByteZeroFallbackPolicy() {
+        val helper = com.listen.samebeat.playback.GoogleVideoChunkHelper
+        val urlWithRange = "https://rr3---sn-xyz.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=3145728&range=0-1023"
+        val rawHeaders = mapOf(
+            "Range" to "bytes=0-1023",
+            "Cookie" to "SID=secret",
+            "Origin" to "https://music.youtube.com",
+            "Referer" to "https://music.youtube.com/",
+            "Authorization" to "SAPISIDHASH 123_abc",
+            "Accept" to "*/*"
+        )
+
+        // Probe mode (preferHttpRangeHeader = true) strips &range= from URL AND strips Range + web-only headers
+        val (probeUrl, probeHeaders) = helper.deduplicateRangeParamsAndHeaders(
+            url = urlWithRange,
+            headers = rawHeaders,
+            preferHttpRangeHeader = true
+        )
+        assertFalse(probeUrl.contains("range="))
+        assertFalse(probeHeaders.keys.any { it.equals("Range", ignoreCase = true) })
+        assertFalse(probeHeaders.keys.any { it.equals("Cookie", ignoreCase = true) })
+        assertFalse(probeHeaders.keys.any { it.equals("Origin", ignoreCase = true) })
+        assertFalse(probeHeaders.keys.any { it.equals("Referer", ignoreCase = true) })
+        assertFalse(probeHeaders.keys.any { it.equals("Authorization", ignoreCase = true) })
+        assertEquals("identity", probeHeaders["Accept-Encoding"])
+        assertEquals("*/*", probeHeaders["Accept"])
+
+        // VISIONOS byte-0 single request omits &range=, and HTTP 403 fallback adds &range=0-<clen-1>
+        val primary = helper.buildSingleFullTrackUrl(urlWithRange, 3_145_728L)
+        assertFalse(primary.contains("range="))
+        val fallback = helper.buildSingleFullTrackFallbackUrl(urlWithRange, primary, 3_145_728L)
+        assertNotNull(fallback)
+        assertTrue(fallback!!.contains("range=0-3145727"))
+        // And if an explicit-ranged request fails with 403, fallback strips &range=
+        val reverseFallback = helper.buildSingleFullTrackFallbackUrl(urlWithRange, fallback, 3_145_728L)
+        assertEquals(primary, reverseFallback)
+
+        // Byte-0 / exo==0ms HTTP 403 on NewPipeExtractor MUST NOT waste a same-client retry
+        assertFalse(
+            com.listen.samebeat.playback.NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+                failedClient = com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB,
+                isHttpAccessDenied = true,
+                alreadyRetriedOnce = false,
+                savedPositionMs = 0L,
+                failedByteOffset = 0L
+            )
+        )
+        assertFalse(
+            com.listen.samebeat.playback.NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+                failedClient = com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB,
+                isHttpAccessDenied = true,
+                alreadyRetriedOnce = false,
+                savedPositionMs = 15_000L,
+                failedByteOffset = 0L
+            )
+        )
+        // Genuine mid-song HTTP 403 still allows one fresh NewPipeExtractor retry
+        assertTrue(
+            com.listen.samebeat.playback.NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
+                failedClient = com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB,
+                isHttpAccessDenied = true,
+                alreadyRetriedOnce = false,
+                savedPositionMs = 32_000L,
+                failedByteOffset = 524_288L
+            )
+        )
+
+        // When NewPipeExtractor is blacklisted on a track with auth cookies, fallback order is
+        // ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> HiddenWebView
+        val fallbackPlan = com.listen.samebeat.data.stream.YouTubeStreamExtractor.buildOrderedClientPlan(
+            preferredClient = null,
+            excludedClients = setOf(com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB),
+            hasAuthCookies = true,
+            preferAuthenticatedFallback = true
+        )
+        assertEquals(
+            listOf(
+                com.listen.samebeat.data.stream.StreamClientId.ANDROID_MUSIC,
+                com.listen.samebeat.data.stream.StreamClientId.WEB_REMIX,
+                com.listen.samebeat.data.stream.StreamClientId.ANDROID_VR,
+                com.listen.samebeat.data.stream.StreamClientId.WEBVIEW_INTERCEPT
+            ),
+            fallbackPlan
+        )
+    }
+
+    @Test
+    fun deviceExportHelper_formatsSavedSnackbarMessageCleanly() {
+        val normal = com.listen.samebeat.data.model.Track(
+            id = "v1",
+            title = "Blinding Lights",
+            artist = "The Weeknd"
+        )
+        assertEquals(
+            "Saved \"The Weeknd - Blinding Lights\" to device",
+            com.listen.samebeat.data.download.DeviceExportHelper.formatSavedSnackbarMessage(normal)
+        )
+
+        val unknownArtist = com.listen.samebeat.data.model.Track(
+            id = "v2",
+            title = "Ambient Mix",
+            artist = "YouTube Music"
+        )
+        assertEquals(
+            "Saved \"Ambient Mix\" to device",
+            com.listen.samebeat.data.download.DeviceExportHelper.formatSavedSnackbarMessage(unknownArtist)
+        )
+    }
+
+    @Test
+    fun innerTubePaginationHelper_followsMultiPageContinuationsAndProtectsLocalCacheOnPartialFailure() {
+        val page1 = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "items": [ { "id": "t1" }, { "id": "t2" } ],
+              "continuations": [ { "nextContinuationData": { "continuation": "tok_page_2" } } ]
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val page2 = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "items": [ { "id": "t2" }, { "id": "t3" } ],
+              "continuationItemRenderer": {
+                "continuationEndpoint": {
+                  "continuationCommand": { "token": "tok_page_3" }
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+        val page3 = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "items": [ { "id": "t4" }, { "id": "t5" } ]
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        fun extractIds(json: com.google.gson.JsonObject): List<String> =
+            json.getAsJsonArray("items")?.map { it.asJsonObject.get("id").asString }.orEmpty()
+
+        // 1) Full 3-page pagination across both nextContinuationData & continuationItemRenderer
+        val full = com.listen.samebeat.data.remote.InnerTubePaginationHelper.paginate(
+            maxPages = 20,
+            fetchInitial = { page1 },
+            fetchContinuation = { token, _ ->
+                when (token) {
+                    "tok_page_2" -> page2
+                    "tok_page_3" -> page3
+                    else -> error("Unexpected token $token")
+                }
+            },
+            extractItems = ::extractIds,
+            extractNextToken = { com.listen.samebeat.data.remote.InnerTubeClient.extractContinuationToken(it) },
+            keyOf = { it }
+        )
+        assertTrue(full.isComplete)
+        assertEquals(3, full.pagesFetched)
+        assertEquals(listOf("t1", "t2", "t3", "t4", "t5"), full.items)
+
+        // 2) Partial failure on page 3 marks isComplete = false and NEVER wipes older local cached items
+        val partial = com.listen.samebeat.data.remote.InnerTubePaginationHelper.paginate(
+            maxPages = 20,
+            fetchInitial = { page1 },
+            fetchContinuation = { token, _ ->
+                if (token == "tok_page_2") page2 else throw java.io.IOException("network dropped")
+            },
+            extractItems = ::extractIds,
+            extractNextToken = { com.listen.samebeat.data.remote.InnerTubeClient.extractContinuationToken(it) },
+            keyOf = { it }
+        )
+        assertFalse(partial.isComplete)
+        assertEquals(listOf("t1", "t2", "t3"), partial.items)
+
+        val existingLocalCache = listOf("t2", "t4", "t5", "t_old_99")
+        val mergedPartial = com.listen.samebeat.data.remote.InnerTubePaginationHelper.reconcileFetchedSet(
+            existing = existingLocalCache,
+            fetched = partial,
+            keyOf = { it }
+        )
+        assertEquals(listOf("t1", "t2", "t3", "t4", "t5", "t_old_99"), mergedPartial)
+
+        // 3) Complete fetch authoritatively replaces stale entries (e.g. unliked t_old_99)
+        val replacedComplete = com.listen.samebeat.data.remote.InnerTubePaginationHelper.reconcileFetchedSet(
+            existing = existingLocalCache,
+            fetched = full,
+            keyOf = { it }
+        )
+        assertEquals(listOf("t1", "t2", "t3", "t4", "t5"), replacedComplete)
+
+        // 4) Loop guard stops immediately on repeated continuation token
+        val loopingPage = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "items": [ { "id": "a1" } ],
+              "continuations": [ { "nextContinuationData": { "continuation": "loop_tok" } } ]
+            }
+            """.trimIndent()
+        ).asJsonObject
+        var contCalls = 0
+        val loopRes = com.listen.samebeat.data.remote.InnerTubePaginationHelper.paginate(
+            maxPages = 20,
+            fetchInitial = { loopingPage },
+            fetchContinuation = { _, _ -> contCalls += 1; loopingPage },
+            extractItems = ::extractIds,
+            extractNextToken = { com.listen.samebeat.data.remote.InnerTubeClient.extractContinuationToken(it) },
+            keyOf = { it }
+        )
+        assertEquals(1, contCalls)
+        assertEquals(listOf("a1"), loopRes.items)
+    }
+
+    @Test
+    fun sleepTimerMath_validatesCustomDurationRangeAndFormatsShortDuration() {
+        val math = com.listen.samebeat.playback.SleepTimerMath
+
+        // Valid boundaries: 1 min .. 480 min (8h)
+        assertEquals(1, math.validateCustomDuration(0, 1))
+        assertEquals(75, math.validateCustomDuration(1, 15))
+        assertEquals(480, math.validateCustomDuration(8, 0))
+
+        // Out-of-range rejections
+        assertNull(math.validateCustomDuration(0, 0))
+        assertNull(math.validateCustomDuration(8, 1))
+        assertNull(math.validateCustomDuration(9, 0))
+        assertNull(math.validateCustomDuration(-1, 10))
+        assertNull(math.validateCustomDuration(0, 60))
+
+        // Direct numeric string parsing
+        assertEquals(1, math.parseCustomMinutes("1"))
+        assertEquals(90, math.parseCustomMinutes(" 90 "))
+        assertEquals(480, math.parseCustomMinutes("480"))
+        assertNull(math.parseCustomMinutes(""))
+        assertNull(math.parseCustomMinutes("0"))
+        assertNull(math.parseCustomMinutes("481"))
+        assertNull(math.parseCustomMinutes("-5"))
+        assertNull(math.parseCustomMinutes("12a"))
+
+        // Short human formatting
+        assertEquals("25 min", math.formatDurationShort(25))
+        assertEquals("1h", math.formatDurationShort(60))
+        assertEquals("1h 30m", math.formatDurationShort(90))
+        assertEquals("8h", math.formatDurationShort(480))
+    }
+
+    @Test
+    fun sameBeatUiStyle_roundTripsPreferenceIdAndResolvesThemeTokens() {
+        val tokensCompanion = com.listen.samebeat.ui.theme.SameBeatThemeTokens
+
+        // Exact + case-insensitive round-trip for every style
+        com.listen.samebeat.data.model.SameBeatUiStyle.entries.forEach { style ->
+            assertEquals(style, com.listen.samebeat.data.model.SameBeatUiStyle.fromId(style.id))
+            assertEquals(style, com.listen.samebeat.data.model.SameBeatUiStyle.fromId(style.id.lowercase()))
+        }
+        // Unknown / blank defaults safely to Midnight Aurora
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.model.SameBeatUiStyle.fromId(null)
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.model.SameBeatUiStyle.fromId("")
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.model.SameBeatUiStyle.fromId("UNKNOWN_THEME")
+        )
+
+        // Verify distinct visual token guarantees across all 3 styles
+        val aurora = tokensCompanion.forStyle(com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA)
+        val glass = tokensCompanion.forStyle(com.listen.samebeat.data.model.SameBeatUiStyle.LIQUID_GLASS)
+        val minimal = tokensCompanion.forStyle(com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO)
+
+        assertTrue(aurora.enableAuroraGlow)
+        assertTrue(aurora.enableAnimatedBorder)
+        assertFalse(aurora.isGlassStyle)
+
+        assertTrue(glass.isGlassStyle)
+        assertNotNull(glass.glassSheenBrush)
+        assertNotNull(glass.glassSpecularBorderBrush)
+
+        assertFalse(minimal.enableAuroraGlow)
+        assertFalse(minimal.enableAnimatedBorder)
+        assertFalse(minimal.isGlassStyle)
+        assertEquals(minimal.accentPrimary, minimal.accentSecondary)
+    }
 }
+
 
