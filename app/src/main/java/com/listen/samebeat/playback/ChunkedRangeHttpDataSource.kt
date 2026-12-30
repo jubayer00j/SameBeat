@@ -81,7 +81,7 @@ object GoogleVideoChunkHelper {
     const val IOS_USER_AGENT =
         "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
     const val VISIONOS_USER_AGENT =
-        "com.google.ios.youtube/19.29.1 (RealityDevice14,1; U; CPU OS 17_5 like Mac OS X;)"
+        "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0)"
 
     private val WEB_CLIENT_NAMES = setOf(
         "WEB",

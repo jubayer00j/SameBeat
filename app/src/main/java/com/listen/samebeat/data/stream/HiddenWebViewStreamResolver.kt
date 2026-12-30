@@ -14,6 +14,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,6 +24,7 @@ import java.lang.ref.WeakReference
 import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
@@ -112,6 +114,9 @@ class HiddenWebViewStreamResolver(
         val pageLoaded = AtomicBoolean(false)
         val mediaElementFound = AtomicBoolean(false)
         val totalGoogleVideoSeen = AtomicInteger(0)
+        val onFallbackPage = AtomicBoolean(false)
+        val sabrOnCurrentPage = AtomicInteger(0)
+        val firstSabrOnCurrentPageMs = AtomicLong(0L)
         val seenGvSummaries = java.util.Collections.synchronizedList(mutableListOf<String>())
         val pendingCandidate = AtomicReference<Pair<GoogleVideoKind, InterceptedAudioStream>?>(null)
         val currentUrl = AtomicReference("https://www.youtube.com/watch?v=$videoId")
@@ -127,6 +132,7 @@ class HiddenWebViewStreamResolver(
                     var kickRunnable: Runnable? = null
                     var fallbackUrlRunnable: Runnable? = null
                     var graceRunnable: Runnable? = null
+                    val fallbackUrl = "https://music.youtube.com/watch?v=$videoId"
 
                     fun stopScheduledTasks() {
                         kickRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -168,6 +174,63 @@ class HiddenWebViewStreamResolver(
                             if (cont.isActive) {
                                 cont.resume(result)
                             }
+                        }
+                    }
+
+                    fun switchToFallbackPage(triggerReason: String) {
+                        if (completed.get() || webView == null || pendingCandidate.get() != null) return
+                        if (!onFallbackPage.compareAndSet(false, true)) return
+                        fallbackUrlRunnable?.let { mainHandler.removeCallbacks(it) }
+                        fallbackUrlRunnable = null
+                        sabrOnCurrentPage.set(0)
+                        firstSabrOnCurrentPageMs.set(0L)
+                        pageLoaded.set(false)
+                        mediaElementFound.set(false)
+                        runCatching {
+                            Log.i(
+                                TAG,
+                                "[SameBeatPlayback] HiddenWebView switching to music.youtube.com fallback for $videoId ($triggerReason, gv=${totalGoogleVideoSeen.get()})"
+                            )
+                        }
+                        currentUrl.set(fallbackUrl)
+                        webView?.loadUrl(fallbackUrl)
+                    }
+
+                    fun maybeActOnSabrOnly() {
+                        val actionBlock = Runnable {
+                            if (completed.get() || webView == null || pendingCandidate.get() != null) return@Runnable
+                            val firstMs = firstSabrOnCurrentPageMs.get()
+                            val elapsedMs = if (firstMs > 0L) (System.currentTimeMillis() - firstMs).coerceAtLeast(0L) else 0L
+                            when (
+                                evaluateSabrFallbackAction(
+                                    hasPlayableCandidate = pendingCandidate.get() != null,
+                                    pageLoaded = pageLoaded.get(),
+                                    mediaElementFound = mediaElementFound.get(),
+                                    sabrRequestsOnCurrentPage = sabrOnCurrentPage.get(),
+                                    elapsedSinceFirstSabrMs = elapsedMs,
+                                    alreadyOnFallbackPage = onFallbackPage.get()
+                                )
+                            ) {
+                                SabrFallbackAction.SWITCH_TO_FALLBACK_PAGE -> {
+                                    switchToFallbackPage("sabr_only x${sabrOnCurrentPage.get()} after ${elapsedMs}ms")
+                                }
+                                SabrFallbackAction.ABORT_SABR_ONLY -> {
+                                    earlyAbortReason.set("sabr_only")
+                                    runCatching {
+                                        Log.w(
+                                            TAG,
+                                            "[SameBeatPlayback] HiddenWebView fast-aborting SABR-only fallback for $videoId (sabr=${sabrOnCurrentPage.get()}, elapsed=${elapsedMs}ms)"
+                                        )
+                                    }
+                                    finish(null)
+                                }
+                                SabrFallbackAction.WAIT -> Unit
+                            }
+                        }
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            actionBlock.run()
+                        } else {
+                            mainHandler.post(actionBlock)
                         }
                     }
 
@@ -237,6 +300,27 @@ class HiddenWebViewStreamResolver(
                         val webViewUserAgent = wv.settings.userAgentString.orEmpty()
                             .ifBlank { FALLBACK_WEBVIEW_UA }
 
+                        fun buildStreamHeaders(effectiveUa: String): Map<String, String> {
+                            val curLower = currentUrl.get().lowercase()
+                            val originHost = when {
+                                curLower.contains("music.youtube.com") -> "https://music.youtube.com"
+                                curLower.contains("m.youtube.com") -> "https://m.youtube.com"
+                                else -> "https://www.youtube.com"
+                            }
+                            val webViewCookies = runCatching {
+                                CookieManager.getInstance().getCookie(originHost)
+                            }.getOrNull()?.takeIf { it.isNotBlank() }
+                            return buildMap {
+                                put("User-Agent", effectiveUa)
+                                put("Origin", originHost)
+                                put("Referer", "$originHost/")
+                                put("Accept", "*/*")
+                                if (webViewCookies != null) {
+                                    put("Cookie", webViewCookies)
+                                }
+                            }
+                        }
+
                         fun schedulePlayKickLoop(targetView: WebView) {
                             kickRunnable?.let { mainHandler.removeCallbacks(it) }
                             var attempts = 0
@@ -251,10 +335,32 @@ class HiddenWebViewStreamResolver(
                                         targetView.url?.takeIf { it.isNotBlank() }?.let { currentUrl.set(it) }
                                         targetView.evaluateJavascript(PLAY_KICK_AND_ABORT_JS) { rawResult ->
                                             if (completed.get()) return@evaluateJavascript
+                                            val directUrl = extractDirectCandidateFromJsResult(rawResult)
+                                            if (directUrl != null) {
+                                                val cleanUrl = cleanInterceptedGoogleVideoUrl(directUrl)
+                                                val mime = extractMimeFromGoogleVideoUrl(directUrl)
+                                                val summary = extractDiagnosticParams(directUrl).toConciseSummary()
+                                                val candidate = InterceptedAudioStream(
+                                                    cleanUrl = cleanUrl,
+                                                    userAgent = webViewUserAgent,
+                                                    headers = buildStreamHeaders(webViewUserAgent),
+                                                    mimeType = mime,
+                                                    diagnosticParams = summary
+                                                )
+                                                runCatching {
+                                                    Log.i(
+                                                        TAG,
+                                                        "[SameBeatPlayback] HiddenWebView captured direct JS audio URL for $videoId [$summary]"
+                                                    )
+                                                }
+                                                finish(candidate)
+                                                return@evaluateJavascript
+                                            }
                                             val status = rawResult?.trim('"').orEmpty()
                                             if (status.startsWith("KICKED:")) {
                                                 val mediaCount = status.removePrefix("KICKED:").toIntOrNull() ?: 0
                                                 if (mediaCount > 0) mediaElementFound.set(true)
+                                                maybeActOnSabrOnly()
                                             } else if (status.startsWith("UNPLAYABLE:")) {
                                                 val pending = pendingCandidate.get()?.second
                                                 if (pending != null) {
@@ -269,6 +375,8 @@ class HiddenWebViewStreamResolver(
                                                     )
                                                 }
                                                 finish(null)
+                                            } else {
+                                                maybeActOnSabrOnly()
                                             }
                                         }
                                     }
@@ -306,6 +414,12 @@ class HiddenWebViewStreamResolver(
                                     )
                                 }
 
+                                if (params.isSabr) {
+                                    firstSabrOnCurrentPageMs.compareAndSet(0L, System.currentTimeMillis())
+                                    sabrOnCurrentPage.incrementAndGet()
+                                    maybeActOnSabrOnly()
+                                }
+
                                 if (completed.get() || kind == GoogleVideoKind.VIDEO_ONLY || kind == GoogleVideoKind.OTHER) {
                                     return super.shouldInterceptRequest(view, request)
                                 }
@@ -319,24 +433,7 @@ class HiddenWebViewStreamResolver(
                                     ?.takeIf { it.isNotBlank() }
                                     ?: webViewUserAgent
 
-                                val curLower = currentUrl.get().lowercase()
-                                val originHost = when {
-                                    curLower.contains("music.youtube.com") -> "https://music.youtube.com"
-                                    curLower.contains("m.youtube.com") -> "https://m.youtube.com"
-                                    else -> "https://www.youtube.com"
-                                }
-                                val webViewCookies = runCatching {
-                                    CookieManager.getInstance().getCookie(originHost)
-                                }.getOrNull()?.takeIf { it.isNotBlank() }
-                                val headers = buildMap {
-                                    put("User-Agent", effectiveUa)
-                                    put("Origin", originHost)
-                                    put("Referer", "$originHost/")
-                                    put("Accept", "*/*")
-                                    if (webViewCookies != null) {
-                                        put("Cookie", webViewCookies)
-                                    }
-                                }
+                                val headers = buildStreamHeaders(effectiveUa)
                                 val candidate = InterceptedAudioStream(
                                     cleanUrl = cleanUrl,
                                     userAgent = effectiveUa,
@@ -385,24 +482,14 @@ class HiddenWebViewStreamResolver(
                             }
                         }
 
-                        // Primary: lighter www.youtube.com watch page; fallback to music.youtube.com at ~8s
-                        // if NO usable audio/muxed candidate has been captured yet (even if gv>0 video-only/SABR fired).
+                        // Primary: lighter www.youtube.com watch page; fallback to music.youtube.com at ~6s
+                        // (or faster when SABR-only requests are detected) if NO usable audio/muxed candidate arrives.
                         val primaryUrl = "https://www.youtube.com/watch?v=$videoId"
-                        val fallbackUrl = "https://music.youtube.com/watch?v=$videoId"
                         currentUrl.set(primaryUrl)
                         wv.loadUrl(primaryUrl)
 
                         val fbRunnable = Runnable {
-                            if (!completed.get() && webView != null && pendingCandidate.get() == null) {
-                                runCatching {
-                                    Log.i(
-                                        TAG,
-                                        "[SameBeatPlayback] HiddenWebView switching to music.youtube.com fallback for $videoId (gv=${totalGoogleVideoSeen.get()}, no audio candidate yet)"
-                                    )
-                                }
-                                currentUrl.set(fallbackUrl)
-                                webView?.loadUrl(fallbackUrl)
-                            }
+                            switchToFallbackPage("no audio candidate yet")
                         }
                         fallbackUrlRunnable = fbRunnable
                         mainHandler.postDelayed(fbRunnable, FALLBACK_SWITCH_DELAY_MS)
@@ -438,8 +525,10 @@ class HiddenWebViewStreamResolver(
 
     companion object {
         private const val TAG = "SameBeatHiddenWebView"
-        private const val DEFAULT_TIMEOUT_MS = 18_000L
-        private const val FALLBACK_SWITCH_DELAY_MS = 8_000L
+        private const val DEFAULT_TIMEOUT_MS = 14_000L
+        private const val FALLBACK_SWITCH_DELAY_MS = 6_000L
+        const val SABR_FAST_DECISION_MS = 2_500L
+        const val SABR_FAST_HIT_THRESHOLD = 2
         private const val AUDIO_GRACE_WINDOW_MS = 1_200L
         private const val MUXED_GRACE_WINDOW_MS = 2_000L
         private const val PLAY_KICK_INTERVAL_MS = 1_000L
@@ -464,6 +553,47 @@ class HiddenWebViewStreamResolver(
             "ump" to Regex("""/ump/([^/?#]+)""", RegexOption.IGNORE_CASE)
         )
 
+        enum class SabrFallbackAction {
+            WAIT,
+            SWITCH_TO_FALLBACK_PAGE,
+            ABORT_SABR_ONLY
+        }
+
+        fun evaluateSabrFallbackAction(
+            hasPlayableCandidate: Boolean,
+            pageLoaded: Boolean,
+            mediaElementFound: Boolean,
+            sabrRequestsOnCurrentPage: Int,
+            elapsedSinceFirstSabrMs: Long,
+            alreadyOnFallbackPage: Boolean
+        ): SabrFallbackAction {
+            if (hasPlayableCandidate) return SabrFallbackAction.WAIT
+            if (sabrRequestsOnCurrentPage <= 0) return SabrFallbackAction.WAIT
+            val sabrOnlyConfirmed = sabrRequestsOnCurrentPage >= SABR_FAST_HIT_THRESHOLD ||
+                (mediaElementFound && pageLoaded && elapsedSinceFirstSabrMs >= SABR_FAST_DECISION_MS) ||
+                elapsedSinceFirstSabrMs >= SABR_FAST_DECISION_MS + 1_000L
+            if (!sabrOnlyConfirmed) return SabrFallbackAction.WAIT
+            return if (alreadyOnFallbackPage) {
+                SabrFallbackAction.ABORT_SABR_ONLY
+            } else {
+                SabrFallbackAction.SWITCH_TO_FALLBACK_PAGE
+            }
+        }
+
+        fun extractDirectCandidateFromJsResult(rawJsResult: String?): String? {
+            if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return null
+            val decoded = runCatching {
+                val parsed = JsonParser.parseString(rawJsResult)
+                if (parsed.isJsonPrimitive && parsed.asJsonPrimitive.isString) parsed.asString else rawJsResult
+            }.getOrDefault(rawJsResult.trim('"'))
+            if (!decoded.startsWith("DIRECT_URL:")) return null
+            val candidateUrl = decoded.removePrefix("DIRECT_URL:").trim()
+            if (!candidateUrl.startsWith("http://") && !candidateUrl.startsWith("https://")) return null
+            if (!isPlayableGoogleVideoUrl(candidateUrl)) return null
+            if (extractDiagnosticParams(candidateUrl).isSabr) return null
+            return candidateUrl
+        }
+
         private val PLAY_KICK_AND_ABORT_JS = """
             (function() {
               try {
@@ -477,11 +607,57 @@ class HiddenWebViewStreamResolver(
                 for (var i = 0; i < els.length; i++) {
                   els[i].muted = true;
                   els[i].volume = 0;
+                  try {
+                    var src = els[i].currentSrc || '';
+                    if (src.indexOf('https://') === 0 &&
+                        src.indexOf('googlevideo.com/videoplayback') !== -1 &&
+                        src.indexOf('sabr=1') === -1 &&
+                        src.indexOf('/sabr/1') === -1) {
+                      return 'DIRECT_URL:' + src;
+                    }
+                  } catch (_e) {}
                   if (els[i].paused) {
                     var p = els[i].play();
                     if (p && p.catch) p.catch(function(){});
                   }
                 }
+                try {
+                  var pr = window.ytInitialPlayerResponse;
+                  if ((!pr || !pr.streamingData)) {
+                    var mp = document.getElementById('movie_player');
+                    if (mp && mp.getPlayerResponse) {
+                      pr = mp.getPlayerResponse();
+                    }
+                  }
+                  var sd = pr && pr.streamingData;
+                  if (sd) {
+                    var isUsable = function(u) {
+                      return typeof u === 'string' &&
+                        u.indexOf('googlevideo.com/videoplayback') !== -1 &&
+                        u.indexOf('sabr=1') === -1 &&
+                        u.indexOf('/sabr/1') === -1;
+                    };
+                    var adaptive = sd.adaptiveFormats || [];
+                    var bestWebm = null;
+                    for (var a = 0; a < adaptive.length; a++) {
+                      var af = adaptive[a];
+                      if (!af || af.signatureCipher || af.cipher || !isUsable(af.url)) continue;
+                      var am = (af.mimeType || '').toLowerCase();
+                      if (am.indexOf('audio/mp4') === 0) return 'DIRECT_URL:' + af.url;
+                      if (!bestWebm && am.indexOf('audio/webm') === 0) bestWebm = af.url;
+                    }
+                    if (bestWebm) return 'DIRECT_URL:' + bestWebm;
+                    var fmts = sd.formats || [];
+                    for (var f = 0; f < fmts.length; f++) {
+                      var ff = fmts[f];
+                      if (!ff || ff.signatureCipher || ff.cipher || !isUsable(ff.url)) continue;
+                      var fm = (ff.mimeType || '').toLowerCase();
+                      if (fm.indexOf('video/mp4') === 0 && (!ff.itag || String(ff.itag) === '18' || String(ff.itag) === '22')) {
+                        return 'DIRECT_URL:' + ff.url;
+                      }
+                    }
+                  }
+                } catch (_e2) {}
                 var selectors = [
                   '.ytp-large-play-button',
                   '.ytp-play-button',
@@ -588,11 +764,12 @@ class HiddenWebViewStreamResolver(
          * Classifies a `googlevideo.com/videoplayback` URL so HiddenWebView can immediately capture
          * high-bitrate pure audio (`140`/`251`/`141`/`171`), give a short grace window for low-bitrate
          * audio (`139`/`249`/`250`) or muxed MP4 (`18`/`22` used by `m.youtube.com`), and ignore
-         * video-only streams (`137`/`248`/etc.).
+         * video-only streams (`137`/`248`/etc.) as well as `sabr=1` streams that ExoPlayer cannot GET.
          */
         fun classifyGoogleVideoUrl(url: String): GoogleVideoKind {
             if (!isGoogleVideoPlaybackRequest(url)) return GoogleVideoKind.OTHER
             val params = extractDiagnosticParams(url)
+            if (params.isSabr) return GoogleVideoKind.OTHER
             val mimeLower = params.mime.lowercase()
             val itag = params.itag
 

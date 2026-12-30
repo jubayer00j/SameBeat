@@ -5341,13 +5341,13 @@ class SameBeatCoreTest {
             )
         )
 
-        // Anonymous with c=VISIONOS circuit breaker open: demotes NEWPIPE_WEB behind WEB_REMIX too
+        // Anonymous with c=VISIONOS circuit breaker open: demotes NEWPIPE_WEB to last resort behind WEBVIEW_INTERCEPT
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_VR,
                 StreamClientId.WEB_REMIX,
-                StreamClientId.NEWPIPE_WEB,
-                StreamClientId.WEBVIEW_INTERCEPT
+                StreamClientId.WEBVIEW_INTERCEPT,
+                StreamClientId.NEWPIPE_WEB
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
                 preferredClient = null,
@@ -5600,6 +5600,312 @@ class SameBeatCoreTest {
         assertFalse(midSongVision.shouldAllowFreshSameClientRetry)
         assertTrue(midSongVision.shouldExcludeFailedClient)
         assertFalse(midSongVision.shouldTripVisionOsCircuitBreaker)
+    }
+
+    @Test
+    fun androidMusicPlayerHeadersAndErrorSnippet_omitsWebAuthHeadersAndRedactsSecrets() {
+        val creds = com.listen.samebeat.data.local.YtMusicCredentials(
+            rawCookieHeader = "SAPISID=secretSapi; __Secure-3PAPISID=secret3p",
+            sapisid = "secretSapi",
+            savedAtMs = 1_000L
+        )
+
+        // ANDROID_MUSIC must omit web Origin/X-Origin/Referer and SAPISIDHASH/Cookie/AuthUser even if creds exist
+        val androidMusicHeaders = YouTubeStreamExtractor.buildInnerTubePlayerHeaders(
+            clientId = StreamClientId.ANDROID_MUSIC,
+            clientNameHeader = "21",
+            clientVersion = "7.16.53",
+            userAgent = com.listen.samebeat.playback.GoogleVideoChunkHelper.ANDROID_MUSIC_USER_AGENT,
+            origin = "https://music.youtube.com",
+            sendWebOriginHeaders = false,
+            useYouTubeMusicAuth = false,
+            visitorData = "VISITOR_123",
+            ytmCreds = creds
+        )
+        assertEquals("21", androidMusicHeaders["X-YouTube-Client-Name"])
+        assertEquals("7.16.53", androidMusicHeaders["X-YouTube-Client-Version"])
+        assertEquals(
+            com.listen.samebeat.playback.GoogleVideoChunkHelper.ANDROID_MUSIC_USER_AGENT,
+            androidMusicHeaders["User-Agent"]
+        )
+        assertEquals("VISITOR_123", androidMusicHeaders["X-Goog-Visitor-Id"])
+        assertFalse(androidMusicHeaders.containsKey("Origin"))
+        assertFalse(androidMusicHeaders.containsKey("X-Origin"))
+        assertFalse(androidMusicHeaders.containsKey("Referer"))
+        assertFalse(androidMusicHeaders.containsKey("Cookie"))
+        assertFalse(androidMusicHeaders.containsKey("Authorization"))
+        assertFalse(androidMusicHeaders.containsKey("X-Goog-AuthUser"))
+
+        // Guard prevents native clients from leaking web headers even if flags were misconfigured
+        val guardedNativeHeaders = YouTubeStreamExtractor.buildInnerTubePlayerHeaders(
+            clientId = StreamClientId.ANDROID_VR,
+            clientNameHeader = "28",
+            clientVersion = "1.61.48",
+            userAgent = com.listen.samebeat.data.stream.StreamSource.DEFAULT_STREAM_USER_AGENT,
+            origin = "https://www.youtube.com",
+            sendWebOriginHeaders = true,
+            useYouTubeMusicAuth = true,
+            visitorData = "VISITOR_VR",
+            ytmCreds = creds
+        )
+        assertFalse(guardedNativeHeaders.containsKey("Origin"))
+        assertFalse(guardedNativeHeaders.containsKey("X-Origin"))
+        assertFalse(guardedNativeHeaders.containsKey("Referer"))
+        assertFalse(guardedNativeHeaders.containsKey("Cookie"))
+        assertFalse(guardedNativeHeaders.containsKey("Authorization"))
+
+        // WEB_REMIX keeps Origin/Referer/X-Goog-AuthUser/Cookie/SAPISIDHASH when creds exist
+        val webRemixHeaders = YouTubeStreamExtractor.buildInnerTubePlayerHeaders(
+            clientId = StreamClientId.WEB_REMIX,
+            clientNameHeader = "67",
+            clientVersion = "1.20260804.16.00",
+            userAgent = "Mozilla/5.0",
+            origin = "https://music.youtube.com",
+            sendWebOriginHeaders = true,
+            useYouTubeMusicAuth = true,
+            visitorData = "VISITOR_WEB",
+            ytmCreds = creds
+        )
+        assertEquals("https://music.youtube.com", webRemixHeaders["Origin"])
+        assertEquals("https://music.youtube.com", webRemixHeaders["X-Origin"])
+        assertEquals("https://music.youtube.com/", webRemixHeaders["Referer"])
+        assertEquals("0", webRemixHeaders["X-Goog-AuthUser"])
+        assertEquals(creds.rawCookieHeader, webRemixHeaders["Cookie"])
+        assertTrue(webRemixHeaders["Authorization"].orEmpty().startsWith("SAPISIDHASH "))
+
+        // Sanitized JSON error snippet extracts status, message, and field
+        val jsonError = """
+            {
+              "error": {
+                "code": 400,
+                "status": "INVALID_ARGUMENT",
+                "message": "Request contains an invalid argument.",
+                "details": [
+                  { "fieldViolations": [ { "field": "context.client" } ] }
+                ]
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "INVALID_ARGUMENT: Request contains an invalid argument. [field=context.client]",
+            YouTubeStreamExtractor.sanitizeApiErrorSnippet(jsonError)
+        )
+
+        // Secret redaction & HTML stripping + truncation
+        val leakyBody =
+            "<html><body>Bad request Cookie=SUPER_SECRET_COOKIE; SAPISID=MY_SAPI Authorization: Bearer TOP_SECRET_JWT SAPISIDHASH 12345_hash key=AIzaSECRET</body></html>"
+        val sanitized = YouTubeStreamExtractor.sanitizeApiErrorSnippet(leakyBody)
+        assertFalse(sanitized.contains("SUPER_SECRET_COOKIE"))
+        assertFalse(sanitized.contains("MY_SAPI"))
+        assertFalse(sanitized.contains("TOP_SECRET_JWT"))
+        assertFalse(sanitized.contains("12345_hash"))
+        assertFalse(sanitized.contains("AIzaSECRET"))
+        assertFalse(sanitized.contains("<html>"))
+        assertTrue(sanitized.contains("[REDACTED]"))
+        assertTrue(YouTubeStreamExtractor.sanitizeApiErrorSnippet("x".repeat(300)).length <= 110)
+    }
+
+    @Test
+    fun visionOsCircuitBreaker_demotesToLastResortAndNeverHardSkipsNewPipe() {
+        // With cookies & breaker open: NEWPIPE_WEB stays in plan at the very end after WEBVIEW_INTERCEPT
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEBVIEW_INTERCEPT,
+                StreamClientId.NEWPIPE_WEB
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = null,
+                hasAuthCookies = true,
+                visionOsCircuitOpen = true
+            )
+        )
+
+        // Anonymous & breaker open: NEWPIPE_WEB stays in plan at the very end after WEBVIEW_INTERCEPT
+        assertEquals(
+            listOf(
+                StreamClientId.ANDROID_VR,
+                StreamClientId.WEB_REMIX,
+                StreamClientId.WEBVIEW_INTERCEPT,
+                StreamClientId.NEWPIPE_WEB
+            ),
+            YouTubeStreamExtractor.buildOrderedClientPlan(
+                preferredClient = null,
+                hasAuthCookies = false,
+                visionOsCircuitOpen = true
+            )
+        )
+
+        // VisionOS fallback allowed only when breaker is closed OR no clients remain after current
+        assertTrue(YouTubeStreamExtractor.shouldAllowVisionOsFallback(visionOsCircuitOpen = false, remainingClientsAfterCurrent = 3))
+        assertFalse(YouTubeStreamExtractor.shouldAllowVisionOsFallback(visionOsCircuitOpen = true, remainingClientsAfterCurrent = 2))
+        assertTrue(YouTubeStreamExtractor.shouldAllowVisionOsFallback(visionOsCircuitOpen = true, remainingClientsAfterCurrent = 0))
+
+        // Last-resort retry runs iff breaker is open, NEWPIPE_WEB wasn't explicitly excluded, and VisionOS wasn't tried yet
+        assertTrue(
+            YouTubeStreamExtractor.shouldRunVisionOsLastResortRetry(
+                visionOsCircuitOpen = true,
+                explicitlyExcludedClients = emptySet(),
+                attemptedClients = setOf(StreamClientId.ANDROID_VR, StreamClientId.WEB_REMIX),
+                alreadyTriedVisionOs = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunVisionOsLastResortRetry(
+                visionOsCircuitOpen = true,
+                explicitlyExcludedClients = setOf(StreamClientId.NEWPIPE_WEB),
+                attemptedClients = setOf(StreamClientId.ANDROID_VR),
+                alreadyTriedVisionOs = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunVisionOsLastResortRetry(
+                visionOsCircuitOpen = true,
+                explicitlyExcludedClients = emptySet(),
+                attemptedClients = setOf(StreamClientId.NEWPIPE_WEB),
+                alreadyTriedVisionOs = true
+            )
+        )
+    }
+
+    @Test
+    fun hiddenWebView_rejectsSabrAudioAndEvaluatesFastFailAndDirectUrlCapture() {
+        val resolver = com.listen.samebeat.data.stream.HiddenWebViewStreamResolver
+        val sabrAudioUrl =
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&c=WEB&sabr=1&sig=S"
+        assertEquals(
+            com.listen.samebeat.data.stream.GoogleVideoKind.OTHER,
+            resolver.classifyGoogleVideoUrl(sabrAudioUrl)
+        )
+        assertFalse(resolver.isPlayableGoogleVideoUrl(sabrAudioUrl))
+
+        // Wait on 0 SABR hits or when a playable candidate already exists
+        assertEquals(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.Companion.SabrFallbackAction.WAIT,
+            resolver.evaluateSabrFallbackAction(
+                hasPlayableCandidate = false,
+                pageLoaded = true,
+                mediaElementFound = true,
+                sabrRequestsOnCurrentPage = 0,
+                elapsedSinceFirstSabrMs = 5_000L,
+                alreadyOnFallbackPage = false
+            )
+        )
+        assertEquals(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.Companion.SabrFallbackAction.WAIT,
+            resolver.evaluateSabrFallbackAction(
+                hasPlayableCandidate = true,
+                pageLoaded = true,
+                mediaElementFound = true,
+                sabrRequestsOnCurrentPage = 4,
+                elapsedSinceFirstSabrMs = 5_000L,
+                alreadyOnFallbackPage = true
+            )
+        )
+
+        // Primary page switches fast on 2 SABR hits or 1 hit + media + 2500ms
+        assertEquals(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.Companion.SabrFallbackAction.SWITCH_TO_FALLBACK_PAGE,
+            resolver.evaluateSabrFallbackAction(
+                hasPlayableCandidate = false,
+                pageLoaded = false,
+                mediaElementFound = false,
+                sabrRequestsOnCurrentPage = 2,
+                elapsedSinceFirstSabrMs = 200L,
+                alreadyOnFallbackPage = false
+            )
+        )
+        assertEquals(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.Companion.SabrFallbackAction.SWITCH_TO_FALLBACK_PAGE,
+            resolver.evaluateSabrFallbackAction(
+                hasPlayableCandidate = false,
+                pageLoaded = true,
+                mediaElementFound = true,
+                sabrRequestsOnCurrentPage = 1,
+                elapsedSinceFirstSabrMs = 2_500L,
+                alreadyOnFallbackPage = false
+            )
+        )
+
+        // Fallback page aborts fast with sabr_only
+        assertEquals(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.Companion.SabrFallbackAction.ABORT_SABR_ONLY,
+            resolver.evaluateSabrFallbackAction(
+                hasPlayableCandidate = false,
+                pageLoaded = true,
+                mediaElementFound = true,
+                sabrRequestsOnCurrentPage = 2,
+                elapsedSinceFirstSabrMs = 500L,
+                alreadyOnFallbackPage = true
+            )
+        )
+
+        // Direct JS URL capture accepts non-SABR playable audio URL and rejects SABR / non-playable
+        val goodDirect =
+            "https://rr2---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&c=WEB&sig=OK"
+        assertEquals(
+            goodDirect,
+            resolver.extractDirectCandidateFromJsResult("\"DIRECT_URL:$goodDirect\"")
+        )
+        assertNull(resolver.extractDirectCandidateFromJsResult("\"DIRECT_URL:$sabrAudioUrl\""))
+        assertNull(resolver.extractDirectCandidateFromJsResult("\"DIRECT_URL:https://example.com/notgv\""))
+        assertNull(resolver.extractDirectCandidateFromJsResult("\"KICKED:1\""))
+
+        // isTransientResolutionError must NOT falsely retry ParsingException, VISIONOS, or aborted(sabr_only)
+        assertFalse(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError(
+                "WEB_REMIX: ParsingException: Could not parse deobfuscation function"
+            )
+        )
+        assertFalse(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError(
+                "NewPipeExtractor: c=VISIONOS deferred (session circuit breaker active)"
+            )
+        )
+        assertFalse(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError(
+                "ANDROID_MUSIC: Player API HTTP 400 | HiddenWebView: aborted(sabr_only) (timeout hint)"
+            )
+        )
+        assertTrue(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError(
+                "java.io.IOException: unexpected end of stream"
+            )
+        )
+        assertTrue(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("HTTP 403 Forbidden")
+        )
+        assertTrue(
+            com.listen.samebeat.playback.PlaybackController.isTransientResolutionError("Sign in to confirm you're not a bot")
+        )
+    }
+
+    @Test
+    fun playbackErrorRetentionPolicy_preservesLastErrorUntilPlaybackActuallyStarts() {
+        val policy = com.listen.samebeat.playback.PlaybackErrorRetentionPolicy
+        val initialErr = "ANDROID_MUSIC: Player API HTTP 400 (INVALID_ARGUMENT)"
+
+        assertEquals(initialErr, policy.nextErrorOnResolvingEntry(initialErr))
+        assertEquals(initialErr, policy.nextErrorOnSourcePrepared(initialErr))
+        assertEquals(initialErr, policy.nextErrorOnSilentRecovery(initialErr, null))
+        assertEquals(initialErr, policy.nextErrorOnSilentRecovery(initialErr, "  "))
+        assertEquals(
+            "WEB_REMIX: ciphered (6)",
+            policy.nextErrorOnSilentRecovery(initialErr, "WEB_REMIX: ciphered (6)")
+        )
+        assertEquals(
+            initialErr,
+            policy.nextErrorOnPlaybackStateChanged(initialErr, isReady = false, isPlaying = false)
+        )
+        assertEquals(
+            initialErr,
+            policy.nextErrorOnPlaybackStateChanged(initialErr, isReady = true, isPlaying = false)
+        )
+        assertNull(
+            policy.nextErrorOnPlaybackStateChanged(initialErr, isReady = true, isPlaying = true)
+        )
     }
 }
 

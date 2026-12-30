@@ -318,7 +318,11 @@ class PlaybackController(
                 }
                 retryCountForCurrentTrack = 0
                 consecutiveFailedTracks = 0
-                lastPlaybackErrorMsg = null
+                lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnPlaybackStateChanged(
+                    currentError = lastPlaybackErrorMsg,
+                    isReady = true,
+                    isPlaying = true
+                )
                 lastChunkErrorMsg = null
                 lastChunkErrorCParam = null
                 lastChunkErrorByteOffset = null
@@ -1060,13 +1064,14 @@ class PlaybackController(
                 failedClientsForCurrentTrack.clear()
             }
 
-            // Suppress stale failed-client diagnostics and dead IDLE state during silent fallback recovery
+            // Suppress dead IDLE state during silent fallback recovery while preserving Last Error in Diagnostics
             if (decision.suppressDeadErrorState) {
                 cachedSource = null
-                lastPlaybackErrorMsg = null
-            } else {
-                lastPlaybackErrorMsg = combinedMessage
             }
+            lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnSilentRecovery(
+                currentError = lastPlaybackErrorMsg,
+                newError = combinedMessage
+            )
             isResolvingStream = true
             Log.i(
                 TAG,
@@ -1373,7 +1378,7 @@ class PlaybackController(
             resetTrackRetryState()
             streamExtractor.clearTrackCooldowns(track.id)
             cachedSource = null
-            lastPlaybackErrorMsg = null
+            lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnResolvingEntry(lastPlaybackErrorMsg)
             lastAudioTrackSelected = false
             lastSelectedAudioMime = null
             streamExtractor.resetDiagnostics()
@@ -1518,7 +1523,7 @@ class PlaybackController(
             resetTrackRetryState()
             streamExtractor.clearTrackCooldowns(track.id)
             cachedSource = null
-            lastPlaybackErrorMsg = null
+            lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnResolvingEntry(lastPlaybackErrorMsg)
             lastAudioTrackSelected = false
             lastSelectedAudioMime = null
             streamExtractor.resetDiagnostics()
@@ -1650,7 +1655,6 @@ class PlaybackController(
                         probeHttpCode = 200
                     )
                     cachedSource = localSource
-                    lastPlaybackErrorMsg = null
                     lastSelectedAudioMime = offlineDecision.mimeType
                     val artUri = track.thumbUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                         ?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -1701,21 +1705,19 @@ class PlaybackController(
 
         val resolved = try {
             isResolvingStream = true
+            cachedSource = null
             if (attemptNumber == 0) {
-                cachedSource = null
                 lastSelectedAudioMime = null
-                lastPlaybackErrorMsg = null
-                lastChunkErrorMsg = null
                 lastChunkErrorCParam = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
                 streamExtractor.resetDiagnostics()
             } else {
-                cachedSource = null
                 lastChunkErrorCParam = null
                 lastChunkErrorByteOffset = null
                 lastChunkErrorHttpCode = null
             }
+            lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnResolvingEntry(lastPlaybackErrorMsg)
             publishLiveStateAndDiagnostics()
             resolveStreamRethrowingCancellation {
                 streamExtractor.resolve(
@@ -1740,7 +1742,7 @@ class PlaybackController(
 
         resolved.onSuccess { source ->
             cachedSource = source
-            lastPlaybackErrorMsg = null
+            lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnSourcePrepared(lastPlaybackErrorMsg)
             val mediaUri = source.audioUri
 
             if (!isValidPlayableUri(mediaUri)) {
@@ -1822,6 +1824,10 @@ class PlaybackController(
                     TAG,
                     "[SameBeatPlayback] Silent auto-retry after transient resolution error " +
                         "track=${track.id} resumePosMs=$resumePos err=$errMsg"
+                )
+                lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnSilentRecovery(
+                    currentError = lastPlaybackErrorMsg,
+                    newError = errMsg
                 )
                 isResolvingStream = true
                 publishLiveStateAndDiagnostics()
@@ -2077,6 +2083,7 @@ class PlaybackController(
 
         internal fun isTransientResolutionError(message: String?): Boolean {
             val lower = message?.lowercase().orEmpty()
+            if (lower.contains("aborted(sabr_only)")) return false
             return lower.contains("403") ||
                 lower.contains("410") ||
                 lower.contains("429") ||
@@ -2086,10 +2093,31 @@ class PlaybackController(
                 lower.contains("timed out") ||
                 lower.contains("network") ||
                 lower.contains("connection") ||
-                lower.contains("io") ||
+                lower.contains("ioexception") ||
+                lower.contains("socket") ||
+                lower.contains("reset") ||
                 lower.contains("eof")
         }
     }
+}
+
+/**
+ * Pure policy retaining `lastPlaybackError` across RESOLVING / silent retries / source prepare
+ * until ExoPlayer actually reaches `STATE_READY && isPlaying`.
+ */
+object PlaybackErrorRetentionPolicy {
+    fun nextErrorOnResolvingEntry(currentError: String?): String? = currentError
+
+    fun nextErrorOnSilentRecovery(currentError: String?, newError: String?): String? =
+        newError?.takeIf { it.isNotBlank() } ?: currentError
+
+    fun nextErrorOnSourcePrepared(currentError: String?): String? = currentError
+
+    fun nextErrorOnPlaybackStateChanged(
+        currentError: String?,
+        isReady: Boolean,
+        isPlaying: Boolean
+    ): String? = if (isReady && isPlaying) null else currentError
 }
 
 /**
