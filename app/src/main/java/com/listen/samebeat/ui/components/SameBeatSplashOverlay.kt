@@ -3,6 +3,7 @@ package com.listen.samebeat.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,63 +27,72 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.R
+import com.listen.samebeat.data.model.SameBeatUiStyle
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Fast, OLED-native Midnight Aurora opening transition (~900ms total).
- * Showcases the live animated woven-ring [LiveSameBeatLogo] blooming into the wordmark,
- * and gracefully skips immediately when Android reduced-motion / animator scale is 0.
+ * Per-UI animated opening splash (~850–900ms total) matching the active [SameBeatUiStyle]:
+ *  - Minimal Pro: pure #080808 matte black + crisp scale/fade of exact white interlocking logo.
+ *  - Liquid Glass: deep slate-navy ambient glowing mesh + translucent frosted glass loop shimmer.
+ *  - Midnight Aurora: #0A0F1D deep midnight navy + cyan-to-violet glowing aurora loop.
+ *
+ * Respects Android reduced-motion (`ANIMATOR_DURATION_SCALE == 0f`).
  */
 @Composable
 fun SameBeatSplashOverlay(
     onFinished: () -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = LocalSameBeatTheme.current
     val animationsEnabled = remember(context) { isSystemAnimatorEnabled(context) }
 
-    val logoScale = remember { Animatable(if (animationsEnabled) 0.80f else 1f) }
+    val logoScale = remember { Animatable(if (animationsEnabled) 0.84f else 1f) }
     val logoAlpha = remember { Animatable(if (animationsEnabled) 0f else 1f) }
     val glowScale = remember { Animatable(0.76f) }
     val glowAlpha = remember { Animatable(0f) }
     val titleAlpha = remember { Animatable(if (animationsEnabled) 0f else 1f) }
-    val titleOffsetY = remember { Animatable(if (animationsEnabled) 12f else 0f) }
+    val titleOffsetY = remember { Animatable(if (animationsEnabled) 10f else 0f) }
     val overlayAlpha = remember { Animatable(1f) }
 
-    LaunchedEffect(animationsEnabled) {
+    LaunchedEffect(animationsEnabled, tokens.style) {
         if (!animationsEnabled) {
             delay(180L)
             onFinished()
             return@LaunchedEffect
         }
 
-        // Phase 1: Live woven-ring scale-in + radial aurora glow bloom
         val logoJob = launch {
             logoAlpha.animateTo(1f, animationSpec = tween(240, easing = FastOutSlowInEasing))
         }
         val scaleJob = launch {
-            logoScale.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+            logoScale.animateTo(1f, animationSpec = tween(380, easing = FastOutSlowInEasing))
         }
         val glowJob = launch {
-            launch {
-                glowAlpha.animateTo(0.52f, animationSpec = tween(380, easing = FastOutSlowInEasing))
-                glowAlpha.animateTo(0.24f, animationSpec = tween(300, easing = FastOutSlowInEasing))
+            if (tokens.style != SameBeatUiStyle.MINIMAL_PRO) {
+                launch {
+                    glowAlpha.animateTo(0.48f, animationSpec = tween(360, easing = FastOutSlowInEasing))
+                    glowAlpha.animateTo(0.22f, animationSpec = tween(280, easing = FastOutSlowInEasing))
+                }
+                glowScale.animateTo(1.16f, animationSpec = tween(640, easing = FastOutSlowInEasing))
             }
-            glowScale.animateTo(1.16f, animationSpec = tween(680, easing = FastOutSlowInEasing))
         }
 
-        // Phase 2: Crisp wordmark rise & fade-in
-        delay(130L)
+        delay(120L)
         val titleJob = launch {
             launch {
-                titleAlpha.animateTo(1f, animationSpec = tween(300, easing = FastOutSlowInEasing))
+                titleAlpha.animateTo(1f, animationSpec = tween(280, easing = FastOutSlowInEasing))
             }
-            titleOffsetY.animateTo(0f, animationSpec = tween(300, easing = FastOutSlowInEasing))
+            titleOffsetY.animateTo(0f, animationSpec = tween(280, easing = FastOutSlowInEasing))
         }
 
         logoJob.join()
@@ -90,56 +100,100 @@ fun SameBeatSplashOverlay(
         titleJob.join()
         glowJob.join()
 
-        // Brief settle, then fade cleanly straight into Home (~900ms total)
         delay(80L)
-        overlayAlpha.animateTo(0f, animationSpec = tween(210, easing = FastOutSlowInEasing))
+        overlayAlpha.animateTo(0f, animationSpec = tween(200, easing = FastOutSlowInEasing))
         onFinished()
+    }
+
+    val backdropModifier = when (tokens.style) {
+        SameBeatUiStyle.MINIMAL_PRO -> Modifier.background(Color(0xFF080808))
+        SameBeatUiStyle.LIQUID_GLASS -> Modifier.sameBeatAppBackdrop(tokens)
+        SameBeatUiStyle.MIDNIGHT_AURORA -> Modifier.background(Color(0xFF0A0F1D))
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .alpha(overlayAlpha.value)
-            .background(SameBeatColors.Background),
+            .then(backdropModifier),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle radial Midnight Aurora glow pulse behind the woven-ring mark
-        Box(
-            modifier = Modifier
-                .size(248.dp)
-                .scale(glowScale.value)
-                .alpha(glowAlpha.value)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            SameBeatColors.AuroraCyan.copy(alpha = 0.55f),
-                            SameBeatColors.AuroraEmerald.copy(alpha = 0.28f),
-                            SameBeatColors.AuroraLavender.copy(alpha = 0.14f),
-                            Color.Transparent
+        when (tokens.style) {
+            SameBeatUiStyle.MINIMAL_PRO -> {
+                // Pure #080808 matte black — zero glow, zero gradient
+            }
+
+            SameBeatUiStyle.LIQUID_GLASS -> {
+                Box(
+                    modifier = Modifier
+                        .size(260.dp)
+                        .scale(glowScale.value)
+                        .alpha(glowAlpha.value)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF38BDF8).copy(alpha = 0.50f),
+                                    Color(0xFF2DD4BF).copy(alpha = 0.24f),
+                                    Color(0xFFC4B5FD).copy(alpha = 0.16f),
+                                    Color.Transparent
+                                )
+                            )
                         )
-                    )
                 )
-        )
+            }
+
+            SameBeatUiStyle.MIDNIGHT_AURORA -> {
+                Box(
+                    modifier = Modifier
+                        .size(252.dp)
+                        .scale(glowScale.value)
+                        .alpha(glowAlpha.value)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF22D3EE).copy(alpha = 0.52f),
+                                    Color(0xFF10B981).copy(alpha = 0.26f),
+                                    Color(0xFFA78BFA).copy(alpha = 0.20f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+            }
+        }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            LiveSameBeatLogo(
-                state = LiveLogoState.PLAYING,
-                size = 112.dp,
-                showHaloRings = true,
-                modifier = Modifier
-                    .scale(logoScale.value)
-                    .alpha(logoAlpha.value)
-            )
+            if (tokens.style == SameBeatUiStyle.MINIMAL_PRO) {
+                Image(
+                    painter = painterResource(id = R.drawable.samebeat_minimal_logo),
+                    contentDescription = "SameBeat",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(104.dp)
+                        .scale(logoScale.value)
+                        .alpha(logoAlpha.value)
+                )
+            } else {
+                LiveSameBeatLogo(
+                    state = LiveLogoState.PLAYING,
+                    size = 112.dp,
+                    showHaloRings = tokens.style == SameBeatUiStyle.MIDNIGHT_AURORA,
+                    modifier = Modifier
+                        .scale(logoScale.value)
+                        .alpha(logoAlpha.value)
+                )
+            }
 
             Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = "SameBeat",
-                color = SameBeatColors.PrimaryText,
+                color = if (tokens.style == SameBeatUiStyle.MINIMAL_PRO) Color.White else tokens.primaryText,
                 fontSize = 27.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
@@ -150,16 +204,17 @@ fun SameBeatSplashOverlay(
                     .alpha(titleAlpha.value)
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Box(
-                modifier = Modifier
-                    .width(44.dp)
-                    .height(2.5.dp)
-                    .alpha(titleAlpha.value * 0.9f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(SameBeatColors.AuroraGradient)
-            )
+            if (tokens.style != SameBeatUiStyle.MINIMAL_PRO) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(2.5.dp)
+                        .alpha(titleAlpha.value * 0.9f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(tokens.auroraGradient)
+                )
+            }
         }
     }
 }

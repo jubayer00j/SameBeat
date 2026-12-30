@@ -93,7 +93,7 @@ class PreferencesRepository(context: Context) {
         defaultLyricsProvider = prefs.getString(KEY_DEFAULT_LYRICS_PROVIDER, "AUTO") ?: "AUTO",
         karaokeSweepEnabled = prefs.getBoolean(KEY_KARAOKE_SWEEP_ENABLED, true),
         uiStyle = com.listen.samebeat.data.model.SameBeatUiStyle.fromId(
-            prefs.getString(KEY_UI_STYLE, com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA.id)
+            prefs.getString(KEY_UI_STYLE, com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO.id)
         )
     )
 

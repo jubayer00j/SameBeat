@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -108,9 +109,20 @@ fun SameBeatArtwork(
     contentDescription: String?,
     imageLoader: ImageLoader,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 12.dp
+    cornerRadius: Dp = 12.dp,
+    highRes: Boolean = false
 ) {
     val context = LocalContext.current
+    val (primaryUrl, fallbackUrl) = remember(url, highRes) {
+        if (highRes) {
+            com.listen.samebeat.data.model.ArtworkUrlUpscaler.upscaleCandidates(url)
+        } else {
+            url to null
+        }
+    }
+    var useFallback by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+    val resolvedUrl = if (useFallback && fallbackUrl != null) fallbackUrl else primaryUrl
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
@@ -123,11 +135,18 @@ fun SameBeatArtwork(
             tint = SameBeatColors.AuroraCyan.copy(alpha = 0.35f),
             modifier = Modifier.size(20.dp)
         )
-        if (!url.isNullOrBlank()) {
+        if (!resolvedUrl.isNullOrBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(url)
+                    .data(resolvedUrl)
                     .crossfade(true)
+                    .listener(
+                        onError = { _, _ ->
+                            if (!useFallback && fallbackUrl != null) {
+                                useFallback = true
+                            }
+                        }
+                    )
                     .build(),
                 imageLoader = imageLoader,
                 contentDescription = contentDescription,
@@ -245,8 +264,9 @@ fun DownloadedTrackBadge(
 
 /**
  * Soft blurred album art ambient glow for Liquid Glass Now Playing & LyricsSheet.
- * Uses RenderEffect blur on API 31+ and a zero-cost 32x32 hardware-upscaled bilinear glow
- * on API 26–30 (Android 8.1) so scrolling and playback stay silky smooth on 3 GB RAM.
+ * Uses upscaled artwork + RenderEffect blur on API 31+, and a fast one-time off-main-thread
+ * StackBlur on a ~120x120 bitmap (cached in memory per URL) before bilinear upscaling on
+ * API 26–30 (Android 8.1) so there is zero blocky silhouette and smooth 60fps scrolling.
  */
 @Composable
 fun LiquidGlassAlbumBackdrop(
@@ -259,24 +279,80 @@ fun LiquidGlassAlbumBackdrop(
     val tokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
     if (!tokens.isGlassStyle) return
 
+    val (primaryUrl, fallbackUrl) = remember(artworkUrl) {
+        com.listen.samebeat.data.model.ArtworkUrlUpscaler.upscaleCandidates(artworkUrl)
+    }
+    val isApi31Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+
     Box(modifier = modifier.fillMaxSize()) {
-        if (!artworkUrl.isNullOrBlank()) {
-            val isApi31Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-            val reqBuilder = ImageRequest.Builder(context)
-                .data(artworkUrl)
-                .crossfade(true)
-            if (!isApi31Plus) {
-                reqBuilder.size(32, 32)
+        if (!primaryUrl.isNullOrBlank()) {
+            if (isApi31Plus) {
+                var useFallback by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+                val resolvedUrl = if (useFallback && fallbackUrl != null) fallbackUrl else primaryUrl
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(resolvedUrl)
+                        .crossfade(true)
+                        .listener(
+                            onError = { _, _ ->
+                                if (!useFallback && fallbackUrl != null) {
+                                    useFallback = true
+                                }
+                            }
+                        )
+                        .build(),
+                    imageLoader = imageLoader,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(36.dp)
+                )
+            } else {
+                val blurRadius = 12
+                val cacheKey = "${primaryUrl}_$blurRadius"
+                var blurredBitmap by remember(cacheKey) {
+                    mutableStateOf<android.graphics.Bitmap?>(FastStackBlur.getCached(cacheKey))
+                }
+                LaunchedEffect(cacheKey, fallbackUrl) {
+                    val cached = FastStackBlur.getCached(cacheKey)
+                    if (cached != null) {
+                        blurredBitmap = cached
+                        return@LaunchedEffect
+                    }
+                    val computed = withContext(Dispatchers.IO) {
+                        suspend fun loadSmall(target: String): android.graphics.Bitmap? {
+                            val req = ImageRequest.Builder(context)
+                                .data(target)
+                                .size(120, 120)
+                                .allowHardware(false)
+                                .build()
+                            val res = imageLoader.execute(req) as? SuccessResult
+                            return (res?.drawable as? BitmapDrawable)?.bitmap
+                        }
+                        runCatching {
+                            val src = loadSmall(primaryUrl)
+                                ?: fallbackUrl?.let { loadSmall(it) }
+                                ?: return@runCatching null
+                            FastStackBlur.blur(src, radius = blurRadius, maxDim = 120)
+                        }.getOrNull()
+                    }
+                    if (computed != null) {
+                        FastStackBlur.putCached(cacheKey, computed)
+                        blurredBitmap = computed
+                    }
+                }
+                val bmp = blurredBitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    androidx.compose.foundation.Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
-            AsyncImage(
-                model = reqBuilder.build(),
-                imageLoader = imageLoader,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (isApi31Plus) Modifier.blur(36.dp) else Modifier)
-            )
         }
         // Soft atmospheric tint + dark frosted scrim so glass cards and white text stay razor crisp
         Box(
@@ -1026,9 +1102,10 @@ private fun MinimalProHeroNowPlaying(
                     contentDescription = track.title,
                     imageLoader = imageLoader,
                     cornerRadius = 10.dp,
+                    highRes = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(316.dp)
+                        .height(288.dp)
                 )
             }
 

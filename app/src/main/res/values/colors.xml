@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="oled_black">#000000</color>
+    <color name="minimal_black">#080808</color>
     <color name="aurora_surface">#0E1015</color>
     <color name="aurora_border">#1F242E</color>
     <color name="aurora_cyan">#22D3EE</color>

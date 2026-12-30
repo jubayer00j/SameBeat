@@ -280,7 +280,7 @@ val LocalSameBeatTheme = compositionLocalOf { SameBeatThemeTokens.MidnightAurora
  * updates live when switching [SameBeatUiStyle].
  */
 object SameBeatColors {
-    private var activeTokens by mutableStateOf(SameBeatThemeTokens.MidnightAurora)
+    private var activeTokens by mutableStateOf(SameBeatThemeTokens.MinimalPro)
 
     fun applyTokens(tokens: SameBeatThemeTokens) {
         if (activeTokens.style != tokens.style) {
@@ -585,7 +585,7 @@ private fun buildTypography(tokens: SameBeatThemeTokens): Typography = Typograph
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
-        color = tokens.primaryText
+        color = Color.Unspecified
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -605,7 +605,7 @@ private fun buildTypography(tokens: SameBeatThemeTokens): Typography = Typograph
 
 @Composable
 fun SameBeatTheme(
-    uiStyle: SameBeatUiStyle = SameBeatUiStyle.MIDNIGHT_AURORA,
+    uiStyle: SameBeatUiStyle = SameBeatUiStyle.MINIMAL_PRO,
     content: @Composable () -> Unit
 ) {
     val tokens = SameBeatThemeTokens.forStyle(uiStyle)

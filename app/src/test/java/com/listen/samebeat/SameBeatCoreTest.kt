@@ -4693,17 +4693,21 @@ class SameBeatCoreTest {
             assertEquals(style, com.listen.samebeat.data.model.SameBeatUiStyle.fromId(style.id))
             assertEquals(style, com.listen.samebeat.data.model.SameBeatUiStyle.fromId(style.id.lowercase()))
         }
-        // Unknown / blank defaults safely to Midnight Aurora
+        // Unknown / blank defaults safely to Minimal Pro (new fresh-install default)
         assertEquals(
-            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO,
+            com.listen.samebeat.data.model.UserPreferences().uiStyle
+        )
+        assertEquals(
+            com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO,
             com.listen.samebeat.data.model.SameBeatUiStyle.fromId(null)
         )
         assertEquals(
-            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO,
             com.listen.samebeat.data.model.SameBeatUiStyle.fromId("")
         )
         assertEquals(
-            com.listen.samebeat.data.model.SameBeatUiStyle.MIDNIGHT_AURORA,
+            com.listen.samebeat.data.model.SameBeatUiStyle.MINIMAL_PRO,
             com.listen.samebeat.data.model.SameBeatUiStyle.fromId("UNKNOWN_THEME")
         )
 
@@ -4738,6 +4742,48 @@ class SameBeatCoreTest {
         assertEquals(androidx.compose.ui.graphics.Color(0xFF212121), minimal.miniPlayerSurface)
         assertEquals(androidx.compose.ui.graphics.Color(0xFFFFFFFF), minimal.accentPrimary)
         assertEquals(androidx.compose.ui.graphics.Color(0xFF1DB954), minimal.accentSecondary)
+    }
+
+    @Test
+    fun artworkUrlUpscaler_upgradesCdnThumbnailsWithFallback() {
+        val upscaler = com.listen.samebeat.data.model.ArtworkUrlUpscaler
+
+        // lh3.googleusercontent.com =w120-h120-l90-rj -> =w720-h720-l90-rj with fallback
+        val lh3Low = "https://lh3.googleusercontent.com/abc123=w120-h120-l90-rj"
+        val (lh3Up, lh3Fb) = upscaler.upscaleCandidates(lh3Low)
+        assertEquals("https://lh3.googleusercontent.com/abc123=w720-h720-l90-rj", lh3Up)
+        assertEquals(lh3Low, lh3Fb)
+
+        // yt3.ggpht.com =s120-c-k-c0x00ffffff-no-rj -> =s720 with fallback
+        val ggphtLow = "https://yt3.ggpht.com/xyz=s120-c-k-c0x00ffffff-no-rj"
+        val (ggphtUp, ggphtFb) = upscaler.upscaleCandidates(ggphtLow)
+        assertEquals("https://yt3.ggpht.com/xyz=s720", ggphtUp)
+        assertEquals(ggphtLow, ggphtFb)
+
+        // Already high-res Google CDN URL must NOT be downgraded
+        val lh3High = "https://lh3.googleusercontent.com/abc123=w1200-h1200-l90-rj"
+        assertEquals(lh3High to null, upscaler.upscaleCandidates(lh3High))
+
+        val ggphtHigh = "https://yt3.ggpht.com/xyz=s900"
+        assertEquals(ggphtHigh to null, upscaler.upscaleCandidates(ggphtHigh))
+
+        // i.ytimg.com hqdefault / mqdefault -> maxresdefault with original fallback
+        val ytHq = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg" to ytHq,
+            upscaler.upscaleCandidates(ytHq)
+        )
+        val ytMq = "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg?sqp=123"
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg?sqp=123" to ytMq,
+            upscaler.upscaleCandidates(ytMq)
+        )
+
+        // Null, blank, and unrelated URLs pass through safely
+        assertEquals(null to null, upscaler.upscaleCandidates(null))
+        assertEquals(null to null, upscaler.upscaleCandidates("   "))
+        val other = "https://example.com/cover.png"
+        assertEquals(other to null, upscaler.upscaleCandidates(other))
     }
 }
 

@@ -713,13 +713,14 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                                                     containerColor = SameBeatColors.AuroraCyan,
-                                                    contentColor = SameBeatColors.Background
+                                                    contentColor = if (SameBeatColors.IsMinimalStyle) androidx.compose.ui.graphics.Color(0xFF080808) else SameBeatColors.Background
                                                 ),
                                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 androidx.compose.material3.Text(
                                                     text = dialogConfig.continueSoloLabel,
+                                                    color = if (SameBeatColors.IsMinimalStyle) androidx.compose.ui.graphics.Color(0xFF080808) else SameBeatColors.Background,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                                 )
                                             }

@@ -813,7 +813,7 @@ data class UserPreferences(
     val smartDownloadBudgetMb: Int = 500,
     val defaultLyricsProvider: String = "AUTO",
     val karaokeSweepEnabled: Boolean = true,
-    val uiStyle: SameBeatUiStyle = SameBeatUiStyle.MIDNIGHT_AURORA
+    val uiStyle: SameBeatUiStyle = SameBeatUiStyle.MINIMAL_PRO
 )
 
 enum class SameBeatUiStyle(
@@ -821,27 +821,27 @@ enum class SameBeatUiStyle(
     val displayName: String,
     val subtitle: String
 ) {
-    MIDNIGHT_AURORA(
-        id = "MIDNIGHT_AURORA",
-        displayName = "Midnight Aurora",
-        subtitle = "OLED black with cyan & emerald aurora glow"
+    MINIMAL_PRO(
+        id = "MINIMAL_PRO",
+        displayName = "Minimal Pro",
+        subtitle = "Matte black, crisp contrast, zero glow"
     ),
     LIQUID_GLASS(
         id = "LIQUID_GLASS",
         displayName = "Liquid Glass",
         subtitle = "Translucent frosted glass & specular highlights"
     ),
-    MINIMAL_PRO(
-        id = "MINIMAL_PRO",
-        displayName = "Minimal Pro",
-        subtitle = "Flat charcoal, crisp contrast, zero glow"
+    MIDNIGHT_AURORA(
+        id = "MIDNIGHT_AURORA",
+        displayName = "Midnight Aurora",
+        subtitle = "OLED black with cyan & emerald aurora glow"
     );
 
     companion object {
         fun fromId(raw: String?): SameBeatUiStyle {
             val clean = raw?.trim().orEmpty()
             return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true) }
-                ?: MIDNIGHT_AURORA
+                ?: MINIMAL_PRO
         }
     }
 }

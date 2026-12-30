@@ -1576,20 +1576,25 @@ private fun SoloSearchTab(
                                 enableDismissFromStartToEnd = false,
                                 enableDismissFromEndToStart = true,
                                 backgroundContent = {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(SameBeatColors.DangerCoral.copy(alpha = 0.18f))
-                                            .padding(end = 14.dp),
-                                        contentAlignment = Alignment.CenterEnd
-                                    ) {
-                                        Text(
-                                            text = "Remove",
-                                            color = SameBeatColors.DangerCoral,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                    val showSwipeBg =
+                                        dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                                            dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                                    if (showSwipeBg) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(SameBeatColors.DangerCoral.copy(alpha = 0.18f))
+                                                .padding(end = 14.dp),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Text(
+                                                text = "Remove",
+                                                color = SameBeatColors.DangerCoral,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                 }
                             ) {
@@ -2258,20 +2263,25 @@ private fun SoloLibraryTab(
                                     enableDismissFromStartToEnd = false,
                                     enableDismissFromEndToStart = true,
                                     backgroundContent = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(SameBeatColors.DangerCoral.copy(alpha = 0.2f))
-                                                .padding(end = 16.dp),
-                                            contentAlignment = Alignment.CenterEnd
-                                        ) {
-                                            Text(
-                                                text = "Delete",
-                                                color = SameBeatColors.DangerCoral,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                        val showSwipeBg =
+                                            dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                                                dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                                        if (showSwipeBg) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(SameBeatColors.DangerCoral.copy(alpha = 0.22f))
+                                                    .padding(end = 16.dp),
+                                                contentAlignment = Alignment.CenterEnd
+                                            ) {
+                                                Text(
+                                                    text = "Delete",
+                                                    color = SameBeatColors.DangerCoral,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
                                     }
                                 ) {
@@ -2279,11 +2289,14 @@ private fun SoloLibraryTab(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .let { mod ->
-                                                val isMinimalDl = LocalSameBeatTheme.current.isMinimalStyle
-                                                if (isMinimalDl) {
-                                                    mod.clip(RoundedCornerShape(8.dp))
-                                                } else {
-                                                    mod
+                                                val dlTokens = LocalSameBeatTheme.current
+                                                when {
+                                                    dlTokens.isMinimalStyle -> mod
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(dlTokens.background)
+                                                    dlTokens.isGlassStyle -> mod
+                                                        .sameBeatCardSurface(RoundedCornerShape(14.dp), dlTokens)
+                                                    else -> mod
                                                         .clip(RoundedCornerShape(14.dp))
                                                         .background(SameBeatColors.SurfaceCard)
                                                         .border(

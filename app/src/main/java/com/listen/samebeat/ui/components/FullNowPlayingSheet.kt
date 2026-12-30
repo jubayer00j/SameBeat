@@ -151,7 +151,6 @@ fun FullNowPlayingScreen(
     }
 
     val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     Box(
         modifier = Modifier
@@ -330,7 +329,7 @@ fun FullNowPlayingScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            if (currentTrack != null && !themeTokens.isMinimalStyle) {
+            if (currentTrack != null) {
                 item(key = "full_lyrics_strip_card") {
                     ThreeLineLyricsStripCard(
                         track = currentTrack,
@@ -556,75 +555,6 @@ fun FullNowPlayingScreen(
                         isDownloaded = entry.track.id in completedDownloadIds,
                         isDownloading = entry.track.id in downloadingIds
                     )
-                }
-            }
-        }
-
-        if (themeTokens.isMinimalStyle) {
-            // Minimal borderless flat bottom drawer tabs (LYRICS | UP NEXT) with subtle drag handle pill
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .background(Color(0xFF181818))
-                    .padding(top = 8.dp, bottom = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(34.dp)
-                        .height(3.5.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF454545))
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onOpenLyrics)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "LYRICS",
-                            color = Color(0xFFD4D4D4),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.2.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                scope.launch {
-                                    listState.animateScrollToItem(1)
-                                }
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (localEntries.isNotEmpty()) "UP NEXT (${localEntries.size})" else "UP NEXT",
-                            color = Color(0xFFD4D4D4),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.2.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
                 }
             }
         }
@@ -1052,43 +982,46 @@ fun ThreeLineLyricsStripCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .let { mod ->
-                    if (stripThemeTokens.isGlassStyle) {
-                        mod
-                            .sameBeatCardSurface(shape = cardShape, tokens = stripThemeTokens)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        accentColor.copy(alpha = 0.14f),
-                                        Color.Transparent
-                                    ),
-                                    radius = 520f
-                                )
-                            )
-                    } else {
-                        mod
-                            .clip(cardShape)
-                            .background(SameBeatColors.SurfaceCard)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        accentColor.copy(alpha = 0.20f),
-                                        accentColor.copy(alpha = 0.06f),
-                                        Color.Transparent
-                                    ),
-                                    radius = 520f
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.verticalGradient(
-                                    listOf(
-                                        accentColor.copy(alpha = 0.48f),
-                                        accentColor.copy(alpha = 0.16f),
-                                        SameBeatColors.BorderSubtle
+                    when {
+                        stripThemeTokens.isMinimalStyle ->
+                            mod.sameBeatCardSurface(shape = cardShape, tokens = stripThemeTokens)
+                        stripThemeTokens.isGlassStyle ->
+                            mod
+                                .sameBeatCardSurface(shape = cardShape, tokens = stripThemeTokens)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            accentColor.copy(alpha = 0.14f),
+                                            Color.Transparent
+                                        ),
+                                        radius = 520f
                                     )
-                                ),
-                                shape = cardShape
-                            )
+                                )
+                        else ->
+                            mod
+                                .clip(cardShape)
+                                .background(SameBeatColors.SurfaceCard)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            accentColor.copy(alpha = 0.20f),
+                                            accentColor.copy(alpha = 0.06f),
+                                            Color.Transparent
+                                        ),
+                                        radius = 520f
+                                    )
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(
+                                            accentColor.copy(alpha = 0.48f),
+                                            accentColor.copy(alpha = 0.16f),
+                                            SameBeatColors.BorderSubtle
+                                        )
+                                    ),
+                                    shape = cardShape
+                                )
                     }
                 }
                 .clickable(onClick = onOpenFullLyrics)

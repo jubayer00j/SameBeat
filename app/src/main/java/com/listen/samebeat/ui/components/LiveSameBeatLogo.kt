@@ -586,94 +586,20 @@ private fun buildRoundedTriangleLoopPath(
 }
 
 /**
- * Minimal Pro crisp pure-white interlocking 3-ribbon rounded-triangle play-loop mark.
- * Zero glow, zero gradient, zero square background tile.
+ * Minimal Pro exact 3-ribbon interlocking curved rounded-triangle play-loop mark
+ * bundled from the official logo asset (transparent background, zero glow, zero square box).
  */
 @Composable
 private fun MinimalProTriangleLogo(
     size: Dp,
     modifier: Modifier = Modifier
 ) {
-    val segA = remember { Path() }
-    val segB = remember { Path() }
-    val segC = remember { Path() }
-    val cutA = remember { Path() }
-    val cutB = remember { Path() }
-    val cutC = remember { Path() }
-
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val minDim = this.size.minDimension
-
-        val pTop = Offset(w * 0.24f, h * 0.14f)
-        val pRight = Offset(w * 0.86f, h * 0.50f)
-        val pBot = Offset(w * 0.24f, h * 0.86f)
-
-        fun lerp(a: Offset, b: Offset, t: Float) = Offset(
-            a.x + (b.x - a.x) * t,
-            a.y + (b.y - a.y) * t
-        )
-
-        val r = 0.24f
-        val topOut = lerp(pTop, pRight, r)
-        val rightIn = lerp(pTop, pRight, 1f - r)
-        val rightOut = lerp(pRight, pBot, r)
-        val botIn = lerp(pRight, pBot, 1f - r)
-        val botOut = lerp(pBot, pTop, r)
-        val topIn = lerp(pBot, pTop, 1f - r)
-
-        val ribbonWidth = (minDim * 0.175f).coerceAtLeast(3.2f)
-        val cutWidth = ribbonWidth + (minDim * 0.065f).coerceAtLeast(1.6f)
-        val ribbonStroke = Stroke(width = ribbonWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val cutStroke = Stroke(width = cutWidth, cap = StrokeCap.Butt, join = StrokeJoin.Round)
-        val cutColor = Color(0xFF080808)
-
-        // Ribbon 1: left vertical bar curving around top-left corner toward top-right edge
-        segA.reset()
-        segA.moveTo(botOut.x, botOut.y)
-        segA.lineTo(topIn.x, topIn.y)
-        segA.quadraticTo(pTop.x, pTop.y, topOut.x, topOut.y)
-
-        // Ribbon 2: top-right edge curving around right tip toward bottom edge
-        segB.reset()
-        segB.moveTo(topOut.x, topOut.y)
-        segB.lineTo(rightIn.x, rightIn.y)
-        segB.quadraticTo(pRight.x, pRight.y, rightOut.x, rightOut.y)
-
-        // Ribbon 3: bottom edge curving around bottom-left corner toward left bar
-        segC.reset()
-        segC.moveTo(rightOut.x, rightOut.y)
-        segC.lineTo(botIn.x, botIn.y)
-        segC.quadraticTo(pBot.x, pBot.y, botOut.x, botOut.y)
-
-        // Short dark under-lap cuts at the 3 interlocking joints
-        cutA.reset()
-        cutA.moveTo(lerp(pTop, pRight, r * 0.72f).x, lerp(pTop, pRight, r * 0.72f).y)
-        cutA.lineTo(lerp(pTop, pRight, r * 1.18f).x, lerp(pTop, pRight, r * 1.18f).y)
-
-        cutB.reset()
-        cutB.moveTo(lerp(pRight, pBot, r * 0.72f).x, lerp(pRight, pBot, r * 0.72f).y)
-        cutB.lineTo(lerp(pRight, pBot, r * 1.18f).x, lerp(pRight, pBot, r * 1.18f).y)
-
-        cutC.reset()
-        cutC.moveTo(lerp(pBot, pTop, r * 0.72f).x, lerp(pBot, pTop, r * 0.72f).y)
-        cutC.lineTo(lerp(pBot, pTop, r * 1.18f).x, lerp(pBot, pTop, r * 1.18f).y)
-
-        // Draw 3 white ribbons with crisp interlocking separation cuts
-        drawPath(path = segA, color = Color.White, style = ribbonStroke)
-        drawPath(path = cutA, color = cutColor, style = cutStroke)
-        drawPath(path = segB, color = Color.White, style = ribbonStroke)
-        drawPath(path = cutB, color = cutColor, style = cutStroke)
-        drawPath(path = segC, color = Color.White, style = ribbonStroke)
-        drawPath(path = cutC, color = cutColor, style = cutStroke)
-        // Re-stroke start of segA cleanly over the bottom-left cut
-        val overlapFix = Path().apply {
-            moveTo(botOut.x, botOut.y)
-            lineTo(lerp(pBot, pTop, 0.52f).x, lerp(pBot, pTop, 0.52f).y)
-        }
-        drawPath(path = overlapFix, color = Color.White, style = ribbonStroke)
-    }
+    androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(id = com.listen.samebeat.R.drawable.samebeat_minimal_logo),
+        contentDescription = "SameBeat",
+        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+        modifier = modifier.size(size)
+    )
 }
 
 internal fun isSystemAnimatorEnabled(context: Context): Boolean {

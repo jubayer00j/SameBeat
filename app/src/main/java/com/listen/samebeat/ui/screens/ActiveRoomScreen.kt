@@ -424,7 +424,7 @@ fun ActiveRoomScreen(
                         onSaveToDevice = onSaveToDevice,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds,
-                        extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
+                        extraBottomPadding = if (room.currentTrack != null && !roomThemeTokens.isMinimalStyle) 78.dp else 0.dp
                     )
 
                     RoomTab.LIBRARY -> RoomLibraryTabContent(
@@ -447,7 +447,7 @@ fun ActiveRoomScreen(
                         onSaveToDevice = onSaveToDevice,
                         completedDownloadIds = completedDownloadIds,
                         downloadingIds = downloadingIds,
-                        extraBottomPadding = if (room.currentTrack != null) 78.dp else 0.dp
+                        extraBottomPadding = if (room.currentTrack != null && !roomThemeTokens.isMinimalStyle) 78.dp else 0.dp
                     )
 
                     RoomTab.CHAT -> com.listen.samebeat.ui.components.RoomChatView(
@@ -481,8 +481,8 @@ fun ActiveRoomScreen(
                     )
                 }
 
-                // Floating mini-player (Discover & Library ONLY) + bottom dock over Player, Discover & Private Library
-                if (selectedTab != RoomTab.CHAT) {
+                // Floating mini-player (Discover & Library ONLY) + bottom dock for Midnight Aurora & Liquid Glass
+                if (selectedTab != RoomTab.CHAT && !roomThemeTokens.isMinimalStyle) {
                     val miniPlayerTrack = room.currentTrack
                     val showRoomMiniPlayer = miniPlayerTrack != null &&
                         (selectedTab == RoomTab.DISCOVER || selectedTab == RoomTab.LIBRARY)
@@ -490,9 +490,9 @@ fun ActiveRoomScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(bottom = if (roomThemeTokens.isMinimalStyle) 0.dp else 6.dp),
+                            .padding(bottom = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(if (roomThemeTokens.isMinimalStyle) 0.dp else 8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (showRoomMiniPlayer && miniPlayerTrack != null) {
                             com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
@@ -517,6 +517,37 @@ fun ActiveRoomScreen(
                             showLibraryTab = isMusicAccountConnected
                         )
                     }
+                }
+            }
+
+            // Solid docked edge-to-edge chrome in Minimal Pro (never clips Play button or last row)
+            if (roomThemeTokens.isMinimalStyle && selectedTab != RoomTab.CHAT) {
+                val miniPlayerTrack = room.currentTrack
+                val showRoomMiniPlayer = miniPlayerTrack != null &&
+                    (selectedTab == RoomTab.DISCOVER || selectedTab == RoomTab.LIBRARY)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (showRoomMiniPlayer && miniPlayerTrack != null) {
+                        com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
+                            track = miniPlayerTrack,
+                            isPlaying = isActuallyPlaying,
+                            isBuffering = isBuffering,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            activeRoomCode = room.code,
+                            imageLoader = imageLoader,
+                            onExpand = { selectedTab = RoomTab.QUEUE },
+                            onSkipPrevious = onSkipPrevious,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipNext = onSkipNext,
+                            isDownloaded = miniPlayerTrack.id in completedDownloadIds,
+                            isDownloading = miniPlayerTrack.id in downloadingIds
+                        )
+                    }
+                    FloatingRoomBottomDock(
+                        selectedTab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                        showLibraryTab = isMusicAccountConnected
+                    )
                 }
             }
 
@@ -746,7 +777,12 @@ private fun QueueTabContent(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
+        contentPadding = PaddingValues(
+            start = 18.dp,
+            end = 18.dp,
+            top = 4.dp,
+            bottom = if (LocalSameBeatTheme.current.isMinimalStyle) 28.dp else 92.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         // Large Rounded Midnight Aurora Now Playing Card (Audio-Only, NOT draggable)
@@ -805,9 +841,19 @@ private fun QueueTabContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(headerShape)
-                    .background(SameBeatColors.SurfaceCard)
-                    .border(1.dp, SameBeatColors.BorderSubtle, headerShape)
+                    .let { mod ->
+                        val qTokens = LocalSameBeatTheme.current
+                        if (qTokens.isMinimalStyle) {
+                            mod
+                                .clip(headerShape)
+                                .background(qTokens.surfaceCard)
+                        } else {
+                            mod
+                                .clip(headerShape)
+                                .background(SameBeatColors.SurfaceCard)
+                                .border(1.dp, SameBeatColors.BorderSubtle, headerShape)
+                        }
+                    }
                     .padding(
                         start = 14.dp,
                         end = 14.dp,
@@ -1441,20 +1487,25 @@ private fun DiscoverTabContent(
                                 enableDismissFromStartToEnd = false,
                                 enableDismissFromEndToStart = true,
                                 backgroundContent = {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(SameBeatColors.DangerCoral.copy(alpha = 0.18f))
-                                            .padding(end = 14.dp),
-                                        contentAlignment = Alignment.CenterEnd
-                                    ) {
-                                        Text(
-                                            text = "Remove",
-                                            color = SameBeatColors.DangerCoral,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                    val showSwipeBg =
+                                        dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                                            dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                                    if (showSwipeBg) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(SameBeatColors.DangerCoral.copy(alpha = 0.18f))
+                                                .padding(end = 14.dp),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Text(
+                                                text = "Remove",
+                                                color = SameBeatColors.DangerCoral,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                 }
                             ) {
