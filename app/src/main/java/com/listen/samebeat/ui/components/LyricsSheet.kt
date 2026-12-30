@@ -1326,6 +1326,7 @@ private fun ManualLyricsPasteView(
             ) {
                 Text(
                     text = "Save lyrics",
+                    color = if (draft.isNotBlank()) Color.Black else SameBeatColors.SecondaryText,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false

@@ -341,6 +341,7 @@ fun SleepTimerBottomSheet(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             )
+                            val startEnabled = !isInputInvalid && effectiveCustomMinutes != null
                             Button(
                                 onClick = {
                                     effectiveCustomMinutes?.let { mins ->
@@ -348,7 +349,7 @@ fun SleepTimerBottomSheet(
                                         onDismiss()
                                     }
                                 },
-                                enabled = !isInputInvalid && effectiveCustomMinutes != null,
+                                enabled = startEnabled,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SameBeatColors.AuroraCyan,
@@ -360,6 +361,7 @@ fun SleepTimerBottomSheet(
                             ) {
                                 Text(
                                     text = "Start",
+                                    color = if (startEnabled) SameBeatColors.Background else SameBeatColors.SecondaryText,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.5.sp,
                                     maxLines = 1,

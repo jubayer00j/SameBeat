@@ -183,12 +183,13 @@ fun MusicNotificationsSheet(
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SameBeatColors.AuroraCyan,
-                                contentColor = Color(0xFF00141A)
+                                contentColor = SameBeatColors.Background
                             ),
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(
                                 text = if (ytMusicStatus == YtMusicStatus.EXPIRED) "Reconnect" else "Connect Account",
+                                color = SameBeatColors.Background,
                                 fontWeight = FontWeight.Bold
                             )
                         }

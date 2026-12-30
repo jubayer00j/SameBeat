@@ -216,10 +216,15 @@ fun ArtistChannelScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = null,
+                                tint = SameBeatColors.AuroraCyan,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Retry", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Retry",
+                                color = SameBeatColors.AuroraCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                     Spacer(modifier = Modifier.weight(1f))

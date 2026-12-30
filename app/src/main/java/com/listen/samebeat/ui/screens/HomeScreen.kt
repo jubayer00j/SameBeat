@@ -279,6 +279,7 @@ fun HomeScreen(
                             ) {
                                 Text(
                                     text = "Return to $blockingRoomCode",
+                                    color = SameBeatColors.Background,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     maxLines = 1,
@@ -784,9 +785,10 @@ private fun RoomPasswordDialog(
             }
         },
         confirmButton = {
+            val joinEnabled = password.isNotEmpty() && !isBusy
             Button(
                 onClick = { onSubmit(password) },
-                enabled = password.isNotEmpty() && !isBusy,
+                enabled = joinEnabled,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = SameBeatColors.AuroraCyan,
                     contentColor = SameBeatColors.Background
@@ -800,7 +802,11 @@ private fun RoomPasswordDialog(
                         modifier = Modifier.size(16.dp)
                     )
                 } else {
-                    Text("Join", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Join",
+                        color = if (joinEnabled) SameBeatColors.Background else SameBeatColors.SecondaryText,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         },
@@ -872,9 +878,10 @@ private fun ChooseUsernameDialog(
             }
         },
         confirmButton = {
+            val claimEnabled = input.length >= 3 && !isSaving
             Button(
                 onClick = { onClaim(input) },
-                enabled = input.length >= 3 && !isSaving,
+                enabled = claimEnabled,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = SameBeatColors.AuroraCyan,
                     contentColor = SameBeatColors.Background
@@ -888,7 +895,11 @@ private fun ChooseUsernameDialog(
                         modifier = Modifier.size(16.dp)
                     )
                 } else {
-                    Text("Claim", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Claim",
+                        color = if (claimEnabled) SameBeatColors.Background else SameBeatColors.SecondaryText,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         },
@@ -1099,6 +1110,7 @@ private fun RoomDefaultsSheet(
             ) {
                 Text(
                     text = "Save as defaults",
+                    color = SameBeatColors.Background,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
                     maxLines = 1

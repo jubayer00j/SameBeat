@@ -253,11 +253,13 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Share,
                                 contentDescription = null,
+                                tint = SameBeatColors.Background,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Invite friends",
+                                color = SameBeatColors.Background,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 maxLines = 1,
@@ -348,6 +350,7 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 text = if (userProfile.isAnonymous) "Sign In" else "Sign Out",
+                                color = if (userProfile.isAnonymous) SameBeatColors.Background else SameBeatColors.PrimaryText,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,

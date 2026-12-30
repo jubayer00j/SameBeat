@@ -221,6 +221,7 @@ fun AuthModalSheet(
                 } else {
                     Text(
                         text = if (selectedTab == 0) "Sign in" else "Create account",
+                        color = SameBeatColors.Background,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         maxLines = 1
