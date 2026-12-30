@@ -1517,16 +1517,37 @@ private fun SharedTrackChatCard(
     onPlay: () -> Unit,
     onQueue: () -> Unit
 ) {
+    val cardTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+    val cardShape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier
             .widthIn(min = 235.dp, max = 285.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(
-                1.dp,
-                if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.38f) else SameBeatColors.BorderSubtle,
-                RoundedCornerShape(18.dp)
-            )
+            .let { mod ->
+                if (cardTokens.isGlassStyle) {
+                    mod
+                        .clip(cardShape)
+                        .background(cardTokens.surfaceCard)
+                        .then(
+                            if (cardTokens.glassSheenBrush != null) Modifier.background(cardTokens.glassSheenBrush)
+                            else Modifier
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = cardTokens.glassSpecularBorderBrush
+                                ?: SolidColor(cardTokens.borderHighlight),
+                            shape = cardShape
+                        )
+                } else {
+                    mod
+                        .clip(cardShape)
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(
+                            1.dp,
+                            if (isOwn) SameBeatColors.AuroraCyan.copy(alpha = 0.38f) else SameBeatColors.BorderSubtle,
+                            cardShape
+                        )
+                }
+            }
             .combinedClickable(
                 onClick = {},
                 onLongClick = onLongPress,

@@ -56,7 +56,9 @@ import com.listen.samebeat.data.model.HomeFeedSection
 import com.listen.samebeat.data.model.HomeMoodChip
 import com.listen.samebeat.data.model.PlaylistSummary
 import com.listen.samebeat.data.model.Track
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatGlassPill
 
 @Composable
 fun HomeMoodChipsRow(
@@ -65,30 +67,46 @@ fun HomeMoodChipsRow(
     onSelectChip: (HomeMoodChip) -> Unit
 ) {
     if (chips.isEmpty()) return
+    val themeTokens = LocalSameBeatTheme.current
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(chips, key = { it.params }) { chip ->
             val isSelected = selectedParams == chip.params
             val shape = RoundedCornerShape(999.dp)
             Box(
                 modifier = Modifier
-                    .clip(shape)
-                    .background(
-                        if (isSelected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
-                        else SameBeatColors.SurfaceCard
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = if (isSelected) SameBeatColors.AuroraGradient
-                        else Brush.horizontalGradient(listOf(SameBeatColors.BorderSubtle, SameBeatColors.BorderSubtle)),
-                        shape = shape
-                    )
+                    .let { mod ->
+                        if (themeTokens.isGlassStyle) {
+                            mod.sameBeatGlassPill(
+                                shape = shape,
+                                tokens = themeTokens,
+                                active = isSelected
+                            )
+                        } else {
+                            mod
+                                .clip(shape)
+                                .background(
+                                    if (isSelected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                    else SameBeatColors.SurfaceCard
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    brush = if (isSelected) SameBeatColors.AuroraGradient
+                                    else Brush.horizontalGradient(listOf(SameBeatColors.BorderSubtle, SameBeatColors.BorderSubtle)),
+                                    shape = shape
+                                )
+                        }
+                    }
                     .clickable { onSelectChip(chip) }
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = chip.title,
-                    color = if (isSelected) SameBeatColors.PrimaryText else SameBeatColors.SecondaryText,
+                    color = if (isSelected) {
+                        if (themeTokens.isGlassStyle) Color.White else SameBeatColors.PrimaryText
+                    } else {
+                        SameBeatColors.SecondaryText
+                    },
                     fontSize = 13.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,

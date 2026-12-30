@@ -81,7 +81,9 @@ import com.listen.samebeat.ui.SameBeatViewModel
 import com.listen.samebeat.ui.components.ForceDarkDialogSystemBars
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatTimeMs
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
 
 /**
  * Midnight Aurora OLED Artist Channel screen (`UC...` InnerTube browseId)
@@ -115,10 +117,11 @@ fun ArtistChannelScreen(
     val haptics = LocalHapticFeedback.current
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
+    val artistThemeTokens = LocalSameBeatTheme.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.BackdropBrush)
+            .sameBeatAppBackdrop(artistThemeTokens)
     ) {
         when {
             uiState.isLoading && uiState.details == null -> {

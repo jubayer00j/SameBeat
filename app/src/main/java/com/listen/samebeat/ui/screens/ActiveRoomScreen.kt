@@ -134,7 +134,11 @@ import com.listen.samebeat.ui.components.RoomTab
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.formatElapsedTimer
 import com.listen.samebeat.ui.components.formatTimeMs
+import com.listen.samebeat.ui.components.LiquidGlassAlbumBackdrop
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
+import com.listen.samebeat.ui.theme.sameBeatGlassPopupSurface
 import kotlinx.coroutines.delay
 
 @Composable
@@ -286,14 +290,25 @@ fun ActiveRoomScreen(
         onBack()
     }
 
+    val roomThemeTokens = LocalSameBeatTheme.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.BackdropBrush)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .sameBeatAppBackdrop(roomThemeTokens)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        if (roomThemeTokens.isGlassStyle && selectedTab == RoomTab.QUEUE) {
+            LiquidGlassAlbumBackdrop(
+                artworkUrl = room.currentTrack?.thumbUrl,
+                imageLoader = imageLoader,
+                scrimAlpha = 0.62f
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
             // Centered Live Pill Top Bar: Back | [◎ 🔒 SB-7K2M9 • LIVE • 04:12] | Overflow | Settings
             RoomTopBar(
                 roomCode = room.code,
@@ -1122,17 +1137,12 @@ private fun QueueTrackRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            val roomMenuTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+            val roomMenuTokens = LocalSameBeatTheme.current
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                modifier = Modifier
-                    .background(roomMenuTokens.menuSurface)
-                    .border(
-                        1.dp,
-                        if (roomMenuTokens.isGlassStyle) roomMenuTokens.borderHighlight else roomMenuTokens.borderSubtle,
-                        RoundedCornerShape(8.dp)
-                    )
+                containerColor = if (roomMenuTokens.isGlassStyle) Color.Transparent else roomMenuTokens.menuSurface,
+                modifier = Modifier.sameBeatGlassPopupSurface(RoundedCornerShape(16.dp), roomMenuTokens)
             ) {
                 DropdownMenuItem(
                     text = { Text("Play now", color = SameBeatColors.PrimaryText) },

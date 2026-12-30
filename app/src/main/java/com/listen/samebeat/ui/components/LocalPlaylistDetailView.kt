@@ -73,7 +73,9 @@ import com.listen.samebeat.data.local.LocalPlaylistTrackEntity
 import com.listen.samebeat.data.local.toTrack
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.SameBeatViewModel
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
 
 /**
  * Midnight Aurora Local Playlist Detail screen supporting Play All, Queue All,
@@ -117,10 +119,11 @@ fun LocalPlaylistDetailView(
     val tracksAsDomain = remember(localTracks) { localTracks.map { it.toTrack() } }
     val coverUrl = localTracks.firstOrNull()?.artworkUrl
 
+    val localPlaylistTokens = LocalSameBeatTheme.current
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.BackdropBrush),
+            .sameBeatAppBackdrop(localPlaylistTokens),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

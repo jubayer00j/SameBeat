@@ -74,7 +74,9 @@ import com.listen.samebeat.data.remote.BuiltInStickerCatalog
 import com.listen.samebeat.data.remote.ChatGifRepository
 import com.listen.samebeat.data.remote.ChatMediaItem
 import com.listen.samebeat.data.remote.GifItem
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
 import kotlinx.coroutines.delay
 
 enum class ComposerMediaTab {
@@ -104,13 +106,14 @@ fun DockedComposerMediaPanel(
     modifier: Modifier = Modifier
 ) {
     if (activeTab == ComposerMediaTab.NONE) return
+    val panelTokens = LocalSameBeatTheme.current
+    val panelShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .height(276.dp)
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .sameBeatCardSurface(shape = panelShape, tokens = panelTokens, elevated = true)
             .padding(top = 8.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)
     ) {
         // Top switcher bar: Emoji | GIF | Stickers + Close button

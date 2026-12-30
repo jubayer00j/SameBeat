@@ -72,6 +72,7 @@ import coil.request.SuccessResult
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatGlassPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -122,14 +123,20 @@ fun MainFloatingBottomDock(
     ) {
         MainTab.entries.forEach { tab ->
             val selected = tab == selectedTab
+            val tabModifier = if (themeTokens.isGlassStyle && selected) {
+                Modifier.sameBeatGlassPill(RoundedCornerShape(999.dp), themeTokens, active = true)
+            } else {
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (selected) themeTokens.accentPrimary.copy(alpha = 0.14f)
+                        else Color.Transparent
+                    )
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (selected) themeTokens.accentPrimary.copy(alpha = if (themeTokens.isGlassStyle) 0.20f else 0.14f)
-                        else Color.Transparent
-                    )
+                    .then(tabModifier)
                     .clickable { onSelectTab(tab) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -139,7 +146,11 @@ fun MainFloatingBottomDock(
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
-                        tint = if (selected) themeTokens.accentPrimary else themeTokens.secondaryText,
+                        tint = if (selected) {
+                            if (themeTokens.isGlassStyle) themeTokens.primaryText else themeTokens.accentPrimary
+                        } else {
+                            themeTokens.secondaryText
+                        },
                         modifier = Modifier.size(21.dp)
                     )
                     if (tab == MainTab.ROOMS && hasActiveRoom) {
@@ -156,7 +167,11 @@ fun MainFloatingBottomDock(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tab.label,
-                    color = if (selected) themeTokens.accentPrimary else themeTokens.secondaryText,
+                    color = if (selected) {
+                        if (themeTokens.isGlassStyle) themeTokens.primaryText else themeTokens.accentPrimary
+                    } else {
+                        themeTokens.secondaryText
+                    },
                     fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,

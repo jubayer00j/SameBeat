@@ -122,7 +122,12 @@ import com.listen.samebeat.ui.components.PlaylistDetailView
 import com.listen.samebeat.ui.components.SameBeatArtwork
 import com.listen.samebeat.ui.components.SleepTimerBottomSheet
 import com.listen.samebeat.ui.components.formatTimeMs
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
+import com.listen.samebeat.ui.theme.sameBeatGlassPill
+import com.listen.samebeat.ui.theme.sameBeatGlassPopupSurface
 
 /**
  * Solo-First 4-tab Root Shell (Home, Search, Library, Rooms) with Persistent Mini-Player,
@@ -295,10 +300,11 @@ fun SoloMainShellScreen(
         }
     }
 
+    val shellThemeTokens = LocalSameBeatTheme.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.BackdropBrush)
+            .sameBeatAppBackdrop(shellThemeTokens)
     ) {
         // Main Tab Content
         when {
@@ -903,11 +909,24 @@ private fun SoloHomeTab(
                             }
                         } else {
                             item(key = "start_room_chip") {
+                                val startRoomTokens = LocalSameBeatTheme.current
+                                val startShape = RoundedCornerShape(16.dp)
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(SameBeatColors.SurfaceCard)
-                                        .border(1.dp, SameBeatColors.AuroraBorderGradient, RoundedCornerShape(16.dp))
+                                        .let { mod ->
+                                            if (startRoomTokens.isGlassStyle) {
+                                                mod.sameBeatGlassPill(
+                                                    shape = startShape,
+                                                    tokens = startRoomTokens,
+                                                    active = true
+                                                )
+                                            } else {
+                                                mod
+                                                    .clip(startShape)
+                                                    .background(SameBeatColors.SurfaceCard)
+                                                    .border(1.dp, SameBeatColors.AuroraBorderGradient, startShape)
+                                            }
+                                        }
                                         .clickable(onClick = onStartRoomFromSolo)
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -916,12 +935,12 @@ private fun SoloHomeTab(
                                     Icon(
                                         imageVector = Icons.Rounded.Groups,
                                         contentDescription = null,
-                                        tint = SameBeatColors.AuroraCyan,
+                                        tint = if (startRoomTokens.isGlassStyle) Color.White else SameBeatColors.AuroraCyan,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
                                         text = "Start a Room",
-                                        color = SameBeatColors.PrimaryText,
+                                        color = if (startRoomTokens.isGlassStyle) Color.White else SameBeatColors.PrimaryText,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -933,11 +952,10 @@ private fun SoloHomeTab(
 
                         items(recentRooms.take(5), key = { it.code }) { room ->
                             val liveCount = recentRoomsLivePresence[room.code]?.memberCount ?: room.memberCount
+                            val recentChipTokens = LocalSameBeatTheme.current
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SameBeatColors.SurfaceCard)
-                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                    .sameBeatCardSurface(shape = RoundedCornerShape(16.dp), tokens = recentChipTokens)
                                     .clickable { onJoinRoom(room.code) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2126,17 +2144,12 @@ private fun SoloLibraryTab(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    val libMenuTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+                                    val libMenuTokens = LocalSameBeatTheme.current
                                     androidx.compose.material3.DropdownMenu(
                                         expanded = menuExpanded,
                                         onDismissRequest = { menuExpanded = false },
-                                        modifier = Modifier
-                                            .background(libMenuTokens.menuSurface)
-                                            .border(
-                                                1.dp,
-                                                if (libMenuTokens.isGlassStyle) libMenuTokens.borderHighlight else libMenuTokens.borderSubtle,
-                                                RoundedCornerShape(8.dp)
-                                            )
+                                        containerColor = if (libMenuTokens.isGlassStyle) Color.Transparent else libMenuTokens.menuSurface,
+                                        modifier = Modifier.sameBeatGlassPopupSurface(RoundedCornerShape(16.dp), libMenuTokens)
                                     ) {
                                         androidx.compose.material3.DropdownMenuItem(
                                             text = { Text("Rename", color = SameBeatColors.PrimaryText) },

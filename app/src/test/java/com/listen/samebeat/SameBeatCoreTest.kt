@@ -4715,14 +4715,24 @@ class SameBeatCoreTest {
         assertTrue(aurora.enableAuroraGlow)
         assertTrue(aurora.enableAnimatedBorder)
         assertFalse(aurora.isGlassStyle)
+        assertNull(aurora.glassActivePillBrush)
 
         assertTrue(glass.isGlassStyle)
         assertNotNull(glass.glassSheenBrush)
         assertNotNull(glass.glassSpecularBorderBrush)
+        assertNotNull(glass.glassActivePillBrush)
+        assertNotNull(glass.glassActivePillBorderBrush)
+        // Thick frosted fills guarantee zero sharp text bleed-through on API 26-30
+        assertTrue("Glass card alpha should be >= 0.80f", glass.surfaceCard.alpha >= 0.80f)
+        assertTrue("Glass mini-player alpha should be >= 0.80f", glass.miniPlayerSurface.alpha >= 0.80f)
+        assertTrue("Glass dock alpha should be >= 0.80f", glass.dockSurface.alpha >= 0.80f)
+        assertTrue("Glass popup menu alpha should be >= 0.88f", glass.menuSurface.alpha >= 0.88f)
+        assertTrue("Glass sheet alpha should be >= 0.90f", glass.sheetSurface.alpha >= 0.90f)
 
         assertFalse(minimal.enableAuroraGlow)
         assertFalse(minimal.enableAnimatedBorder)
         assertFalse(minimal.isGlassStyle)
+        assertNull(minimal.glassActivePillBrush)
         assertEquals(minimal.accentPrimary, minimal.accentSecondary)
     }
 }

@@ -70,7 +70,11 @@ import coil.ImageLoader
 import com.listen.samebeat.data.model.RepeatMode
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.playback.SleepTimerState
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
+import com.listen.samebeat.ui.theme.sameBeatGlassPopupSurface
 
 /**
  * Full-screen Midnight Aurora Now Playing view expanded from the persistent Mini-Player.
@@ -145,10 +149,21 @@ fun FullNowPlayingScreen(
         }
     }
 
+    val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .sameBeatAppBackdrop(themeTokens)
+    ) {
+        LiquidGlassAlbumBackdrop(
+            artworkUrl = currentTrack?.thumbUrl,
+            imageLoader = imageLoader,
+            scrimAlpha = 0.56f
+        )
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SameBeatColors.BackdropBrush)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -299,9 +314,7 @@ fun FullNowPlayingScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(headerShape)
-                        .background(SameBeatColors.SurfaceCard)
-                        .border(1.dp, SameBeatColors.BorderSubtle, headerShape)
+                        .sameBeatCardSurface(headerShape, themeTokens)
                         .padding(
                             start = 14.dp,
                             end = 14.dp,
@@ -505,6 +518,7 @@ fun FullNowPlayingScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -627,13 +641,8 @@ private fun SoloQueueRow(
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                modifier = Modifier
-                    .background(queueMenuTokens.menuSurface)
-                    .border(
-                        1.dp,
-                        if (queueMenuTokens.isGlassStyle) queueMenuTokens.borderHighlight else queueMenuTokens.borderSubtle,
-                        RoundedCornerShape(8.dp)
-                    )
+                containerColor = if (queueMenuTokens.isGlassStyle) Color.Transparent else queueMenuTokens.menuSurface,
+                modifier = Modifier.sameBeatGlassPopupSurface(RoundedCornerShape(16.dp), queueMenuTokens)
             ) {
                 DropdownMenuItem(
                     text = { Text("Play now", color = SameBeatColors.PrimaryText) },
@@ -737,13 +746,8 @@ fun NowPlayingOverflowMenuButton(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier
-                .background(overflowMenuTokens.menuSurface)
-                .border(
-                    1.dp,
-                    if (overflowMenuTokens.isGlassStyle) overflowMenuTokens.borderHighlight else overflowMenuTokens.borderSubtle,
-                    RoundedCornerShape(8.dp)
-                )
+            containerColor = if (overflowMenuTokens.isGlassStyle) Color.Transparent else overflowMenuTokens.menuSurface,
+            modifier = Modifier.sameBeatGlassPopupSurface(RoundedCornerShape(16.dp), overflowMenuTokens)
         ) {
             DropdownMenuItem(
                 text = { Text("Equalizer", color = SameBeatColors.AuroraLavender) },
@@ -932,32 +936,50 @@ fun ThreeLineLyricsStripCard(
         }
 
         val cardShape = RoundedCornerShape(22.dp)
+        val stripThemeTokens = LocalSameBeatTheme.current
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(cardShape)
-                .background(SameBeatColors.SurfaceCard)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.20f),
-                            accentColor.copy(alpha = 0.06f),
-                            Color.Transparent
-                        ),
-                        radius = 520f
-                    )
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            accentColor.copy(alpha = 0.48f),
-                            accentColor.copy(alpha = 0.16f),
-                            SameBeatColors.BorderSubtle
-                        )
-                    ),
-                    shape = cardShape
-                )
+                .let { mod ->
+                    if (stripThemeTokens.isGlassStyle) {
+                        mod
+                            .sameBeatCardSurface(shape = cardShape, tokens = stripThemeTokens)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.14f),
+                                        Color.Transparent
+                                    ),
+                                    radius = 520f
+                                )
+                            )
+                    } else {
+                        mod
+                            .clip(cardShape)
+                            .background(SameBeatColors.SurfaceCard)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.20f),
+                                        accentColor.copy(alpha = 0.06f),
+                                        Color.Transparent
+                                    ),
+                                    radius = 520f
+                                )
+                            )
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        accentColor.copy(alpha = 0.48f),
+                                        accentColor.copy(alpha = 0.16f),
+                                        SameBeatColors.BorderSubtle
+                                    )
+                                ),
+                                shape = cardShape
+                            )
+                    }
+                }
                 .clickable(onClick = onOpenFullLyrics)
         ) {
             Column(

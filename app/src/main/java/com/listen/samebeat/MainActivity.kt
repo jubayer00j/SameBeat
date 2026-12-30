@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1047,11 +1048,30 @@ class MainActivity : ComponentActivity() {
                             .navigationBarsPadding()
                             .padding(bottom = snackbarBottomPadding)
                     ) { data ->
+                        val snackbarTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+                        val snackbarShape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
                         Snackbar(
                             snackbarData = data,
-                            containerColor = SameBeatColors.DialogSurface,
+                            shape = snackbarShape,
+                            containerColor = if (snackbarTokens.isGlassStyle) {
+                                snackbarTokens.menuSurface
+                            } else {
+                                SameBeatColors.DialogSurface
+                            },
                             contentColor = SameBeatColors.PrimaryText,
-                            actionColor = SameBeatColors.AuroraCyan
+                            actionColor = SameBeatColors.AuroraCyan,
+                            modifier = if (snackbarTokens.isGlassStyle) {
+                                Modifier
+                                    .padding(horizontal = 14.dp)
+                                    .border(
+                                        width = 1.dp,
+                                        brush = snackbarTokens.glassSpecularBorderBrush
+                                            ?: androidx.compose.ui.graphics.SolidColor(snackbarTokens.borderHighlight),
+                                        shape = snackbarShape
+                                    )
+                            } else {
+                                Modifier
+                            }
                         )
                     }
 

@@ -92,6 +92,8 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
+import com.listen.samebeat.ui.theme.sameBeatGlassPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -241,6 +243,58 @@ fun DownloadedTrackBadge(
 }
 
 /**
+ * Soft blurred album art ambient glow for Liquid Glass Now Playing & LyricsSheet.
+ * Uses RenderEffect blur on API 31+ and a zero-cost 32x32 hardware-upscaled bilinear glow
+ * on API 26–30 (Android 8.1) so scrolling and playback stay silky smooth on 3 GB RAM.
+ */
+@Composable
+fun LiquidGlassAlbumBackdrop(
+    artworkUrl: String?,
+    imageLoader: ImageLoader,
+    modifier: Modifier = Modifier,
+    scrimAlpha: Float = 0.62f
+) {
+    val context = LocalContext.current
+    val tokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+    if (!tokens.isGlassStyle) return
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (!artworkUrl.isNullOrBlank()) {
+            val isApi31Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+            val reqBuilder = ImageRequest.Builder(context)
+                .data(artworkUrl)
+                .crossfade(true)
+            if (!isApi31Plus) {
+                reqBuilder.size(32, 32)
+            }
+            AsyncImage(
+                model = reqBuilder.build(),
+                imageLoader = imageLoader,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isApi31Plus) Modifier.blur(36.dp) else Modifier)
+            )
+        }
+        // Soft atmospheric tint + dark frosted scrim so glass cards and white text stay razor crisp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF081424).copy(alpha = (scrimAlpha * 0.78f).coerceIn(0.35f, 0.85f)),
+                            Color(0xFF07101C).copy(alpha = scrimAlpha.coerceIn(0.45f, 0.90f)),
+                            Color(0xFF060E1A).copy(alpha = (scrimAlpha + 0.14f).coerceIn(0.55f, 0.94f))
+                        )
+                    )
+                )
+        )
+    }
+}
+
+/**
  * Large rounded album-art-blurred Now Playing card matching Option B Screen 2:
  * - Aurora/album art blurred backdrop with dark frosted gradient scrim
  * - Track title & artist, smooth glowing cyan line scrubber + timestamps
@@ -272,67 +326,69 @@ fun AuroraNowPlayingCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
     var showDeleteDownloadConfirm by remember(track?.id) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(26.dp))
+            .sameBeatCardSurface(RoundedCornerShape(26.dp), themeTokens)
     ) {
-        // Blurred album art / Midnight Aurora ambient backdrop
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(230.dp)
-                .background(SameBeatColors.AuroraMeshCard)
-        ) {
-            if (!track?.thumbUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track?.thumbUrl)
-                        .crossfade(true)
-                        .build(),
-                    imageLoader = imageLoader,
-                    contentDescription = track?.title,
-                    contentScale = ContentScale.Crop,
+        // Blurred album art / Midnight Aurora ambient backdrop (skipped inside card for Liquid Glass
+        // because the full-screen blurred album art already glows behind the translucent glass card)
+        if (!themeTokens.isGlassStyle) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(230.dp)
+                    .background(SameBeatColors.AuroraMeshCard)
+            ) {
+                if (!track?.thumbUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(track?.thumbUrl)
+                            .crossfade(true)
+                            .build(),
+                        imageLoader = imageLoader,
+                        contentDescription = track?.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(18.dp)
+                    )
+                }
+                // High-contrast dark scrim so white title & artist stay crisp even on bright/sky album covers
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(18.dp)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x33000000),
+                                    Color(0x990E1015),
+                                    SameBeatColors.SurfaceCard
+                                )
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.42f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
                 )
             }
-            // High-contrast dark scrim so white title & artist stay crisp even on bright/sky album covers
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0x33000000),
-                                Color(0x990E1015),
-                                SameBeatColors.SurfaceCard
-                            )
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.42f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
         }
 
         Column(
@@ -761,7 +817,7 @@ fun AuroraNowPlayingCard(
         )
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showDeleteDownloadConfirm = false },
-            containerColor = SameBeatColors.SurfaceCard,
+            containerColor = SameBeatColors.DialogSurface,
             titleContentColor = SameBeatColors.PrimaryText,
             textContentColor = SameBeatColors.SecondaryText,
             title = {
@@ -1085,8 +1141,10 @@ fun FloatingRoomBottomDock(
     ) {
         visibleTabs.forEach { tab ->
             val active = tab == selectedTab
-            Column(
-                modifier = Modifier
+            val tabPillModifier = if (themeTokens.isGlassStyle && active) {
+                Modifier.sameBeatGlassPill(RoundedCornerShape(999.dp), themeTokens, active = true)
+            } else {
+                Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(
                         when {
@@ -1105,6 +1163,9 @@ fun FloatingRoomBottomDock(
                             )
                         }
                     )
+            }
+            Column(
+                modifier = tabPillModifier
                     .clickable { onSelectTab(tab) }
                     .padding(horizontal = tabHPad, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -1112,13 +1173,21 @@ fun FloatingRoomBottomDock(
                 Icon(
                     imageVector = tab.icon,
                     contentDescription = tab.label,
-                    tint = if (active) themeTokens.accentPrimary else themeTokens.secondaryText,
+                    tint = if (active) {
+                        if (themeTokens.isGlassStyle) themeTokens.primaryText else themeTokens.accentPrimary
+                    } else {
+                        themeTokens.secondaryText
+                    },
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tab.label,
-                    color = if (active) themeTokens.accentPrimary else themeTokens.secondaryText,
+                    color = if (active) {
+                        if (themeTokens.isGlassStyle) themeTokens.primaryText else themeTokens.accentPrimary
+                    } else {
+                        themeTokens.secondaryText
+                    },
                     fontSize = 11.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,

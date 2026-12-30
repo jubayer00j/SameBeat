@@ -52,7 +52,10 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.listen.samebeat.data.model.Track
 import com.listen.samebeat.ui.PlaylistDetailState
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
 
 /**
  * Midnight Aurora Playlist Detail view embedded smoothly inside the Discover tab.
@@ -95,10 +98,11 @@ fun PlaylistDetailView(
         else -> "Synced Playlist"
     }
 
+    val playlistThemeTokens = LocalSameBeatTheme.current
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(SameBeatColors.BackdropBrush)
+            .sameBeatAppBackdrop(playlistThemeTokens)
             .navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 148.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -108,9 +112,7 @@ fun PlaylistDetailView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(SameBeatColors.SurfaceCard)
-                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .sameBeatCardSurface(RoundedCornerShape(22.dp), playlistThemeTokens)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {

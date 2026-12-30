@@ -87,7 +87,11 @@ import com.listen.samebeat.data.lyrics.LyricsRomanizer
 import com.listen.samebeat.data.lyrics.LyricsUiState
 import com.listen.samebeat.data.lyrics.TrackLyrics
 import com.listen.samebeat.data.model.Track
+import com.listen.samebeat.ui.theme.LocalSameBeatTheme
 import com.listen.samebeat.ui.theme.SameBeatColors
+import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
+import com.listen.samebeat.ui.theme.sameBeatCardSurface
+import com.listen.samebeat.ui.theme.sameBeatGlassPill
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -181,6 +185,7 @@ fun LyricsBottomSheet(
         } == true
     }
 
+    val themeTokens = LocalSameBeatTheme.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -193,70 +198,99 @@ fun LyricsBottomSheet(
                     .width(42.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(SameBeatColors.BorderSubtle)
+                    .background(if (themeTokens.isGlassStyle) themeTokens.borderHighlight else SameBeatColors.BorderSubtle)
             )
         }
     ) {
         ForceDarkDialogSystemBars()
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .let { mod ->
+                    if (themeTokens.isGlassStyle) mod.sameBeatAppBackdrop(themeTokens) else mod
+                }
         ) {
-            // Header: Mini album art + Track info + Aa Romanize chip + Paste/Edit & Close actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SameBeatArtwork(
-                    url = track?.thumbUrl,
-                    contentDescription = track?.title ?: "Lyrics",
+            if (themeTokens.isGlassStyle) {
+                LiquidGlassAlbumBackdrop(
+                    artworkUrl = track?.thumbUrl,
                     imageLoader = imageLoader,
-                    cornerRadius = 10.dp,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    scrimAlpha = 0.72f
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track?.title ?: "Lyrics",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+            ) {
+                // Header: Mini album art + Track info + Aa Romanize chip + Paste/Edit & Close actions
+                // Frosted elevated container in Liquid Glass prevents any background text bleed-through.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .let { mod ->
+                            if (themeTokens.isGlassStyle) {
+                                mod
+                                    .sameBeatCardSurface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        tokens = themeTokens,
+                                        elevated = true
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            } else {
+                                mod
+                            }
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SameBeatArtwork(
+                        url = track?.thumbUrl,
+                        contentDescription = track?.title ?: "Lyrics",
+                        imageLoader = imageLoader,
+                        cornerRadius = 10.dp,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(10.dp))
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = track?.artist?.ifBlank { "Unknown Artist" } ?: "",
-                            color = SameBeatColors.SecondaryText,
-                            fontSize = 12.5.sp,
+                            text = track?.title ?: "Lyrics",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (lyricsState is LyricsUiState.Found) {
-                            LyricsSourceBadge(lyrics = lyricsState.lyrics)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = track?.artist?.ifBlank { "Unknown Artist" } ?: "",
+                                color = SameBeatColors.SecondaryText,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (lyricsState is LyricsUiState.Found) {
+                                LyricsSourceBadge(lyrics = lyricsState.lyrics)
+                            }
                         }
                     }
-                }
-                if (hasNonLatinScript && !isEditingManual) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isRomanized) SameBeatColors.AuroraCyan.copy(alpha = 0.2f)
-                                else SameBeatColors.ElevatedSurface
-                            )
+                    if (hasNonLatinScript && !isEditingManual) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isRomanized) SameBeatColors.AuroraCyan.copy(alpha = 0.2f)
+                                    else SameBeatColors.ElevatedSurface
+                                )
                             .border(
                                 width = 1.dp,
                                 color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
@@ -321,25 +355,41 @@ fun LyricsBottomSheet(
                 ) {
                     LyricsProvider.entries.forEach { provider ->
                         val isSelected = selectedProvider == provider
+                        val chipShape = RoundedCornerShape(999.dp)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (isSelected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
-                                    else SameBeatColors.ElevatedSurface
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isSelected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
-                                    shape = RoundedCornerShape(999.dp)
-                                )
+                                .let { mod ->
+                                    if (themeTokens.isGlassStyle) {
+                                        mod.sameBeatGlassPill(
+                                            shape = chipShape,
+                                            tokens = themeTokens,
+                                            active = isSelected
+                                        )
+                                    } else {
+                                        mod
+                                            .clip(chipShape)
+                                            .background(
+                                                if (isSelected) SameBeatColors.AuroraCyan.copy(alpha = 0.18f)
+                                                else SameBeatColors.ElevatedSurface
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (isSelected) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                                shape = chipShape
+                                            )
+                                    }
+                                }
                                 .clickable { onSelectProvider(provider) }
                                 .padding(horizontal = 11.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = provider.label,
-                                color = if (isSelected) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                                color = if (isSelected) {
+                                    if (themeTokens.isGlassStyle) Color.White else SameBeatColors.AuroraCyan
+                                } else {
+                                    SameBeatColors.SecondaryText
+                                },
                                 fontSize = 11.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
@@ -439,14 +489,22 @@ fun LyricsBottomSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Main OLED Lyrics Container
+            // Main OLED / Frosted Glass Lyrics Container
+            val lyricsContainerShape = RoundedCornerShape(22.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(SameBeatColors.Background)
-                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(22.dp))
+                    .let { mod ->
+                        if (themeTokens.isGlassStyle) {
+                            mod.sameBeatCardSurface(shape = lyricsContainerShape, tokens = themeTokens)
+                        } else {
+                            mod
+                                .clip(lyricsContainerShape)
+                                .background(SameBeatColors.Background)
+                                .border(1.dp, SameBeatColors.BorderSubtle, lyricsContainerShape)
+                        }
+                    }
             ) {
                 when {
                     track == null -> {
@@ -578,6 +636,7 @@ fun LyricsBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
         }
     }
 }

@@ -90,6 +90,7 @@ fun LiveSameBeatLogo(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isGlassStyle = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current.isGlassStyle
 
     val animationsEnabled = remember(context) { isSystemAnimatorEnabled(context) }
     var isForeground by remember { mutableStateOf(true) }
@@ -107,6 +108,16 @@ fun LiveSameBeatLogo(
     }
 
     val shouldAnimate = animationsEnabled && isForeground
+
+    if (isGlassStyle) {
+        LiquidGlassTriangleLogo(
+            state = state,
+            size = size,
+            shouldAnimate = shouldAnimate,
+            modifier = modifier
+        )
+        return
+    }
 
     // Smoothly blend playing intensity (0f -> 1f) so pausing settles gracefully back to idle
     val playingIntensity by animateFloatAsState(
@@ -385,6 +396,182 @@ private fun buildWaveformRingPath(
         val y = cy + r * sin(theta)
         if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
     }
+    path.close()
+}
+
+@Composable
+private fun LiquidGlassTriangleLogo(
+    state: LiveLogoState,
+    size: Dp,
+    shouldAnimate: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val pulseScale = if (shouldAnimate && state != LiveLogoState.IDLE) {
+        val transition = rememberInfiniteTransition(label = "glassLogoPulse")
+        val target = if (state == LiveLogoState.PLAYING) 1.055f else 1.035f
+        val duration = if (state == LiveLogoState.PLAYING) 850 else 1200
+        transition.animateFloat(
+            initialValue = 0.985f,
+            targetValue = target,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = duration, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "glassPulseScale"
+        ).value
+    } else {
+        1f
+    }
+
+    val trianglePath = remember { Path() }
+    val innerHighlightPath = remember { Path() }
+    val glowAlpha = if (state == LiveLogoState.PLAYING) 0.56f else 0.38f
+
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = pulseScale
+                scaleY = pulseScale
+            }
+    ) {
+        val minDim = this.size.minDimension
+        if (minDim <= 0f) return@Canvas
+
+        // Soft diffused cyan + lavender refraction glow behind the floating glass loop (no square tile)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF22D3EE).copy(alpha = glowAlpha),
+                    Color(0xFF38BDF8).copy(alpha = glowAlpha * 0.45f),
+                    Color.Transparent
+                ),
+                center = Offset(this.size.width * 0.34f, this.size.height * 0.72f),
+                radius = minDim * 0.52f
+            ),
+            radius = minDim * 0.52f,
+            center = Offset(this.size.width * 0.34f, this.size.height * 0.72f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFC084FC).copy(alpha = glowAlpha * 0.78f),
+                    Color(0xFF38BDF8).copy(alpha = glowAlpha * 0.35f),
+                    Color.Transparent
+                ),
+                center = Offset(this.size.width * 0.68f, this.size.height * 0.44f),
+                radius = minDim * 0.48f
+            ),
+            radius = minDim * 0.48f,
+            center = Offset(this.size.width * 0.68f, this.size.height * 0.44f)
+        )
+
+        buildRoundedTriangleLoopPath(
+            path = trianglePath,
+            w = this.size.width,
+            h = this.size.height,
+            insetFraction = 0.0f
+        )
+        buildRoundedTriangleLoopPath(
+            path = innerHighlightPath,
+            w = this.size.width,
+            h = this.size.height,
+            insetFraction = 0.018f
+        )
+
+        val tubeWidth = (minDim * 0.155f).coerceAtLeast(3.0f)
+        val coreWidth = (minDim * 0.082f).coerceAtLeast(1.6f)
+        val specularWidth = (minDim * 0.038f).coerceAtLeast(1.0f)
+
+        // 1) Outer frosted glass tube body (translucent icy white -> cyan -> lavender glass)
+        drawPath(
+            path = trianglePath,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xD9FFFFFF),
+                    Color(0xB393C5FD),
+                    Color(0xBF67E8F9),
+                    Color(0xB8C4B5FD),
+                    Color(0xCCFFFFFF)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(this.size.width, this.size.height)
+            ),
+            style = Stroke(width = tubeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // 2) Inner refractive dark-glass depth channel for 3D hollow-tube illusion
+        drawPath(
+            path = trianglePath,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0x6616263D),
+                    Color(0x521B3A56),
+                    Color(0x612A224B)
+                ),
+                start = Offset(this.size.width * 0.2f, this.size.height * 0.15f),
+                end = Offset(this.size.width * 0.85f, this.size.height * 0.85f)
+            ),
+            style = Stroke(width = coreWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // 3) Crisp specular highlight ridge along the glass curve
+        drawPath(
+            path = innerHighlightPath,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFAFFFFFF),
+                    Color(0xCC67E8F9),
+                    Color(0x66FFFFFF),
+                    Color(0xD9E9D5FF),
+                    Color(0xF5FFFFFF)
+                ),
+                start = Offset(this.size.width * 0.15f, this.size.height * 0.10f),
+                end = Offset(this.size.width * 0.88f, this.size.height * 0.90f)
+            ),
+            style = Stroke(width = specularWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+private fun buildRoundedTriangleLoopPath(
+    path: Path,
+    w: Float,
+    h: Float,
+    insetFraction: Float
+) {
+    path.reset()
+    // Right-pointing play triangle vertices with rounded corners
+    val xLeft = w * (0.24f + insetFraction)
+    val xRight = w * (0.84f - insetFraction)
+    val yTop = h * (0.16f + insetFraction)
+    val yMid = h * 0.50f
+    val yBot = h * (0.84f - insetFraction)
+
+    val p0 = Offset(xLeft, yTop)
+    val p1 = Offset(xRight, yMid)
+    val p2 = Offset(xLeft, yBot)
+
+    fun lerp(a: Offset, b: Offset, t: Float) = Offset(
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t
+    )
+
+    val r = 0.22f
+    val a0 = lerp(p0, p1, r)
+    val b0 = lerp(p0, p1, 1f - r)
+    val a1 = lerp(p1, p2, r)
+    val b1 = lerp(p1, p2, 1f - r)
+    val a2 = lerp(p2, p0, r)
+    val b2 = lerp(p2, p0, 1f - r)
+
+    path.moveTo(a0.x, a0.y)
+    path.lineTo(b0.x, b0.y)
+    path.quadraticTo(p1.x, p1.y, a1.x, a1.y)
+    path.lineTo(b1.x, b1.y)
+    path.quadraticTo(p2.x, p2.y, a2.x, a2.y)
+    path.lineTo(b2.x, b2.y)
+    path.quadraticTo(p0.x, p0.y, a0.x, a0.y)
     path.close()
 }
 
