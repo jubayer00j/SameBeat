@@ -164,13 +164,12 @@ dependencies {
     implementation(libs.coil.gif)
 
     implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.auth.ktx)
-    implementation(libs.firebase.database.ktx)
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.database)
 
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.google.id)
-    implementation(libs.play.services.auth)
 
     implementation(libs.androidx.security.crypto)
     implementation(libs.okhttp)

@@ -40,6 +40,7 @@ class SecureCookieStore(private val context: Context) {
         }
     }
 
+    @Suppress("DEPRECATION") // Kept on EncryptedSharedPreferences/MasterKey for seamless in-place upgrade of existing encrypted prefs
     private fun buildEncryptedPrefs(): SharedPreferences {
         val masterKey = MasterKey.Builder(context.applicationContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)

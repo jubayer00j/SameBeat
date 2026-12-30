@@ -165,6 +165,7 @@ class AndroidKeystoreChatCipher(context: Context) : LocalFieldCipher {
         }
     }
 
+    @Suppress("DEPRECATION") // Kept on EncryptedSharedPreferences/MasterKey for seamless in-place upgrade of existing fallback prefs
     private fun createFallbackKeyPrefs(): SharedPreferences {
         return try {
             val masterKey = MasterKey.Builder(appContext)
