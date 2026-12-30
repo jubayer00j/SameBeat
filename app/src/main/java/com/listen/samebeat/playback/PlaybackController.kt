@@ -150,6 +150,10 @@ class PlaybackController(
     private var lastPlaybackErrorMsg: String? = null
     @Volatile
     private var lastChunkErrorMsg: String? = null
+    @Volatile
+    private var lastChunkErrorByteOffset: Long? = null
+    @Volatile
+    private var lastChunkErrorHttpCode: Int? = null
     private var lastKnownGoodPositionMs: Long = 0L
     private var lastKnownGoodPositionTrackId: String? = null
     private var lastAutoplaySeedTrackId: String? = null
@@ -249,7 +253,7 @@ class PlaybackController(
             ?: rememberedPos
             ?: _positionMs.value.coerceAtLeast(0L)
 
-        val chosen = if (room != null && !isRoomAuthority(room) && room.isPlaying) {
+        val chosen = if (room != null && room.isPlaying && (!isRoomAuthority(room) || localPos == 0L)) {
             val roomTarget = roomSyncRepository.calculateTargetPositionMs(room, overrideDurationMs = knownDur)
             if (roomTarget > 0L) roomTarget else localPos
         } else {
@@ -909,6 +913,8 @@ class PlaybackController(
 
     fun onChunkError(details: ChunkErrorDetails) {
         lastChunkErrorMsg = details.toConciseSummary()
+        lastChunkErrorByteOffset = details.byteOffset
+        lastChunkErrorHttpCode = details.httpStatusCode
         scope.launch {
             publishLiveStateAndDiagnostics()
         }
@@ -917,12 +923,15 @@ class PlaybackController(
     /**
      * Automatic silent recovery on HTTP 403 / 410 / 416 / IO timeout / unsupported audio track:
      * Saves resumePositionMs (respecting synced room position), evicts any partial SimpleCache
-     * entry for the track, invalidates cached URL, excludes failed client, and retries seamlessly
-     * through the next fallback client (including HiddenWebViewStreamResolver) up to
-     * [MAX_SILENT_RETRIES] times without flashing an error banner or resetting to 0:00.
+     * entry for the track, invalidates cached URL, excludes failed client (immediately blacklisting
+     * byte-0 / exo==0ms HTTP 403 clients without wasting a same-client retry), and retries seamlessly
+     * through the next fallback client (ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> HiddenWebView)
+     * up to [MAX_SILENT_RETRIES] times without flashing an error banner or stalling in IDLE.
      */
     fun onPlayerError(errorInfo: PlaybackErrorInfo) {
         val chunkSummary = lastChunkErrorMsg
+        val failedByteOffset = lastChunkErrorByteOffset
+        val effectiveHttpStatus = errorInfo.httpStatusCode ?: lastChunkErrorHttpCode
         val combinedMessage = if (!chunkSummary.isNullOrBlank() && !errorInfo.message.contains("chunkErr=")) {
             "${errorInfo.message} ($chunkSummary)"
         } else {
@@ -932,22 +941,25 @@ class PlaybackController(
         val room = roomSyncRepository.activeRoom.value
         val track = room?.currentTrack ?: _soloState.value.currentTrack
         val failedClient = cachedSource?.clientId
-        val isHttpAccessDenied = errorInfo.httpStatusCode == 403 || errorInfo.httpStatusCode == 410
+        val isHttpAccessDenied = effectiveHttpStatus == 403 || effectiveHttpStatus == 410
+        val isRecoverable = errorInfo.isRecoverableIo || isHttpAccessDenied
 
         if (track != null) {
-            // Evict any partial/corrupt SimpleCache spans (e.g. stuck at ~0:32 / 512KB-1MB) before retrying
+            // Evict any partial/corrupt SimpleCache spans (byte-0 or mid-song ~0:32) before retrying
             MediaCacheManager.evictCacheKey(context, "${track.id}_a")
         }
 
         val allowFreshNewPipeRetry = NewPipeMidSongRetryPolicy.shouldAllowFreshRetry(
             failedClient = failedClient,
             isHttpAccessDenied = isHttpAccessDenied,
-            alreadyRetriedOnce = newPipeMidSongRetryUsed
+            alreadyRetriedOnce = newPipeMidSongRetryUsed,
+            savedPositionMs = errorInfo.savedPositionMs,
+            failedByteOffset = failedByteOffset
         )
 
         if (track != null && failedClient != null && failedClient != StreamClientId.DIRECT_URL) {
             if (allowFreshNewPipeRetry) {
-                // Allow ONE fresh NewPipeExtractor re-resolution on mid-song chunk 403/410
+                // Allow ONE fresh NewPipeExtractor re-resolution ONLY on genuine mid-song chunk 403/410
                 // before excluding or blacklisting NewPipeExtractor for this track.
                 newPipeMidSongRetryUsed = true
                 streamExtractor.invalidateCache(track.id)
@@ -964,10 +976,15 @@ class PlaybackController(
         }
 
         val hasRemainingClients = com.listen.samebeat.data.stream.YouTubeStreamExtractor
-            .buildOrderedClientPlan(preferredClient = null, excludedClients = failedClientsForCurrentTrack)
+            .buildOrderedClientPlan(
+                preferredClient = null,
+                excludedClients = failedClientsForCurrentTrack,
+                hasAuthCookies = true,
+                preferAuthenticatedFallback = true
+            )
             .isNotEmpty()
 
-        if (track != null && errorInfo.isRecoverableIo &&
+        if (track != null && isRecoverable &&
             retryCountForCurrentTrack < MAX_SILENT_RETRIES &&
             (hasRemainingClients || !isHttpAccessDenied)
         ) {
@@ -986,11 +1003,13 @@ class PlaybackController(
                 failedClientsForCurrentTrack.clear()
             }
 
+            // Keep buffering state active synchronously so ExoPlayer IDLE transition never stalls the UI
+            isResolvingStream = true
             Log.i(
                 TAG,
-                "[SameBeatPlayback] Silent mid-song recovery #$currentRetry/$MAX_SILENT_RETRIES " +
-                    "track=${track.id} http=${errorInfo.httpStatusCode} resumePosMs=$resumePositionMs " +
-                    "excluded=${failedClientsForCurrentTrack.map { it.label }}"
+                "[SameBeatPlayback] Silent recovery #$currentRetry/$MAX_SILENT_RETRIES " +
+                    "track=${track.id} http=$effectiveHttpStatus byteOffset=$failedByteOffset " +
+                    "resumePosMs=$resumePositionMs excluded=${failedClientsForCurrentTrack.map { it.label }}"
             )
             publishLiveStateAndDiagnostics()
 
@@ -1596,7 +1615,12 @@ class PlaybackController(
                 lastSelectedAudioMime = null
                 lastPlaybackErrorMsg = null
                 lastChunkErrorMsg = null
+                lastChunkErrorByteOffset = null
+                lastChunkErrorHttpCode = null
                 streamExtractor.resetDiagnostics()
+            } else {
+                lastChunkErrorByteOffset = null
+                lastChunkErrorHttpCode = null
             }
             publishLiveStateAndDiagnostics()
             resolveStreamRethrowingCancellation {
@@ -1934,7 +1958,7 @@ class PlaybackController(
 
     companion object {
         private const val TAG = "SameBeatPlayback"
-        private const val MAX_SILENT_RETRIES = 3
+        private const val MAX_SILENT_RETRIES = 4
         private const val MAX_CONSECUTIVE_FAILED_TRACKS = 3
         private const val INITIAL_PLAYBACK_GRACE_MS = 5_000L
         private const val DRIFT_RESYNC_COOLDOWN_MS = 8_000L
@@ -2073,16 +2097,23 @@ object AutoSkipPolicy {
 }
 
 /**
- * Pure policy allowing ONE fresh NewPipeExtractor re-resolution when a mid-song HTTP 403/410
+ * Pure policy allowing ONE fresh NewPipeExtractor re-resolution when a genuine mid-song HTTP 403/410
  * occurs (e.g. expired/throttled googlevideo chunk at ~0:32) before blacklisting NewPipeExtractor
  * for the current track.
+ *
+ * Byte-0 / `exo == 0ms` HTTP 403 failures return `false` so PlaybackController immediately blacklists
+ * the failing client and switches to the next fallback client instead of looping on byte 0.
  */
 object NewPipeMidSongRetryPolicy {
     fun shouldAllowFreshRetry(
         failedClient: StreamClientId?,
         isHttpAccessDenied: Boolean,
-        alreadyRetriedOnce: Boolean
+        alreadyRetriedOnce: Boolean,
+        savedPositionMs: Long = 1L,
+        failedByteOffset: Long? = null
     ): Boolean {
+        val isByteZeroFailure = savedPositionMs <= 0L || failedByteOffset == 0L
+        if (isByteZeroFailure) return false
         return failedClient == StreamClientId.NEWPIPE_WEB &&
             isHttpAccessDenied &&
             !alreadyRetriedOnce

@@ -403,10 +403,13 @@ class YouTubeStreamExtractor(
             )
         )
 
-        // Check whether an anonymous extractor is currently on cooldown from a prior 403/bot-block;
-        // if so and local auth cookies exist, jump straight to authenticated clients first.
+        // Check whether an anonymous extractor is excluded or on cooldown from a prior 403/bot-block;
+        // if so and local auth cookies exist, jump straight to authenticated clients first
+        // (ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> HiddenWebView).
         val anonymousBlockedOnTrack = hasAuthCookies && (
-            isClientOnCooldown(rawId, StreamClientId.NEWPIPE_WEB, nowMs) ||
+            StreamClientId.NEWPIPE_WEB in effectiveExcluded ||
+                StreamClientId.ANDROID_VR in effectiveExcluded ||
+                isClientOnCooldown(rawId, StreamClientId.NEWPIPE_WEB, nowMs) ||
                 isClientOnCooldown(rawId, StreamClientId.ANDROID_VR, nowMs)
             )
         val initialPlan = buildOrderedClientPlan(
@@ -1001,10 +1004,14 @@ class YouTubeStreamExtractor(
         headers: Map<String, String>
     ): ProbeResult {
         return try {
-            val effectiveUa = GoogleVideoChunkHelper.resolveMatchingUserAgent(url, userAgent)
-            val sanitizedHeaders = GoogleVideoChunkHelper.sanitizeHeadersForUrl(url, headers)
+            val (probeUrl, sanitizedHeaders) = GoogleVideoChunkHelper.deduplicateRangeParamsAndHeaders(
+                url = url,
+                headers = headers,
+                preferHttpRangeHeader = true
+            )
+            val effectiveUa = GoogleVideoChunkHelper.resolveMatchingUserAgent(probeUrl, userAgent)
             val reqBuilder = Request.Builder()
-                .url(url)
+                .url(probeUrl)
                 .get()
                 .header("User-Agent", effectiveUa)
                 .header("Accept-Encoding", "identity")

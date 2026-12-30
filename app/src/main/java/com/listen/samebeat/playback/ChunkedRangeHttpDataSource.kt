@@ -207,14 +207,68 @@ object GoogleVideoChunkHelper {
 
     /**
      * Builds the URL for a single full-track `googlevideo.com/videoplayback` request:
-     *  - When [contentLength] is known (> 0): sets `&range=0-<clen-1>`
-     *  - When [contentLength] is unknown (<= 0): omits `&range=` cleanly
+     *  - For `c=VISIONOS` at byte 0: omits `&range=` cleanly (matching standard full-file fetch
+     *    and avoiding intermittent HTTP 403 @ byte 0 on explicit `&range=0-<clen-1>`).
+     *  - For other clients when [contentLength] is known (> 0): sets `&range=0-<clen-1>`.
+     *  - When [contentLength] is unknown (<= 0): omits `&range=` cleanly.
      */
     fun buildSingleFullTrackUrl(url: String, contentLength: Long): String {
+        val isVisionOs = isVisionOsClientParam(extractQueryParam(url, "c"))
+        if (isVisionOs) {
+            return stripRangeQueryParam(url)
+        }
         if (contentLength > 0L) {
             return buildGoogleVideoRangeUrl(url, 0L, contentLength - 1L)
         }
         return stripRangeQueryParam(url)
+    }
+
+    /**
+     * Computes an alternate byte-0 URL when a single full-track `googlevideo.com` request fails
+     * with HTTP 403:
+     *  - If [failedUrl] omitted `&range=` and [contentLength] > 0 -> falls back to `&range=0-<clen-1>`.
+     *  - If [failedUrl] included `&range=` -> falls back to omitting `&range=`.
+     * Returns `null` when no distinct fallback URL exists.
+     */
+    fun buildSingleFullTrackFallbackUrl(
+        originalUrl: String,
+        failedUrl: String,
+        contentLength: Long
+    ): String? {
+        if (!isGoogleVideoPlaybackUrl(originalUrl)) return null
+        val failedHasRange = extractQueryParam(failedUrl, "range") != null
+        val candidate = if (failedHasRange) {
+            stripRangeQueryParam(originalUrl)
+        } else if (contentLength > 0L) {
+            buildGoogleVideoRangeUrl(originalUrl, 0L, contentLength - 1L)
+        } else {
+            return null
+        }
+        return candidate.takeIf { it != failedUrl }
+    }
+
+    /**
+     * Guarantees a `googlevideo.com/videoplayback` request NEVER sends BOTH an HTTP `Range:` header
+     * and a `&range=` query parameter together:
+     *  - If [preferHttpRangeHeader] is true (e.g. HTTP 206 probe), strips `&range=` from [url].
+     *  - Otherwise (DataSource / chunked requests), strips any `Range` HTTP header from [headers].
+     * Also enforces matching non-web header stripping (`Cookie`/`Origin`/`Referer`/`Authorization`).
+     */
+    fun deduplicateRangeParamsAndHeaders(
+        url: String,
+        headers: Map<String, String>,
+        preferHttpRangeHeader: Boolean = false
+    ): Pair<String, Map<String, String>> {
+        val cleanHeaders = sanitizeHeadersForUrl(url, headers)
+        if (!isGoogleVideoPlaybackUrl(url)) {
+            return url to cleanHeaders
+        }
+        val effectiveUrl = if (preferHttpRangeHeader) {
+            stripRangeQueryParam(url)
+        } else {
+            url
+        }
+        return effectiveUrl to cleanHeaders
     }
 
     fun stripRangeQueryParam(url: String): String {
@@ -353,32 +407,75 @@ class ChunkedRangeHttpDataSource(
                 url = urlString,
                 contentLength = totalContentLength
             )
+            val sanitizedSpecHeaders = GoogleVideoChunkHelper.sanitizeHeadersForUrl(
+                url = singleUrl,
+                headers = dataSpec.httpRequestHeaders
+            )
             val singleSpec = dataSpec.buildUpon()
                 .setUri(Uri.parse(singleUrl))
+                .setHttpRequestHeaders(sanitizedSpecHeaders)
                 .setPosition(0L)
                 .setLength(C.LENGTH_UNSET.toLong())
                 .setKey(null)
                 .build()
+            var activeUrl = singleUrl
             val openedLen = try {
                 upstream.open(singleSpec)
             } catch (e: IOException) {
-                val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
-                reportChunkFailure(
-                    url = urlString,
-                    startByte = 0L,
-                    endByte = endByte,
-                    exception = e
-                )
-                throw e
+                val httpStatus = extractHttpStatusCode(e)
+                val fallbackUrl = if (httpStatus == 403) {
+                    GoogleVideoChunkHelper.buildSingleFullTrackFallbackUrl(
+                        originalUrl = urlString,
+                        failedUrl = singleUrl,
+                        contentLength = totalContentLength
+                    )
+                } else {
+                    null
+                }
+                if (fallbackUrl != null) {
+                    closeUpstreamOnly()
+                    val fallbackSpec = dataSpec.buildUpon()
+                        .setUri(Uri.parse(fallbackUrl))
+                        .setHttpRequestHeaders(
+                            GoogleVideoChunkHelper.sanitizeHeadersForUrl(fallbackUrl, dataSpec.httpRequestHeaders)
+                        )
+                        .setPosition(0L)
+                        .setLength(C.LENGTH_UNSET.toLong())
+                        .setKey(null)
+                        .build()
+                    try {
+                        activeUrl = fallbackUrl
+                        upstream.open(fallbackSpec)
+                    } catch (fallbackErr: IOException) {
+                        val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
+                        reportChunkFailure(
+                            url = urlString,
+                            startByte = 0L,
+                            endByte = endByte,
+                            exception = fallbackErr
+                        )
+                        throw fallbackErr
+                    }
+                } else {
+                    val endByte = if (totalContentLength > 0L) totalContentLength - 1L else -1L
+                    reportChunkFailure(
+                        url = urlString,
+                        startByte = 0L,
+                        endByte = endByte,
+                        exception = e
+                    )
+                    throw e
+                }
             }
             isOpen = true
             runCatching {
                 val cParam = GoogleVideoChunkHelper.extractQueryParam(urlString, "c").orEmpty()
                 val itag = GoogleVideoChunkHelper.extractQueryParam(urlString, "itag").orEmpty()
+                val hasRange = GoogleVideoChunkHelper.extractQueryParam(activeUrl, "range") != null
                 Log.d(
                     TAG,
                     "Opened single full-track HTTP/2 stream client=$streamClientLabel c=$cParam " +
-                        "itag=$itag clen=$totalContentLength openedLen=$openedLen"
+                        "itag=$itag clen=$totalContentLength hasRange=$hasRange openedLen=$openedLen"
                 )
             }
             return when {
@@ -403,6 +500,9 @@ class ChunkedRangeHttpDataSource(
             val seekUrl = GoogleVideoChunkHelper.buildGoogleVideoRangeUrl(urlString, nextPosition, endByte)
             val seekSpec = dataSpec.buildUpon()
                 .setUri(Uri.parse(seekUrl))
+                .setHttpRequestHeaders(
+                    GoogleVideoChunkHelper.sanitizeHeadersForUrl(seekUrl, dataSpec.httpRequestHeaders)
+                )
                 .setPosition(0L)
                 .setLength(C.LENGTH_UNSET.toLong())
                 .setKey(null)
@@ -425,7 +525,20 @@ class ChunkedRangeHttpDataSource(
         chunkedModeEnabled = shouldChunk(dataSpec, isGoogleVideoStream)
 
         if (!chunkedModeEnabled) {
-            val len = upstream.open(dataSpec)
+            val sanitizedSpec = if (isGoogleVideoStream) {
+                val (cleanUrl, cleanHeaders) = GoogleVideoChunkHelper.deduplicateRangeParamsAndHeaders(
+                    url = urlString,
+                    headers = dataSpec.httpRequestHeaders,
+                    preferHttpRangeHeader = dataSpec.position > 0L || dataSpec.length != C.LENGTH_UNSET.toLong()
+                )
+                dataSpec.buildUpon()
+                    .setUri(Uri.parse(cleanUrl))
+                    .setHttpRequestHeaders(cleanHeaders)
+                    .build()
+            } else {
+                dataSpec
+            }
+            val len = upstream.open(sanitizedSpec)
             isOpen = true
             return len
         }
@@ -548,9 +661,12 @@ class ChunkedRangeHttpDataSource(
                 startByte = nextPosition,
                 endByte = endByte
             )
-            // Position=0 & LENGTH_UNSET prevents OkHttpDataSource from sending a conflicting HTTP Range header
+            // Position=0, LENGTH_UNSET, and sanitized headers ensure OkHttpDataSource NEVER sends a conflicting HTTP Range header alongside &range=
             base.buildUpon()
                 .setUri(Uri.parse(rangedUrl))
+                .setHttpRequestHeaders(
+                    GoogleVideoChunkHelper.sanitizeHeadersForUrl(rangedUrl, base.httpRequestHeaders)
+                )
                 .setPosition(0L)
                 .setLength(C.LENGTH_UNSET.toLong())
                 .setKey(null)
