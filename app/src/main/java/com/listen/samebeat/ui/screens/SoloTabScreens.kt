@@ -507,14 +507,14 @@ fun SoloMainShellScreen(
             }
         }
 
-        // Persistent Mini-Player + 4-Tab Floating Bottom Dock
+        // Persistent Mini-Player + 4-Tab Bottom Dock (flush edge-to-edge in Minimal Pro)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(bottom = if (shellThemeTokens.isMinimalStyle) 0.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shellThemeTokens.isMinimalStyle) 0.dp else 6.dp)
         ) {
             if (currentTrack != null) {
                 PersistentMiniPlayerBar(
@@ -914,7 +914,7 @@ private fun SoloHomeTab(
                                 Row(
                                     modifier = Modifier
                                         .let { mod ->
-                                            if (startRoomTokens.isGlassStyle) {
+                                            if (startRoomTokens.isGlassStyle || startRoomTokens.isMinimalStyle) {
                                                 mod.sameBeatGlassPill(
                                                     shape = startShape,
                                                     tokens = startRoomTokens,
@@ -935,12 +935,20 @@ private fun SoloHomeTab(
                                     Icon(
                                         imageVector = Icons.Rounded.Groups,
                                         contentDescription = null,
-                                        tint = if (startRoomTokens.isGlassStyle) Color.White else SameBeatColors.AuroraCyan,
+                                        tint = when {
+                                            startRoomTokens.isMinimalStyle -> Color(0xFF080808)
+                                            startRoomTokens.isGlassStyle -> Color.White
+                                            else -> SameBeatColors.AuroraCyan
+                                        },
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
                                         text = "Start a Room",
-                                        color = if (startRoomTokens.isGlassStyle) Color.White else SameBeatColors.PrimaryText,
+                                        color = when {
+                                            startRoomTokens.isMinimalStyle -> Color(0xFF080808)
+                                            startRoomTokens.isGlassStyle -> Color.White
+                                            else -> SameBeatColors.PrimaryText
+                                        },
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -1992,6 +2000,7 @@ private fun SoloLibraryTab(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                val isMinimalLib = LocalSameBeatTheme.current.isMinimalStyle
                                 SameBeatArtwork(
                                     url = artist.thumbUrl,
                                     contentDescription = artist.name,
@@ -2000,7 +2009,10 @@ private fun SoloLibraryTab(
                                     modifier = Modifier
                                         .size(72.dp)
                                         .clip(CircleShape)
-                                        .border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.45f), CircleShape)
+                                        .then(
+                                            if (isMinimalLib) Modifier
+                                            else Modifier.border(1.dp, SameBeatColors.AuroraCyan.copy(alpha = 0.45f), CircleShape)
+                                        )
                                 )
                                 Text(
                                     text = artist.name,
@@ -2028,6 +2040,7 @@ private fun SoloLibraryTab(
 
         // Local Custom Playlists (Phase 2)
         item(key = "library_local_playlists") {
+            val isMinimalLocalPl = LocalSameBeatTheme.current.isMinimalStyle
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2044,8 +2057,14 @@ private fun SoloLibraryTab(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(SameBeatColors.AuroraCyan.copy(alpha = 0.16f))
-                            .border(1.dp, SameBeatColors.AuroraCyan, RoundedCornerShape(999.dp))
+                            .background(
+                                if (isMinimalLocalPl) Color(0xFF212121)
+                                else SameBeatColors.AuroraCyan.copy(alpha = 0.16f)
+                            )
+                            .then(
+                                if (isMinimalLocalPl) Modifier
+                                else Modifier.border(1.dp, SameBeatColors.AuroraCyan, RoundedCornerShape(999.dp))
+                            )
                             .clickable {
                                 newPlaylistName = ""
                                 showCreatePlaylistDialog = true
@@ -2057,12 +2076,12 @@ private fun SoloLibraryTab(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "New local playlist",
-                            tint = SameBeatColors.AuroraCyan,
+                            tint = if (isMinimalLocalPl) Color.White else SameBeatColors.AuroraCyan,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = "New",
-                            color = SameBeatColors.AuroraCyan,
+                            color = if (isMinimalLocalPl) Color.White else SameBeatColors.AuroraCyan,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
@@ -2083,11 +2102,18 @@ private fun SoloLibraryTab(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SameBeatColors.SurfaceCard)
-                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                    .let { mod ->
+                                        if (isMinimalLocalPl) {
+                                            mod.clip(RoundedCornerShape(8.dp))
+                                        } else {
+                                            mod
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(SameBeatColors.SurfaceCard)
+                                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                        }
+                                    }
                                     .clickable { onOpenLocalPlaylist(item.playlist.id) }
-                                    .padding(10.dp),
+                                    .padding(horizontal = if (isMinimalLocalPl) 2.dp else 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (!coverUrl.isNullOrBlank()) {
@@ -2095,22 +2121,25 @@ private fun SoloLibraryTab(
                                         url = coverUrl,
                                         contentDescription = item.playlist.name,
                                         imageLoader = imageLoader,
-                                        cornerRadius = 11.dp,
+                                        cornerRadius = if (isMinimalLocalPl) 6.dp else 11.dp,
                                         modifier = Modifier.size(50.dp)
                                     )
                                 } else {
                                     Box(
                                         modifier = Modifier
                                             .size(50.dp)
-                                            .clip(RoundedCornerShape(11.dp))
+                                            .clip(RoundedCornerShape(if (isMinimalLocalPl) 6.dp else 11.dp))
                                             .background(SameBeatColors.ElevatedSurface)
-                                            .border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(11.dp)),
+                                            .then(
+                                                if (isMinimalLocalPl) Modifier
+                                                else Modifier.border(1.dp, SameBeatColors.CyanBorder, RoundedCornerShape(11.dp))
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.LibraryAdd,
                                             contentDescription = null,
-                                            tint = SameBeatColors.AuroraLavender,
+                                            tint = if (isMinimalLocalPl) Color.White else SameBeatColors.AuroraLavender,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -2249,14 +2278,22 @@ private fun SoloLibraryTab(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(SameBeatColors.SurfaceCard)
-                                            .border(
-                                                1.dp,
-                                                if (sdUnavailable) SameBeatColors.DangerCoral.copy(alpha = 0.5f)
-                                                else SameBeatColors.BorderSubtle,
-                                                RoundedCornerShape(14.dp)
-                                            )
+                                            .let { mod ->
+                                                val isMinimalDl = LocalSameBeatTheme.current.isMinimalStyle
+                                                if (isMinimalDl) {
+                                                    mod.clip(RoundedCornerShape(8.dp))
+                                                } else {
+                                                    mod
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(SameBeatColors.SurfaceCard)
+                                                        .border(
+                                                            1.dp,
+                                                            if (sdUnavailable) SameBeatColors.DangerCoral.copy(alpha = 0.5f)
+                                                            else SameBeatColors.BorderSubtle,
+                                                            RoundedCornerShape(14.dp)
+                                                        )
+                                                }
+                                            }
                                             .clickable {
                                                 onPlayTrackNow(
                                                     Track(
@@ -2268,14 +2305,17 @@ private fun SoloLibraryTab(
                                                     )
                                                 )
                                             }
-                                            .padding(10.dp),
+                                            .padding(
+                                                horizontal = if (LocalSameBeatTheme.current.isMinimalStyle) 2.dp else 10.dp,
+                                                vertical = 8.dp
+                                            ),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         SameBeatArtwork(
                                             url = dl.artworkUrl,
                                             contentDescription = dl.title,
                                             imageLoader = imageLoader,
-                                            cornerRadius = 10.dp,
+                                            cornerRadius = if (LocalSameBeatTheme.current.isMinimalStyle) 6.dp else 10.dp,
                                             modifier = Modifier.size(46.dp)
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
@@ -2396,23 +2436,31 @@ private fun SoloLibraryTab(
                         subtitle = "Connect your music account above to browse and play your synced playlists."
                     )
                 } else {
+                    val isMinimalSyncedPl = LocalSameBeatTheme.current.isMinimalStyle
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         playlists.forEach { playlist ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SameBeatColors.SurfaceCard)
-                                    .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                    .let { mod ->
+                                        if (isMinimalSyncedPl) {
+                                            mod.clip(RoundedCornerShape(8.dp))
+                                        } else {
+                                            mod
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(SameBeatColors.SurfaceCard)
+                                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                        }
+                                    }
                                     .clickable { onOpenPlaylist(playlist) }
-                                    .padding(10.dp),
+                                    .padding(horizontal = if (isMinimalSyncedPl) 2.dp else 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 SameBeatArtwork(
                                     url = playlist.thumbUrl,
                                     contentDescription = playlist.title,
                                     imageLoader = imageLoader,
-                                    cornerRadius = 11.dp,
+                                    cornerRadius = if (isMinimalSyncedPl) 6.dp else 11.dp,
                                     modifier = Modifier.size(52.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -2994,12 +3042,11 @@ private fun YouTubeMusicConnectCard(
 
 @Composable
 private fun EmptySectionCard(title: String, subtitle: String) {
+    val tokens = LocalSameBeatTheme.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .sameBeatCardSurface(RoundedCornerShape(16.dp), tokens)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -3027,22 +3074,30 @@ private fun CompactTrackRow(
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false
 ) {
+    val isMinimal = LocalSameBeatTheme.current.isMinimalStyle
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .let { mod ->
+                if (isMinimal) {
+                    mod.clip(RoundedCornerShape(8.dp))
+                } else {
+                    mod
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                }
+            }
             .clickable(onClick = onPlay)
-            .padding(10.dp),
+            .padding(horizontal = if (isMinimal) 2.dp else 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SameBeatArtwork(
             url = track.thumbUrl,
             contentDescription = track.title,
             imageLoader = imageLoader,
-            cornerRadius = 10.dp,
-            modifier = Modifier.size(46.dp)
+            cornerRadius = if (isMinimal) 6.dp else 10.dp,
+            modifier = Modifier.size(if (isMinimal) 48.dp else 46.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -3065,7 +3120,7 @@ private fun CompactTrackRow(
                 )
                 Text(
                     text = track.artist.ifBlank { "Unknown Artist" },
-                    color = if (onArtistClick != null) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
+                    color = if (onArtistClick != null && !isMinimal) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

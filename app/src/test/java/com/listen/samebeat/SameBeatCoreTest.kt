@@ -4732,8 +4732,12 @@ class SameBeatCoreTest {
         assertFalse(minimal.enableAuroraGlow)
         assertFalse(minimal.enableAnimatedBorder)
         assertFalse(minimal.isGlassStyle)
+        assertTrue(minimal.isMinimalStyle)
         assertNull(minimal.glassActivePillBrush)
-        assertEquals(minimal.accentPrimary, minimal.accentSecondary)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF080808), minimal.background)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF212121), minimal.miniPlayerSurface)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFFFFFFF), minimal.accentPrimary)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF1DB954), minimal.accentSecondary)
     }
 }
 

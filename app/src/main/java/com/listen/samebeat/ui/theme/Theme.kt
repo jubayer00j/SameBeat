@@ -213,52 +213,52 @@ data class SameBeatThemeTokens(
 
         val MinimalPro: SameBeatThemeTokens = SameBeatThemeTokens(
             style = SameBeatUiStyle.MINIMAL_PRO,
-            background = Color(0xFF0D0D0D),
+            background = Color(0xFF080808),
             surfaceCard = Color(0xFF181818),
-            elevatedSurface = Color(0xFF222222),
+            elevatedSurface = Color(0xFF212121),
             sheetSurface = Color(0xFF181818),
-            dialogSurface = Color(0xFF1B1B1B),
-            menuSurface = Color(0xFF222222),
-            dockSurface = Color(0xFA141414),
-            miniPlayerSurface = Color(0xFA1B1B1B),
-            borderSubtle = Color(0xFF2A2A2A),
-            borderHighlight = Color(0xFF3D3D3D),
+            dialogSurface = Color(0xFF1E1E1E),
+            menuSurface = Color(0xFF212121),
+            dockSurface = Color(0xFF080808),
+            miniPlayerSurface = Color(0xFF212121),
+            borderSubtle = Color(0xFF1E1E1E),
+            borderHighlight = Color(0xFF333333),
             primaryText = Color(0xFFFFFFFF),
-            secondaryText = Color(0xFFA7A7A7),
-            accentPrimary = Color(0xFF1DB954),
+            secondaryText = Color(0xFFA0A0A0),
+            accentPrimary = Color(0xFFFFFFFF),
             accentSecondary = Color(0xFF1DB954),
             accentTertiary = Color(0xFFD4D4D4),
             danger = Color(0xFFEF4444),
-            accentBorder = Color(0x661DB954),
+            accentBorder = Color(0x33FFFFFF),
             ownChatBubbleBrush = Brush.linearGradient(
-                listOf(Color(0xFF1D3526), Color(0xFF1D3526))
+                listOf(Color(0xFF2A2A2A), Color(0xFF2A2A2A))
             ),
-            ownChatBubbleBorder = Color(0x551DB954),
-            otherChatBubbleBg = Color(0xFF1E1E1E),
-            otherChatBubbleBorder = Color(0xFF2D2D2D),
+            ownChatBubbleBorder = Color.Transparent,
+            otherChatBubbleBg = Color(0xFF181818),
+            otherChatBubbleBorder = Color.Transparent,
             backdropBrush = Brush.verticalGradient(
-                listOf(Color(0xFF0D0D0D), Color(0xFF0D0D0D))
+                listOf(Color(0xFF080808), Color(0xFF080808))
             ),
             glassSheenBrush = null,
             glassSpecularBorderBrush = null,
             glassActivePillBrush = null,
             glassActivePillBorderBrush = null,
             auroraGradient = Brush.horizontalGradient(
-                listOf(Color(0xFF1DB954), Color(0xFF1DB954))
+                listOf(Color(0xFFFFFFFF), Color(0xFFFFFFFF))
             ),
             auroraBorderGradient = Brush.horizontalGradient(
-                listOf(Color(0xFF323232), Color(0xFF323232))
+                listOf(Color(0xFF2A2A2A), Color(0xFF2A2A2A))
             ),
             auroraGlassFill = Brush.horizontalGradient(
-                listOf(Color(0x241DB954), Color(0x241DB954))
+                listOf(Color(0xFFFFFFFF), Color(0xFFFFFFFF))
             ),
             auroraMeshCard = Brush.linearGradient(
-                listOf(Color(0xFF1C1C1C), Color(0xFF181818))
+                listOf(Color(0xFF181818), Color(0xFF181818))
             ),
             enableAuroraGlow = false,
             enableAnimatedBorder = false,
             isGlassStyle = false,
-            cardShadowDp = 4.dp
+            cardShadowDp = 0.dp
         )
 
         fun forStyle(style: SameBeatUiStyle): SameBeatThemeTokens = when (style) {
@@ -267,6 +267,9 @@ data class SameBeatThemeTokens(
             SameBeatUiStyle.MINIMAL_PRO -> MinimalPro
         }
     }
+
+    val isMinimalStyle: Boolean
+        get() = style == SameBeatUiStyle.MINIMAL_PRO
 }
 
 val LocalSameBeatTheme = compositionLocalOf { SameBeatThemeTokens.MidnightAurora }
@@ -287,6 +290,7 @@ object SameBeatColors {
 
     val ActiveStyle: SameBeatUiStyle get() = activeTokens.style
     val IsGlassStyle: Boolean get() = activeTokens.isGlassStyle
+    val IsMinimalStyle: Boolean get() = activeTokens.isMinimalStyle
     val EnableAuroraGlow: Boolean get() = activeTokens.enableAuroraGlow
     val EnableAnimatedBorder: Boolean get() = activeTokens.enableAnimatedBorder
 
@@ -406,6 +410,9 @@ fun Modifier.sameBeatCardSurface(
     val base = this
         .clip(shape)
         .background(fill)
+    if (tokens.isMinimalStyle) {
+        return base
+    }
     val withSheen = if (tokens.isGlassStyle && tokens.glassSheenBrush != null) {
         base.background(tokens.glassSheenBrush)
     } else {
@@ -420,7 +427,7 @@ fun Modifier.sameBeatCardSurface(
 }
 
 /**
- * Shared frosted glass pill modifier for mood chips, active bottom dock tabs, and hero pills
+ * Shared frosted glass / minimal pill modifier for mood chips, active bottom dock tabs, and hero pills
  * ("Start a Room", "Join", filter pills).
  */
 fun Modifier.sameBeatGlassPill(
@@ -428,6 +435,11 @@ fun Modifier.sameBeatGlassPill(
     tokens: SameBeatThemeTokens,
     active: Boolean = false
 ): Modifier {
+    if (tokens.isMinimalStyle) {
+        return this
+            .clip(shape)
+            .background(if (active) Color.White else tokens.elevatedSurface)
+    }
     if (!tokens.isGlassStyle) {
         return if (active) {
             this
@@ -477,8 +489,8 @@ fun Modifier.sameBeatGlassPill(
 }
 
 /**
- * Shared frosted glass popup modifier for 3-dot DropdownMenus, long-press context popups,
- * and Snackbars — thick frosted fill so text underneath never bleeds through.
+ * Shared popup modifier for 3-dot DropdownMenus, long-press context popups,
+ * and Snackbars — thick frosted fill in Liquid Glass, solid borderless charcoal in Minimal Pro.
  */
 fun Modifier.sameBeatGlassPopupSurface(
     shape: Shape,
@@ -487,6 +499,9 @@ fun Modifier.sameBeatGlassPopupSurface(
     val base = this
         .clip(shape)
         .background(tokens.menuSurface)
+    if (tokens.isMinimalStyle) {
+        return base
+    }
     return if (tokens.isGlassStyle) {
         base
             .then(

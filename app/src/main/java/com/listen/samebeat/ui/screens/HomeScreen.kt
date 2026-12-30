@@ -311,7 +311,7 @@ fun HomeScreen(
                 }
             }
 
-            // Glowing Frosted "Start a Room" Pill with Groups icon (plus subtle trailing Room Defaults icon)
+            // Glowing Frosted "Start a Room" Pill (or solid white flat pill in Minimal Pro)
             item {
                 val canCreate = blockingRoomCode.isNullOrBlank() && !isBusy
                 val pillShape = RoundedCornerShape(999.dp)
@@ -319,14 +319,8 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(58.dp)
-                        .shadow(
-                            elevation = if (canCreate) 16.dp else 0.dp,
-                            shape = pillShape,
-                            ambientColor = SameBeatColors.AuroraCyan,
-                            spotColor = SameBeatColors.AuroraEmerald
-                        )
                         .let { mod ->
-                            if (themeTokens.isGlassStyle) {
+                            if (themeTokens.isMinimalStyle) {
                                 mod.sameBeatGlassPill(
                                     shape = pillShape,
                                     tokens = themeTokens,
@@ -334,22 +328,45 @@ fun HomeScreen(
                                 )
                             } else {
                                 mod
-                                    .clip(pillShape)
-                                    .background(
-                                        if (canCreate) SameBeatColors.AuroraGlassFill
-                                        else SolidColor(SameBeatColors.SurfaceCard)
+                                    .shadow(
+                                        elevation = if (canCreate) 16.dp else 0.dp,
+                                        shape = pillShape,
+                                        ambientColor = SameBeatColors.AuroraCyan,
+                                        spotColor = SameBeatColors.AuroraEmerald
                                     )
-                                    .border(
-                                        width = 1.5.dp,
-                                        brush = if (canCreate) SameBeatColors.AuroraBorderGradient
-                                        else SolidColor(SameBeatColors.BorderSubtle),
-                                        shape = pillShape
-                                    )
+                                    .let { inner ->
+                                        if (themeTokens.isGlassStyle) {
+                                            inner.sameBeatGlassPill(
+                                                shape = pillShape,
+                                                tokens = themeTokens,
+                                                active = canCreate
+                                            )
+                                        } else {
+                                            inner
+                                                .clip(pillShape)
+                                                .background(
+                                                    if (canCreate) SameBeatColors.AuroraGlassFill
+                                                    else SolidColor(SameBeatColors.SurfaceCard)
+                                                )
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    brush = if (canCreate) SameBeatColors.AuroraBorderGradient
+                                                    else SolidColor(SameBeatColors.BorderSubtle),
+                                                    shape = pillShape
+                                                )
+                                        }
+                                    }
                             }
                         }
                         .clickable(enabled = canCreate, onClick = onStartRoom)
                         .padding(horizontal = 14.dp)
                 ) {
+                    val pillContentTint = when {
+                        !canCreate -> SameBeatColors.SecondaryText
+                        themeTokens.isMinimalStyle -> androidx.compose.ui.graphics.Color(0xFF080808)
+                        themeTokens.isGlassStyle -> androidx.compose.ui.graphics.Color.White
+                        else -> SameBeatColors.PrimaryText
+                    }
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         verticalAlignment = Alignment.CenterVertically,
@@ -358,11 +375,7 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Rounded.Groups,
                             contentDescription = null,
-                            tint = if (canCreate) {
-                                if (themeTokens.isGlassStyle) androidx.compose.ui.graphics.Color.White else SameBeatColors.PrimaryText
-                            } else {
-                                SameBeatColors.SecondaryText
-                            },
+                            tint = pillContentTint,
                             modifier = Modifier.size(23.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -372,11 +385,7 @@ fun HomeScreen(
                                 !blockingRoomCode.isNullOrBlank() -> "Leave $blockingRoomCode to Start New"
                                 else -> "Start a Room"
                             },
-                            color = if (canCreate) {
-                                if (themeTokens.isGlassStyle) androidx.compose.ui.graphics.Color.White else SameBeatColors.PrimaryText
-                            } else {
-                                SameBeatColors.SecondaryText
-                            },
+                            color = pillContentTint,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -388,7 +397,7 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
                                 contentDescription = "Password protected",
-                                tint = SameBeatColors.AuroraCyan,
+                                tint = if (themeTokens.isMinimalStyle) androidx.compose.ui.graphics.Color(0xFF080808) else SameBeatColors.AuroraCyan,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -404,14 +413,14 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = "Room Defaults & Password",
-                            tint = SameBeatColors.SecondaryText,
+                            tint = if (canCreate && themeTokens.isMinimalStyle) androidx.compose.ui.graphics.Color(0xFF333333) else SameBeatColors.SecondaryText,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
 
-            // "Join with Code" Glass Box
+            // "Join with Code" Box
             item {
                 Column(
                     modifier = Modifier
@@ -438,7 +447,10 @@ fun HomeScreen(
                                 .height(46.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SameBeatColors.ElevatedSurface)
-                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                .then(
+                                    if (themeTokens.isMinimalStyle) Modifier
+                                    else Modifier.border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                )
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
@@ -491,7 +503,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(46.dp)
                                 .let { mod ->
-                                    if (themeTokens.isGlassStyle) {
+                                    if (themeTokens.isGlassStyle || themeTokens.isMinimalStyle) {
                                         mod.sameBeatGlassPill(
                                             shape = joinBtnShape,
                                             tokens = themeTokens,
@@ -515,10 +527,11 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                 contentDescription = "Join Room",
-                                tint = if (codeInput.isNotBlank()) {
-                                    if (themeTokens.isGlassStyle) androidx.compose.ui.graphics.Color.White else SameBeatColors.Background
-                                } else {
-                                    SameBeatColors.SecondaryText
+                                tint = when {
+                                    codeInput.isBlank() -> SameBeatColors.SecondaryText
+                                    themeTokens.isMinimalStyle -> androidx.compose.ui.graphics.Color(0xFF080808)
+                                    themeTokens.isGlassStyle -> androidx.compose.ui.graphics.Color.White
+                                    else -> SameBeatColors.Background
                                 },
                                 modifier = Modifier.size(20.dp)
                             )

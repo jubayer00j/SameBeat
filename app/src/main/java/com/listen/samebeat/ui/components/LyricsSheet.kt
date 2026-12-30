@@ -359,7 +359,7 @@ fun LyricsBottomSheet(
                         Box(
                             modifier = Modifier
                                 .let { mod ->
-                                    if (themeTokens.isGlassStyle) {
+                                    if (themeTokens.isGlassStyle || themeTokens.isMinimalStyle) {
                                         mod.sameBeatGlassPill(
                                             shape = chipShape,
                                             tokens = themeTokens,
@@ -385,10 +385,11 @@ fun LyricsBottomSheet(
                         ) {
                             Text(
                                 text = provider.label,
-                                color = if (isSelected) {
-                                    if (themeTokens.isGlassStyle) Color.White else SameBeatColors.AuroraCyan
-                                } else {
-                                    SameBeatColors.SecondaryText
+                                color = when {
+                                    isSelected && themeTokens.isMinimalStyle -> Color(0xFF080808)
+                                    isSelected && themeTokens.isGlassStyle -> Color.White
+                                    isSelected -> SameBeatColors.AuroraCyan
+                                    else -> SameBeatColors.SecondaryText
                                 },
                                 fontSize = 11.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
@@ -489,20 +490,25 @@ fun LyricsBottomSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Main OLED / Frosted Glass Lyrics Container
+            // Main OLED / Frosted Glass / Matte Black Lyrics Container
             val lyricsContainerShape = RoundedCornerShape(22.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .let { mod ->
-                        if (themeTokens.isGlassStyle) {
-                            mod.sameBeatCardSurface(shape = lyricsContainerShape, tokens = themeTokens)
-                        } else {
-                            mod
-                                .clip(lyricsContainerShape)
-                                .background(SameBeatColors.Background)
-                                .border(1.dp, SameBeatColors.BorderSubtle, lyricsContainerShape)
+                        when {
+                            themeTokens.isGlassStyle ->
+                                mod.sameBeatCardSurface(shape = lyricsContainerShape, tokens = themeTokens)
+                            themeTokens.isMinimalStyle ->
+                                mod
+                                    .clip(lyricsContainerShape)
+                                    .background(SameBeatColors.Background)
+                            else ->
+                                mod
+                                    .clip(lyricsContainerShape)
+                                    .background(SameBeatColors.Background)
+                                    .border(1.dp, SameBeatColors.BorderSubtle, lyricsContainerShape)
                         }
                     }
             ) {

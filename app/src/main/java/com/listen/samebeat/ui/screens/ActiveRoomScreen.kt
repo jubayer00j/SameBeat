@@ -303,6 +303,12 @@ fun ActiveRoomScreen(
                 scrimAlpha = 0.62f
             )
         }
+        if (roomThemeTokens.isMinimalStyle && selectedTab == RoomTab.QUEUE) {
+            com.listen.samebeat.ui.components.MinimalProAlbumTintBackdrop(
+                artworkUrl = room.currentTrack?.thumbUrl,
+                imageLoader = imageLoader
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -484,9 +490,9 @@ fun ActiveRoomScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(bottom = 6.dp),
+                            .padding(bottom = if (roomThemeTokens.isMinimalStyle) 0.dp else 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (roomThemeTokens.isMinimalStyle) 0.dp else 8.dp)
                     ) {
                         if (showRoomMiniPlayer && miniPlayerTrack != null) {
                             com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
@@ -518,7 +524,7 @@ fun ActiveRoomScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = if (roomThemeTokens.isMinimalStyle) 0.dp else 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     FloatingRoomBottomDock(

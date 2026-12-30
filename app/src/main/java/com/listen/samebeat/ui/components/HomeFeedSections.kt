@@ -75,7 +75,7 @@ fun HomeMoodChipsRow(
             Box(
                 modifier = Modifier
                     .let { mod ->
-                        if (themeTokens.isGlassStyle) {
+                        if (themeTokens.isGlassStyle || themeTokens.isMinimalStyle) {
                             mod.sameBeatGlassPill(
                                 shape = shape,
                                 tokens = themeTokens,
@@ -102,10 +102,12 @@ fun HomeMoodChipsRow(
             ) {
                 Text(
                     text = chip.title,
-                    color = if (isSelected) {
-                        if (themeTokens.isGlassStyle) Color.White else SameBeatColors.PrimaryText
-                    } else {
-                        SameBeatColors.SecondaryText
+                    color = when {
+                        isSelected && themeTokens.isMinimalStyle -> Color(0xFF080808)
+                        isSelected && themeTokens.isGlassStyle -> Color.White
+                        isSelected -> SameBeatColors.PrimaryText
+                        themeTokens.isMinimalStyle -> Color(0xFFD0D0D0)
+                        else -> SameBeatColors.SecondaryText
                     },
                     fontSize = 13.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
@@ -564,32 +566,40 @@ private fun HomeCompactTrackRow(
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false
 ) {
+    val isMinimal = LocalSameBeatTheme.current.isMinimalStyle
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .let { mod ->
+                if (isMinimal) {
+                    mod.clip(RoundedCornerShape(8.dp))
+                } else {
+                    mod
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                }
+            }
             .combinedClickable(
                 onClick = onPlay,
                 onLongClick = onOptions
             )
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = if (isMinimal) 2.dp else 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SameBeatArtwork(
             url = track.thumbUrl,
             contentDescription = track.title,
             imageLoader = imageLoader,
-            cornerRadius = 9.dp,
-            modifier = Modifier.size(44.dp)
+            cornerRadius = if (isMinimal) 6.dp else 9.dp,
+            modifier = Modifier.size(if (isMinimal) 48.dp else 44.dp)
         )
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(if (isMinimal) 12.dp else 10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
                 color = SameBeatColors.PrimaryText,
-                fontSize = 13.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -606,7 +616,7 @@ private fun HomeCompactTrackRow(
                 Text(
                     text = track.artist.ifBlank { "Unknown Artist" },
                     color = SameBeatColors.SecondaryText,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -617,7 +627,7 @@ private fun HomeCompactTrackRow(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = "Track options",
                 tint = SameBeatColors.SecondaryText,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -634,25 +644,33 @@ private fun HomeCardTile(
     isDownloading: Boolean = false
 ) {
     val isArtist = card.kind == HomeCardKind.ARTIST
+    val isMinimal = LocalSameBeatTheme.current.isMinimalStyle
     Column(
         modifier = Modifier
-            .width(142.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .width(if (isMinimal) 136.dp else 142.dp)
+            .let { mod ->
+                if (isMinimal) {
+                    mod.clip(RoundedCornerShape(6.dp))
+                } else {
+                    mod
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SameBeatColors.SurfaceCard)
+                        .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                }
+            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { onOptions?.invoke() }
             )
-            .padding(8.dp),
+            .padding(if (isMinimal) 0.dp else 8.dp),
         horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start
     ) {
-        Box(modifier = Modifier.size(126.dp)) {
+        Box(modifier = Modifier.size(if (isMinimal) 136.dp else 126.dp)) {
             SameBeatArtwork(
                 url = card.thumbUrl,
                 contentDescription = card.title,
                 imageLoader = imageLoader,
-                cornerRadius = if (isArtist) 63.dp else 12.dp,
+                cornerRadius = if (isArtist) 68.dp else if (isMinimal) 6.dp else 12.dp,
                 modifier = Modifier.fillMaxSize()
             )
             if (card.kind == HomeCardKind.TRACK) {

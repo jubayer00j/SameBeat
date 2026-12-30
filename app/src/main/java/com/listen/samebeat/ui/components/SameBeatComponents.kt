@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -295,10 +296,69 @@ fun LiquidGlassAlbumBackdrop(
 }
 
 /**
- * Large rounded album-art-blurred Now Playing card matching Option B Screen 2:
- * - Aurora/album art blurred backdrop with dark frosted gradient scrim
- * - Track title & artist, smooth glowing cyan line scrubber + timestamps
- * - Crisp Prev / glowing cyan-ring Play-Pause / Next buttons
+ * Minimal Pro moody album-art-tinted vertical gradient fading smoothly into pure matte black (#080808).
+ * Lightweight 64x64 Palette extraction so scrolling and transitions stay 60fps on Android 8.1.
+ */
+@Composable
+fun MinimalProAlbumTintBackdrop(
+    artworkUrl: String?,
+    imageLoader: ImageLoader,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val tokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+    if (!tokens.isMinimalStyle) return
+
+    var tintColor by remember(artworkUrl) { mutableStateOf(Color(0xFF1F1C18)) }
+    LaunchedEffect(artworkUrl) {
+        val url = artworkUrl?.takeIf { it.isNotBlank() } ?: run {
+            tintColor = Color(0xFF1F1C18)
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(64, 64)
+                    .allowHardware(false)
+                    .build()
+                val res = imageLoader.execute(req) as? SuccessResult
+                val bmp = (res?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                val palette = Palette.from(bmp).maximumColorCount(10).generate()
+                val rgb = palette.darkMutedSwatch?.rgb
+                    ?: palette.mutedSwatch?.rgb
+                    ?: palette.darkVibrantSwatch?.rgb
+                    ?: palette.dominantSwatch?.rgb
+                    ?: return@runCatching null
+                val hsl = FloatArray(3)
+                ColorUtils.colorToHSL(rgb, hsl)
+                hsl[1] = hsl[1].coerceIn(0.18f, 0.48f)
+                hsl[2] = hsl[2].coerceIn(0.12f, 0.22f)
+                Color(ColorUtils.HSLToColor(hsl))
+            }.getOrNull()
+        }
+        tintColor = extracted ?: Color(0xFF1F1C18)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to tintColor.copy(alpha = 0.85f),
+                        0.45f to tintColor.copy(alpha = 0.36f),
+                        0.76f to Color(0xFF080808),
+                        1.0f to Color(0xFF080808)
+                    )
+                )
+            )
+    )
+}
+
+/**
+ * Large rounded album-art-blurred Now Playing card (Midnight Aurora / Liquid Glass)
+ * OR completely unboxed hero layout (Minimal Pro).
  */
 @Composable
 fun AuroraNowPlayingCard(
@@ -328,6 +388,65 @@ fun AuroraNowPlayingCard(
     val context = LocalContext.current
     val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
     var showDeleteDownloadConfirm by remember(track?.id) { mutableStateOf(false) }
+
+    if (themeTokens.isMinimalStyle) {
+        MinimalProHeroNowPlaying(
+            track = track,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            imageLoader = imageLoader,
+            onTogglePlayPause = onTogglePlayPause,
+            onSeek = onSeek,
+            onSkipPrevious = onSkipPrevious,
+            onSkipNext = onSkipNext,
+            onOpenDiscover = onOpenDiscover,
+            sleepTimerState = sleepTimerState,
+            onOpenSleepTimer = onOpenSleepTimer,
+            isLiked = isLiked,
+            onToggleLike = onToggleLike,
+            onArtistClick = onArtistClick,
+            isDownloaded = isDownloaded,
+            isDownloading = isDownloading,
+            onDownloadTrack = onDownloadTrack,
+            onRequestDeleteDownload = { showDeleteDownloadConfirm = true },
+            modifier = modifier
+        )
+        if (showDeleteDownloadConfirm && track != null) {
+            val config = com.listen.samebeat.data.model.DownloadDeleteConfirmHelper.buildDialogConfig(
+                trackTitle = track.title,
+                sizeBytes = 0L
+            )
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showDeleteDownloadConfirm = false },
+                containerColor = SameBeatColors.DialogSurface,
+                titleContentColor = SameBeatColors.PrimaryText,
+                textContentColor = SameBeatColors.SecondaryText,
+                title = {
+                    ForceDarkDialogSystemBars()
+                    Text(config.title, fontWeight = FontWeight.Bold)
+                },
+                text = { Text(config.message) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            showDeleteDownloadConfirm = false
+                            onRemoveDownload?.invoke(track)
+                        }
+                    ) {
+                        Text("Delete", color = SameBeatColors.DangerCoral, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { showDeleteDownloadConfirm = false }) {
+                        Text("Cancel", color = SameBeatColors.SecondaryText)
+                    }
+                }
+            )
+        }
+        return
+    }
 
     Box(
         modifier = modifier
@@ -848,6 +967,392 @@ fun AuroraNowPlayingCard(
     }
 }
 
+/**
+ * Unboxed Hero Now Playing layout for Minimal Pro (matching the center phone mockup):
+ * - Large dominant centered square album artwork (10dp corners, soft natural shadow, zero card box)
+ * - Bold white title, muted gray artist, crisp white heart button on right
+ * - Thin crisp white seekbar with small white thumb and timestamps
+ * - Transport row: Sleep timer, Prev, LARGE solid white circular Play/Pause (black icon), Next, subtle green downloaded check
+ */
+@Composable
+private fun MinimalProHeroNowPlaying(
+    track: Track?,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    imageLoader: ImageLoader,
+    onTogglePlayPause: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onOpenDiscover: () -> Unit,
+    sleepTimerState: com.listen.samebeat.playback.SleepTimerState,
+    onOpenSleepTimer: () -> Unit,
+    isLiked: Boolean,
+    onToggleLike: ((Track) -> Unit)?,
+    onArtistClick: ((Track) -> Unit)?,
+    isDownloaded: Boolean,
+    isDownloading: Boolean,
+    onDownloadTrack: ((Track) -> Unit)?,
+    onRequestDeleteDownload: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (track != null) {
+            // Large dominant unboxed square album artwork with soft natural shadow
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .shadow(
+                        elevation = 22.dp,
+                        shape = RoundedCornerShape(10.dp),
+                        ambientColor = Color.Black,
+                        spotColor = Color.Black
+                    )
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF181818))
+            ) {
+                SameBeatArtwork(
+                    url = track.thumbUrl,
+                    contentDescription = track.title,
+                    imageLoader = imageLoader,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(316.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Track row: bold white title, muted gray artist, clean white heart button on right
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = track.artist.ifBlank { "Unknown Artist" },
+                        color = themeTokens.secondaryText,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (onArtistClick != null) {
+                            Modifier.clickable { onArtistClick(track) }
+                        } else {
+                            Modifier
+                        }
+                    )
+                }
+                if (onToggleLike != null) {
+                    IconButton(
+                        onClick = { onToggleLike(track) },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isLiked) androidx.compose.material.icons.Icons.Rounded.Favorite
+                            else androidx.compose.material.icons.Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isLiked) "Remove from Liked Music" else "Like song",
+                            tint = if (isLiked) themeTokens.accentSecondary else Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Thin crisp white seekbar with small white thumb and timestamps
+            val effectiveDuration = durationMs.takeIf { it > 0L } ?: track.durationMs
+            MinimalProSeekBar(
+                positionMs = positionMs,
+                durationMs = effectiveDuration,
+                enabled = effectiveDuration > 0L,
+                onSeek = onSeek,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Clean transport row: Sleep timer, Prev, LARGE solid white circular Play/Pause, Next, Download/Check
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onOpenSleepTimer,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Timer,
+                        contentDescription = "Sleep timer",
+                        tint = if (sleepTimerState.isActive) themeTokens.accentSecondary else themeTokens.secondaryText,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onSkipPrevious,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                // LARGE solid white circular Play/Pause button with black icon
+                Box(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF080808),
+                            trackColor = Color(0x33080808),
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color(0xFF080808),
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onSkipNext,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Next",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                // App Offline Download / subtle muted green downloaded check
+                Box(
+                    modifier = Modifier.size(42.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isDownloading -> CircularProgressIndicator(
+                            color = Color.White,
+                            trackColor = Color(0xFF333333),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        isDownloaded -> IconButton(
+                            onClick = onRequestDeleteDownload,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Rounded.CheckCircle,
+                                contentDescription = "Downloaded offline",
+                                tint = themeTokens.accentSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        else -> IconButton(
+                            onClick = { onDownloadTrack?.invoke(track) },
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Rounded.Download,
+                                contentDescription = "Download offline",
+                                tint = themeTokens.secondaryText,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (sleepTimerState.isActive) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Sleep timer • ${sleepTimerState.compactLabel()}",
+                    color = themeTokens.accentSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable(onClick = onOpenSleepTimer)
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.height(48.dp))
+            Text(
+                text = "Nothing playing",
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Tap Discover to pick a track",
+                color = themeTokens.secondaryText,
+                fontSize = 13.5.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White)
+                    .clickable(onClick = onOpenDiscover)
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "Discover Music",
+                    color = Color(0xFF080808),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(48.dp))
+        }
+    }
+}
+
+@Composable
+private fun MinimalProSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    enabled: Boolean,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(0f) }
+    val liveFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val displayFraction = if (isDragging) dragFraction else liveFraction
+    val displayPositionMs = if (isDragging) (dragFraction * safeDuration).toLong() else positionMs
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+
+    Column(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+                .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+                .pointerInput(enabled, safeDuration) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        onSeek((frac * safeDuration).toLong())
+                    }
+                }
+                .pointerInput(enabled, safeDuration) {
+                    if (!enabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            dragFraction = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            dragFraction = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            val target = (dragFraction * safeDuration).toLong()
+                            isDragging = false
+                            onSeek(target)
+                        },
+                        onDragCancel = { isDragging = false }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+            ) {
+                val cy = size.height / 2f
+                val trackHeight = 2.5.dp.toPx()
+                val thumbRadius = if (isDragging) 6.5.dp.toPx() else 5.dp.toPx()
+                val activeX = (size.width * displayFraction).coerceIn(0f, size.width)
+
+                // Inactive neutral track
+                drawLine(
+                    color = Color(0xFF3A3A3A),
+                    start = Offset(0f, cy),
+                    end = Offset(size.width, cy),
+                    strokeWidth = trackHeight,
+                    cap = StrokeCap.Round
+                )
+                // Active crisp white track
+                if (activeX > 0f) {
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(0f, cy),
+                        end = Offset(activeX, cy),
+                        strokeWidth = trackHeight,
+                        cap = StrokeCap.Round
+                    )
+                }
+                // Small crisp white circular thumb
+                drawCircle(
+                    color = Color.White,
+                    radius = thumbRadius,
+                    center = Offset(activeX, cy)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatTimeMs(displayPositionMs),
+                color = Color(0xFFA0A0A0),
+                fontSize = 11.5.sp
+            )
+            Text(
+                text = formatTimeMs(durationMs),
+                color = Color(0xFFA0A0A0),
+                fontSize = 11.5.sp
+            )
+        }
+    }
+}
+
 @Composable
 fun CyanLineScrubber(
     positionMs: Long,
@@ -1114,6 +1619,58 @@ fun FloatingRoomBottomDock(
     val tabHPad = if (visibleTabs.size >= 4) 13.dp else 20.dp
 
     val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+
+    if (themeTokens.isMinimalStyle) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(themeTokens.dockSurface)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(Color(0xFF1F1F1F))
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                visibleTabs.forEach { tab ->
+                    val active = tab == selectedTab
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectTab(tab) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (active) Color.White else themeTokens.secondaryText,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = tab.label,
+                            color = if (active) Color.White else themeTokens.secondaryText,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val dockShape = RoundedCornerShape(999.dp)
 
     Row(

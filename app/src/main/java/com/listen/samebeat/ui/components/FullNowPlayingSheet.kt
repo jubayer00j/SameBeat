@@ -75,6 +75,7 @@ import com.listen.samebeat.ui.theme.SameBeatColors
 import com.listen.samebeat.ui.theme.sameBeatAppBackdrop
 import com.listen.samebeat.ui.theme.sameBeatCardSurface
 import com.listen.samebeat.ui.theme.sameBeatGlassPopupSurface
+import kotlinx.coroutines.launch
 
 /**
  * Full-screen Midnight Aurora Now Playing view expanded from the persistent Mini-Player.
@@ -150,6 +151,7 @@ fun FullNowPlayingScreen(
     }
 
     val themeTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     Box(
         modifier = Modifier
@@ -161,13 +163,17 @@ fun FullNowPlayingScreen(
             imageLoader = imageLoader,
             scrimAlpha = 0.56f
         )
+        MinimalProAlbumTintBackdrop(
+            artworkUrl = currentTrack?.thumbUrl,
+            imageLoader = imageLoader
+        )
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Header: Collapse | [Listen Together / Live: SB-XXXXX] | [Track Menu]
+        // Top Header: Collapse | [NOW PLAYING (Minimal) or Listen Together pill] | [Track Menu]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -184,61 +190,90 @@ fun FullNowPlayingScreen(
                 )
             }
 
-            // Prominent 1-tap "Listen Together" or "Live: SB-XXXXX" Pill
             val inRoom = !activeRoomCode.isNullOrBlank()
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (inRoom) SameBeatColors.AuroraEmerald.copy(alpha = 0.16f)
-                        else Color(0x1E22D3EE)
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = if (inRoom) {
-                            Brush.horizontalGradient(
-                                listOf(SameBeatColors.AuroraEmerald, SameBeatColors.AuroraCyan)
-                            )
-                        } else {
-                            SameBeatColors.AuroraBorderGradient
-                        },
-                        shape = RoundedCornerShape(999.dp)
-                    )
-                    .clickable(onClick = onListenTogetherOrOpenRoom)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                if (inRoom) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(SameBeatColors.AuroraEmerald)
-                    )
+            if (themeTokens.isMinimalStyle) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onListenTogetherOrOpenRoom)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (inRoom) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(themeTokens.accentSecondary)
+                        )
+                    }
                     Text(
-                        text = "Live: $activeRoomCode",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = if (inRoom) "LIVE • $activeRoomCode" else "NOW PLAYING",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.4.sp,
                         maxLines = 1,
                         softWrap = false
                     )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Groups,
-                        contentDescription = null,
-                        tint = SameBeatColors.AuroraCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Listen Together",
-                        color = SameBeatColors.PrimaryText,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                }
+            } else {
+                // Prominent 1-tap "Listen Together" or "Live: SB-XXXXX" Pill
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (inRoom) SameBeatColors.AuroraEmerald.copy(alpha = 0.16f)
+                            else Color(0x1E22D3EE)
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = if (inRoom) {
+                                Brush.horizontalGradient(
+                                    listOf(SameBeatColors.AuroraEmerald, SameBeatColors.AuroraCyan)
+                                )
+                            } else {
+                                SameBeatColors.AuroraBorderGradient
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable(onClick = onListenTogetherOrOpenRoom)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    if (inRoom) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(SameBeatColors.AuroraEmerald)
+                        )
+                        Text(
+                            text = "Live: $activeRoomCode",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = null,
+                            tint = SameBeatColors.AuroraCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Listen Together",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
@@ -257,8 +292,15 @@ fun FullNowPlayingScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 36.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 4.dp,
+                bottom = if (themeTokens.isMinimalStyle) 24.dp else 36.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             item(key = "full_now_playing_card") {
@@ -288,7 +330,7 @@ fun FullNowPlayingScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            if (currentTrack != null) {
+            if (currentTrack != null && !themeTokens.isMinimalStyle) {
                 item(key = "full_lyrics_strip_card") {
                     ThreeLineLyricsStripCard(
                         track = currentTrack,
@@ -514,6 +556,75 @@ fun FullNowPlayingScreen(
                         isDownloaded = entry.track.id in completedDownloadIds,
                         isDownloading = entry.track.id in downloadingIds
                     )
+                }
+            }
+        }
+
+        if (themeTokens.isMinimalStyle) {
+            // Minimal borderless flat bottom drawer tabs (LYRICS | UP NEXT) with subtle drag handle pill
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .background(Color(0xFF181818))
+                    .padding(top = 8.dp, bottom = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(3.5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFF454545))
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenLyrics)
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "LYRICS",
+                            color = Color(0xFFD4D4D4),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                scope.launch {
+                                    listState.animateScrollToItem(1)
+                                }
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (localEntries.isNotEmpty()) "UP NEXT (${localEntries.size})" else "UP NEXT",
+                            color = Color(0xFFD4D4D4),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }

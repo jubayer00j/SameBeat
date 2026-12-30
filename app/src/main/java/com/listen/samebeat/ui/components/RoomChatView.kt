@@ -828,17 +828,21 @@ private fun ChatNowPlayingMiniBar(
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(SameBeatColors.SurfaceCard)
-            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .then(
+                if (com.listen.samebeat.ui.theme.LocalSameBeatTheme.current.isMinimalStyle) Modifier
+                else Modifier.border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        val isMinimalChatBar = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current.isMinimalStyle
         SameBeatArtwork(
             url = track.thumbUrl,
             contentDescription = track.title,
             imageLoader = imageLoader,
-            cornerRadius = 10.dp,
+            cornerRadius = if (isMinimalChatBar) 6.dp else 10.dp,
             modifier = Modifier.size(38.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
@@ -880,21 +884,29 @@ private fun ChatNowPlayingMiniBar(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                if (canControlPlayback) SameBeatColors.AuroraCyan else SameBeatColors.ElevatedSurface,
-                                if (canControlPlayback) SameBeatColors.AuroraEmerald else SameBeatColors.ElevatedSurface
+                    .let { mod ->
+                        if (isMinimalChatBar) {
+                            mod.background(
+                                if (canControlPlayback) Color.White else SameBeatColors.ElevatedSurface
                             )
-                        )
-                    )
+                        } else {
+                            mod.background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        if (canControlPlayback) SameBeatColors.AuroraCyan else SameBeatColors.ElevatedSurface,
+                                        if (canControlPlayback) SameBeatColors.AuroraEmerald else SameBeatColors.ElevatedSurface
+                                    )
+                                )
+                            )
+                        }
+                    }
                     .clickable(enabled = canControlPlayback, onClick = onTogglePlayPause),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = if (canControlPlayback) Color(0xFF001317)
+                    tint = if (canControlPlayback) Color(0xFF080808)
                     else SameBeatColors.SecondaryText.copy(alpha = 0.5f),
                     modifier = Modifier.size(18.dp)
                 )
@@ -1523,8 +1535,8 @@ private fun SharedTrackChatCard(
         modifier = Modifier
             .widthIn(min = 235.dp, max = 285.dp)
             .let { mod ->
-                if (cardTokens.isGlassStyle) {
-                    mod
+                when {
+                    cardTokens.isGlassStyle -> mod
                         .clip(cardShape)
                         .background(cardTokens.surfaceCard)
                         .then(
@@ -1537,8 +1549,10 @@ private fun SharedTrackChatCard(
                                 ?: SolidColor(cardTokens.borderHighlight),
                             shape = cardShape
                         )
-                } else {
-                    mod
+                    cardTokens.isMinimalStyle -> mod
+                        .clip(cardShape)
+                        .background(cardTokens.surfaceCard)
+                    else -> mod
                         .clip(cardShape)
                         .background(SameBeatColors.SurfaceCard)
                         .border(
