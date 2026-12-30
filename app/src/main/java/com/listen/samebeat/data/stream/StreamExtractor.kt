@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit
 enum class StreamClientId(val label: String) {
     ANDROID_VR("ANDROID_VR"),
     ANDROID_MUSIC("ANDROID_MUSIC"),
+    MWEB("MWEB"),
     IOS("IOS"),
     TVHTML5_EMBED("TVHTML5_SIMPLY_EMBEDDED_PLAYER"),
     NEWPIPE_WEB("NewPipeExtractor"),
@@ -122,7 +123,8 @@ interface StreamExtractor {
         excludedClients: Set<StreamClientId> = emptySet(),
         bypassCache: Boolean = false,
         allowWebView: Boolean = true,
-        recordDiagnostics: Boolean = true
+        recordDiagnostics: Boolean = true,
+        allowNewPipeFreshReExtract: Boolean = true
     ): Result<StreamSource>
 
     fun invalidateCache(trackId: String)
@@ -132,6 +134,8 @@ interface StreamExtractor {
     fun blacklistClientForTrack(trackId: String, clientId: StreamClientId)
 
     fun clearTrackCooldowns(trackId: String)
+
+    fun clearSessionCooldowns(reason: String = "network change") {}
 
     fun recordPlaybackSuccess(clientId: StreamClientId)
 
@@ -374,6 +378,21 @@ class YouTubeStreamExtractor(
         clientCooldownUntilMs.keys.filter { it.startsWith(prefix) }.forEach { clientCooldownUntilMs.remove(it) }
     }
 
+    override fun clearSessionCooldowns(reason: String) {
+        sessionClientCooldownUntilMs.clear()
+        clientCooldownUntilMs.clear()
+        visionOsBlockedUntilMs = 0L
+        streamCache.clear()
+        cachedVisitorData = null
+        lastVisitorBootstrapMs = 0L
+        runCatching {
+            Log.i(
+                TAG,
+                "[SameBeatPlayback] Cleared session cooldowns, VisionOS breaker, and IP-bound cache ($reason)"
+            )
+        }
+    }
+
     override fun recordPlaybackSuccess(clientId: StreamClientId) {
         recordPlaybackSuccess(clientId, null)
     }
@@ -425,7 +444,8 @@ class YouTubeStreamExtractor(
         excludedClients: Set<StreamClientId>,
         bypassCache: Boolean,
         allowWebView: Boolean,
-        recordDiagnostics: Boolean
+        recordDiagnostics: Boolean,
+        allowNewPipeFreshReExtract: Boolean
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
         val totalStartNs = System.nanoTime()
         val totalProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
@@ -496,6 +516,9 @@ class YouTubeStreamExtractor(
             addAll(DEFAULT_CLIENT_ORDER)
             if (hasAuthCookies && StreamClientId.ANDROID_MUSIC !in this) {
                 add(StreamClientId.ANDROID_MUSIC)
+            }
+            if (hasAuthCookies && StreamClientId.MWEB !in this) {
+                add(StreamClientId.MWEB)
             }
         }
         val sessionCooledDown = allKnownClients.filter {
@@ -653,6 +676,20 @@ class YouTubeStreamExtractor(
                 useYouTubeMusicAuth = false,
                 includeSignatureTimestamp = false
             ),
+            StreamClientId.MWEB to PlayerClientConfig(
+                id = StreamClientId.MWEB,
+                name = "MWEB",
+                version = FALLBACK_MWEB_VERSION,
+                userAgent = WEB_REMIX_USER_AGENT,
+                clientNameHeader = "2",
+                endpointUrl = "https://m.youtube.com/youtubei/v1/player?prettyPrint=false",
+                origin = "https://m.youtube.com",
+                extraFields = mapOf("platform" to "MOBILE"),
+                sendWebOriginHeaders = true,
+                sendWebOriginOnStream = true,
+                useYouTubeMusicAuth = true,
+                includeSignatureTimestamp = true
+            ),
             StreamClientId.WEB_REMIX to PlayerClientConfig(
                 id = StreamClientId.WEB_REMIX,
                 name = "WEB_REMIX",
@@ -669,17 +706,16 @@ class YouTubeStreamExtractor(
             )
         )
 
-        val anonymousBlockedOnTrack = hasAuthCookies && (
+        // Only demote NewPipe behind authenticated fallbacks when NewPipe itself is excluded/cooled-down.
+        val newPipeBlockedOnTrack = hasAuthCookies && (
             StreamClientId.NEWPIPE_WEB in effectiveExcluded ||
-                StreamClientId.ANDROID_VR in effectiveExcluded ||
-                isClientOnCooldown(rawId, StreamClientId.NEWPIPE_WEB, nowMs) ||
-                isClientOnCooldown(rawId, StreamClientId.ANDROID_VR, nowMs)
+                isClientOnCooldown(rawId, StreamClientId.NEWPIPE_WEB, nowMs)
             )
         val initialPlan = buildOrderedClientPlan(
             preferredClient = activeSticky,
             excludedClients = effectiveExcluded,
             hasAuthCookies = hasAuthCookies,
-            preferAuthenticatedFallback = anonymousBlockedOnTrack,
+            preferAuthenticatedFallback = newPipeBlockedOnTrack,
             visionOsCircuitOpen = visionOsBlocked
         )
 
@@ -703,6 +739,10 @@ class YouTubeStreamExtractor(
 
         val attemptedClients = mutableSetOf<StreamClientId>()
         var triedVisionOs = false
+        var newPipeAttemptedThisResolve = false
+        var newPipeHitBotBlock = false
+        var newPipeFailedWithFlaky403 = false
+        var anyApiClientHitBotBlock = false
         var botBlockDetected = false
 
         suspend fun runClientPass(clientsToRun: MutableList<StreamClientId>): StreamSource? {
@@ -720,8 +760,11 @@ class YouTubeStreamExtractor(
                     stickyWorkingClient = activeSticky,
                     bypassCache = bypassCache
                 )
-                if (allowVisionOs && clientId == StreamClientId.NEWPIPE_WEB) {
-                    triedVisionOs = true
+                if (clientId == StreamClientId.NEWPIPE_WEB) {
+                    newPipeAttemptedThisResolve = true
+                    if (allowVisionOs) {
+                        triedVisionOs = true
+                    }
                 }
                 val attemptStartNs = System.nanoTime()
                 val attemptProbeMsAcc = java.util.concurrent.atomic.AtomicLong(0L)
@@ -739,7 +782,8 @@ class YouTubeStreamExtractor(
                         fallbackDurationMs = track.durationMs,
                         allowVisionOs = allowVisionOs,
                         probeTimeAccMs = attemptProbeMsAcc,
-                        recordDiagnostics = recordDiagnostics
+                        recordDiagnostics = recordDiagnostics,
+                        fastBotBlockTimeout = anyApiClientHitBotBlock
                     )
                     else -> {
                         val cfg = innerTubeConfigs[clientId] ?: continue
@@ -808,7 +852,19 @@ class YouTubeStreamExtractor(
                     errors.add("${clientId.label}: $msg")
                     demoteLastWorkingClient(clientId)
                     recordSessionCooldownIfDeterministic(clientId, msg, System.currentTimeMillis())
-                    if (isBotCheckOrLoginRequired(msg) && clientId !in AUTHENTICATED_FALLBACK_CLIENTS && clientId != StreamClientId.WEBVIEW_INTERCEPT) {
+                    val hitBotCheck = isBotCheckOrLoginRequired(msg)
+                    if (clientId == StreamClientId.NEWPIPE_WEB) {
+                        if (hitBotCheck) {
+                            newPipeHitBotBlock = true
+                        }
+                        if (msg.contains("403", ignoreCase = true) || msg.contains("410", ignoreCase = true)) {
+                            newPipeFailedWithFlaky403 = true
+                        }
+                    }
+                    if (hitBotCheck && clientId != StreamClientId.WEBVIEW_INTERCEPT) {
+                        anyApiClientHitBotBlock = true
+                    }
+                    if (hitBotCheck && clientId !in AUTHENTICATED_FALLBACK_CLIENTS && clientId != StreamClientId.WEBVIEW_INTERCEPT) {
                         blacklistClientForTrack(
                             trackId = rawId,
                             clientId = clientId,
@@ -837,40 +893,44 @@ class YouTubeStreamExtractor(
             return@withContext Result.success(it)
         }
 
-        // Safety net: if all primary clients failed (e.g. session cooldowns skipped something that now works),
-        // retry cooled-down clients once while still keeping HiddenWebView dead last.
-        val cooledDownRetryPlan = buildOrderedClientPlan(
-            preferredClient = null,
-            excludedClients = trackAndCallerExcluded + attemptedClients,
-            hasAuthCookies = hasAuthCookies,
-            preferAuthenticatedFallback = anonymousBlockedOnTrack,
-            visionOsCircuitOpen = visionOsBlocked
-        )
-        if (cooledDownRetryPlan.isNotEmpty()) {
-            runCatching {
-                Log.i(
-                    TAG,
-                    "[SameBeatPlayback] Primary clients exhausted for $rawId; retrying cooled-down clients -> ${cooledDownRetryPlan.map { it.label }}"
-                )
-            }
-            runClientPass(cooledDownRetryPlan.toMutableList())?.let {
-                return@withContext Result.success(it)
+        // Safety net: if all primary clients failed and we haven't hit a VPN bot-block,
+        // retry cooled-down API clients once (never re-running cooled-down HiddenWebView).
+        if (!anyApiClientHitBotBlock) {
+            val cooledDownRetryPlan = buildOrderedClientPlan(
+                preferredClient = null,
+                excludedClients = trackAndCallerExcluded + attemptedClients + StreamClientId.WEBVIEW_INTERCEPT,
+                hasAuthCookies = hasAuthCookies,
+                preferAuthenticatedFallback = newPipeBlockedOnTrack,
+                visionOsCircuitOpen = visionOsBlocked
+            )
+            if (cooledDownRetryPlan.isNotEmpty()) {
+                runCatching {
+                    Log.i(
+                        TAG,
+                        "[SameBeatPlayback] Primary clients exhausted for $rawId; retrying cooled-down clients -> ${cooledDownRetryPlan.map { it.label }}"
+                    )
+                }
+                runClientPass(cooledDownRetryPlan.toMutableList())?.let {
+                    return@withContext Result.success(it)
+                }
             }
         }
 
-        // Last-resort pass: never completely skip NewPipeExtractor / c=VISIONOS when every primary client failed.
-        if (shouldRunVisionOsLastResortRetry(
+        // Safety-net re-extract: never lock out NewPipeExtractor on a single flaky c=VISIONOS 403.
+        if (shouldRunNewPipeSafetyNetReExtract(
+                allowNewPipeFreshReExtract = allowNewPipeFreshReExtract,
+                newPipeHitBotBlock = newPipeHitBotBlock,
+                newPipeAttemptedThisResolve = newPipeAttemptedThisResolve,
+                newPipeFailedWithFlaky403 = newPipeFailedWithFlaky403,
                 visionOsCircuitOpen = visionOsBlocked,
-                explicitlyExcludedClients = excludedClients,
-                attemptedClients = attemptedClients,
-                alreadyTriedVisionOs = triedVisionOs
+                alreadyTriedVisionOsThisResolve = triedVisionOs
             )
         ) {
             ensureActive()
             runCatching {
                 Log.i(
                     TAG,
-                    "[SameBeatPlayback] All primary clients failed for $rawId; running last-resort NewPipeExtractor (c=VISIONOS allowed)"
+                    "[SameBeatPlayback] Running single fresh NewPipeExtractor safety-net re-extract for $rawId (ignoring 403 cooldown)"
                 )
             }
             val lrStartNs = System.nanoTime()
@@ -911,7 +971,7 @@ class YouTubeStreamExtractor(
                 runCatching {
                     Log.i(
                         TAG,
-                        "[SameBeatPlayback] Last-resort NewPipeExtractor succeeded track=$rawId ${snap.toCompactSummary()}"
+                        "[SameBeatPlayback] Safety-net NewPipeExtractor succeeded track=$rawId ${snap.toCompactSummary()}"
                     )
                 }
                 return@withContext Result.success(stamped)
@@ -919,9 +979,10 @@ class YouTubeStreamExtractor(
                 val msg = lrFailure?.message ?: "failed"
                 attemptTimings.add(ClientAttemptTiming("NewPipeExtractor(LR)", lrElapsedMs, lrProbeMs, classifyTimingFailureTag(msg)))
                 runCatching {
-                    Log.w(TAG, "[SameBeatPlayback] Last-resort NewPipeExtractor failed for $rawId (${lrElapsedMs}ms): $msg")
+                    Log.w(TAG, "[SameBeatPlayback] Safety-net NewPipeExtractor failed for $rawId (${lrElapsedMs}ms): $msg")
                 }
                 errors.add("NewPipeExtractor(last-resort): $msg")
+                recordSessionCooldownIfDeterministic(StreamClientId.NEWPIPE_WEB, msg, System.currentTimeMillis())
             }
         }
 
@@ -949,12 +1010,21 @@ class YouTubeStreamExtractor(
         fallbackDurationMs: Long,
         allowVisionOs: Boolean,
         probeTimeAccMs: java.util.concurrent.atomic.AtomicLong? = null,
-        recordDiagnostics: Boolean = true
+        recordDiagnostics: Boolean = true,
+        fastBotBlockTimeout: Boolean = false
     ): Result<StreamSource> {
         val resolver = webViewResolver
             ?: return Result.failure(IllegalStateException("HiddenWebView unavailable"))
         return try {
-            val outcome = resolver.interceptAudioStreamWithDiagnostics(videoId)
+            val outcome = if (fastBotBlockTimeout) {
+                resolver.interceptAudioStreamWithDiagnostics(
+                    videoId = videoId,
+                    timeoutMs = HiddenWebViewStreamResolver.BOT_BLOCKED_TIMEOUT_MS,
+                    fallbackSwitchDelayMs = HiddenWebViewStreamResolver.BOT_BLOCKED_FALLBACK_SWITCH_DELAY_MS
+                )
+            } else {
+                resolver.interceptAudioStreamWithDiagnostics(videoId)
+            }
             val intercepted = outcome.stream
                 ?: throw IllegalStateException(outcome.failureReason ?: "Timed out intercepting audio stream")
             if (!allowVisionOs && GoogleVideoChunkHelper.isVisionOsUrl(intercepted.cleanUrl)) {
@@ -1813,6 +1883,7 @@ class YouTubeStreamExtractor(
         private const val PROBE_TIMEOUT_SECONDS = 4L
         private const val ANDROID_MUSIC_CLIENT_VERSION = "7.16.53"
         private const val FALLBACK_WEB_REMIX_VERSION = "1.20260804.16.00"
+        private const val FALLBACK_MWEB_VERSION = "2.20260805.01.00"
         private const val WEB_REMIX_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
@@ -1830,14 +1901,15 @@ class YouTubeStreamExtractor(
         )
 
         val DEFAULT_CLIENT_ORDER: List<StreamClientId> = listOf(
-            StreamClientId.ANDROID_VR,
             StreamClientId.NEWPIPE_WEB,
+            StreamClientId.ANDROID_VR,
             StreamClientId.WEB_REMIX,
             StreamClientId.WEBVIEW_INTERCEPT
         )
 
         val AUTHENTICATED_FALLBACK_CLIENTS: Set<StreamClientId> = setOf(
             StreamClientId.ANDROID_MUSIC,
+            StreamClientId.MWEB,
             StreamClientId.WEB_REMIX
         )
 
@@ -2001,6 +2073,20 @@ class YouTubeStreamExtractor(
             StreamClientId.NEWPIPE_WEB !in explicitlyExcludedClients &&
             !alreadyTriedVisionOs
 
+        fun shouldRunNewPipeSafetyNetReExtract(
+            allowNewPipeFreshReExtract: Boolean,
+            newPipeHitBotBlock: Boolean,
+            newPipeAttemptedThisResolve: Boolean,
+            newPipeFailedWithFlaky403: Boolean,
+            visionOsCircuitOpen: Boolean,
+            alreadyTriedVisionOsThisResolve: Boolean
+        ): Boolean {
+            if (!allowNewPipeFreshReExtract || newPipeHitBotBlock) return false
+            return !newPipeAttemptedThisResolve ||
+                newPipeFailedWithFlaky403 ||
+                (visionOsCircuitOpen && !alreadyTriedVisionOsThisResolve)
+        }
+
         fun isBotCheckOrLoginRequired(errorMessage: String?): Boolean {
             if (errorMessage.isNullOrBlank()) return false
             val lower = errorMessage.lowercase()
@@ -2010,9 +2096,13 @@ class YouTubeStreamExtractor(
                 (lower.contains("sign in") && lower.contains("bot"))
         }
 
-        /** Moves authenticated InnerTube fallback clients (ANDROID_MUSIC, WEB_REMIX) ahead of remaining anonymous clients. */
+        /** Moves authenticated InnerTube fallback clients (ANDROID_MUSIC, MWEB, WEB_REMIX) ahead of remaining anonymous clients. */
         fun promoteAuthenticatedClients(remaining: List<StreamClientId>): List<StreamClientId> {
-            val authOrder = listOf(StreamClientId.ANDROID_MUSIC, StreamClientId.WEB_REMIX)
+            val authOrder = listOf(
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.MWEB,
+                StreamClientId.WEB_REMIX
+            )
             val authClients = authOrder.filter { it in remaining }
             val rest = remaining.filterNot { it in authClients }
             return authClients + rest
@@ -2025,9 +2115,11 @@ class YouTubeStreamExtractor(
 
         /**
          * Builds the ordered client plan for a track:
-         *  - ALWAYS keeps [StreamClientId.WEBVIEW_INTERCEPT] dead last, even when [visionOsCircuitOpen] is true.
-         *  - With local auth cookies: ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> NewPipeExtractor -> HiddenWebView
-         *  - Anonymous: ANDROID_VR -> NewPipeExtractor -> WEB_REMIX -> HiddenWebView
+         *  - ALWAYS keeps [StreamClientId.NEWPIPE_WEB] default #1 on cold start (auth & anonymous)
+         *    when [visionOsCircuitOpen] is false, and ALWAYS keeps [StreamClientId.WEBVIEW_INTERCEPT] dead last.
+         *  - With local auth cookies: NewPipeExtractor -> ANDROID_MUSIC -> ANDROID_VR -> MWEB -> WEB_REMIX -> HiddenWebView
+         *    (or ANDROID_MUSIC -> ANDROID_VR -> MWEB -> WEB_REMIX -> NewPipeExtractor -> HiddenWebView when [visionOsCircuitOpen] is true)
+         *  - Anonymous: NewPipeExtractor -> ANDROID_VR -> WEB_REMIX -> HiddenWebView
          *    (or ANDROID_VR -> WEB_REMIX -> NewPipeExtractor -> HiddenWebView when [visionOsCircuitOpen] is true)
          *  - Promotes sticky [preferredClient] (including [StreamClientId.NEWPIPE_WEB] when
          *    [visionOsCircuitOpen] is false) to index 0; never promotes [StreamClientId.WEBVIEW_INTERCEPT].
@@ -2040,11 +2132,20 @@ class YouTubeStreamExtractor(
             visionOsCircuitOpen: Boolean = false
         ): List<StreamClientId> {
             val baseOrder = when {
-                hasAuthCookies -> listOf(
+                hasAuthCookies && visionOsCircuitOpen -> listOf(
                     StreamClientId.ANDROID_MUSIC,
-                    StreamClientId.WEB_REMIX,
                     StreamClientId.ANDROID_VR,
+                    StreamClientId.MWEB,
+                    StreamClientId.WEB_REMIX,
                     StreamClientId.NEWPIPE_WEB,
+                    StreamClientId.WEBVIEW_INTERCEPT
+                )
+                hasAuthCookies -> listOf(
+                    StreamClientId.NEWPIPE_WEB,
+                    StreamClientId.ANDROID_MUSIC,
+                    StreamClientId.ANDROID_VR,
+                    StreamClientId.MWEB,
+                    StreamClientId.WEB_REMIX,
                     StreamClientId.WEBVIEW_INTERCEPT
                 )
                 visionOsCircuitOpen -> listOf(
@@ -2170,5 +2271,37 @@ class YouTubeStreamExtractor(
             val ct = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             return ct.startsWith("audio/") || ct.startsWith("video/")
         }
+    }
+}
+
+/**
+ * Pure, unit-testable tracker that detects genuine network/VPN interface transitions
+ * while ignoring noisy capability updates on the same active network (e.g. Wi-Fi RSSI changes).
+ */
+class NetworkChangeFingerprintTracker {
+    private data class Fingerprint(val networkHandle: Long, val hasVpn: Boolean, val transportMask: Int)
+
+    private var lastFingerprint: Fingerprint? = null
+    private var lostPending: Boolean = false
+
+    @Synchronized
+    fun onNetworkLost() {
+        if (lastFingerprint != null) {
+            lostPending = true
+        }
+    }
+
+    @Synchronized
+    fun onNetworkUpdate(networkHandle: Long, hasVpn: Boolean, transportMask: Int): Boolean {
+        val next = Fingerprint(networkHandle, hasVpn, transportMask)
+        val prev = lastFingerprint
+        lastFingerprint = next
+        if (prev == null) {
+            lostPending = false
+            return false
+        }
+        val changed = lostPending || prev != next
+        lostPending = false
+        return changed
     }
 }

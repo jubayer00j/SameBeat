@@ -105,7 +105,8 @@ class HiddenWebViewStreamResolver(
 
     suspend fun interceptAudioStreamWithDiagnostics(
         videoId: String,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        fallbackSwitchDelayMs: Long = FALLBACK_SWITCH_DELAY_MS
     ): HiddenWebViewOutcome {
         if (videoId.isBlank()) {
             return HiddenWebViewOutcome(failureReason = "Empty videoId")
@@ -492,7 +493,7 @@ class HiddenWebViewStreamResolver(
                             switchToFallbackPage("no audio candidate yet")
                         }
                         fallbackUrlRunnable = fbRunnable
-                        mainHandler.postDelayed(fbRunnable, FALLBACK_SWITCH_DELAY_MS)
+                        mainHandler.postDelayed(fbRunnable, fallbackSwitchDelayMs)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -527,6 +528,8 @@ class HiddenWebViewStreamResolver(
         private const val TAG = "SameBeatHiddenWebView"
         private const val DEFAULT_TIMEOUT_MS = 14_000L
         private const val FALLBACK_SWITCH_DELAY_MS = 6_000L
+        const val BOT_BLOCKED_TIMEOUT_MS = 7_500L
+        const val BOT_BLOCKED_FALLBACK_SWITCH_DELAY_MS = 3_500L
         const val SABR_FAST_DECISION_MS = 2_500L
         const val SABR_FAST_HIT_THRESHOLD = 2
         private const val AUDIO_GRACE_WINDOW_MS = 1_200L
@@ -580,6 +583,9 @@ class HiddenWebViewStreamResolver(
             }
         }
 
+        fun isBotCheckAbortStatus(rawStatus: String?): Boolean =
+            rawStatus?.contains("UNPLAYABLE:bot_check", ignoreCase = true) == true
+
         fun extractDirectCandidateFromJsResult(rawJsResult: String?): String? {
             if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return null
             val decoded = runCatching {
@@ -598,6 +604,12 @@ class HiddenWebViewStreamResolver(
             (function() {
               try {
                 var bodyText = (document.body && document.body.innerText || '').toLowerCase();
+                if (bodyText.indexOf("confirm you're not a bot") !== -1 ||
+                    bodyText.indexOf("confirm you\u2019re not a bot") !== -1 ||
+                    bodyText.indexOf("confirm that you're not a bot") !== -1 ||
+                    bodyText.indexOf("confirm that you\u2019re not a bot") !== -1) {
+                  return 'UNPLAYABLE:bot_check';
+                }
                 if (bodyText.indexOf('video unavailable') !== -1 ||
                     bodyText.indexOf('this video is private') !== -1 ||
                     bodyText.indexOf('sign in to confirm your age') !== -1) {

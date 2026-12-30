@@ -226,8 +226,8 @@ class SameBeatCoreTest {
         val defaultPlan = YouTubeStreamExtractor.buildOrderedClientPlan(preferredClient = null)
         assertEquals(
             listOf(
-                StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
@@ -3892,20 +3892,21 @@ class SameBeatCoreTest {
         assertFalse(YouTubeStreamExtractor.isBotCheckOrLoginRequired("ciphered (4)"))
         assertFalse(YouTubeStreamExtractor.isBotCheckOrLoginRequired("HTTP 404"))
 
-        // Authenticated fallback clients include ANDROID_MUSIC and WEB_REMIX only
+        // Authenticated fallback clients include ANDROID_MUSIC, MWEB, and WEB_REMIX
         assertEquals(
-            setOf(StreamClientId.ANDROID_MUSIC, StreamClientId.WEB_REMIX),
+            setOf(StreamClientId.ANDROID_MUSIC, StreamClientId.MWEB, StreamClientId.WEB_REMIX),
             YouTubeStreamExtractor.AUTHENTICATED_FALLBACK_CLIENTS
         )
         assertEquals(5_000L, YouTubeStreamExtractor.BOT_BLOCK_COOLDOWN_MS)
 
-        // With local cookies: always prefer ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR before NEWPIPE_WEB
+        // With local cookies: NEWPIPE_WEB leads cold start ahead of ANDROID_MUSIC, ANDROID_VR, MWEB, WEB_REMIX
         assertEquals(
             listOf(
-                StreamClientId.ANDROID_MUSIC,
-                StreamClientId.WEB_REMIX,
-                StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_MUSIC,
+                StreamClientId.ANDROID_VR,
+                StreamClientId.MWEB,
+                StreamClientId.WEB_REMIX,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
@@ -3919,9 +3920,10 @@ class SameBeatCoreTest {
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_MUSIC,
+                StreamClientId.MWEB,
                 StreamClientId.WEB_REMIX,
-                StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
             YouTubeStreamExtractor.buildOrderedClientPlan(
@@ -3935,6 +3937,7 @@ class SameBeatCoreTest {
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_MUSIC,
+                StreamClientId.MWEB,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.ANDROID_VR,
                 StreamClientId.WEBVIEW_INTERCEPT
@@ -3943,6 +3946,7 @@ class SameBeatCoreTest {
                 listOf(
                     StreamClientId.ANDROID_VR,
                     StreamClientId.ANDROID_MUSIC,
+                    StreamClientId.MWEB,
                     StreamClientId.WEB_REMIX,
                     StreamClientId.WEBVIEW_INTERCEPT
                 )
@@ -4506,7 +4510,7 @@ class SameBeatCoreTest {
         )
 
         // When NewPipeExtractor is blacklisted on a track with auth cookies, fallback order is
-        // ANDROID_MUSIC -> WEB_REMIX -> ANDROID_VR -> HiddenWebView
+        // ANDROID_MUSIC -> MWEB -> WEB_REMIX -> ANDROID_VR -> HiddenWebView
         val fallbackPlan = com.listen.samebeat.data.stream.YouTubeStreamExtractor.buildOrderedClientPlan(
             preferredClient = null,
             excludedClients = setOf(com.listen.samebeat.data.stream.StreamClientId.NEWPIPE_WEB),
@@ -4516,6 +4520,7 @@ class SameBeatCoreTest {
         assertEquals(
             listOf(
                 com.listen.samebeat.data.stream.StreamClientId.ANDROID_MUSIC,
+                com.listen.samebeat.data.stream.StreamClientId.MWEB,
                 com.listen.samebeat.data.stream.StreamClientId.WEB_REMIX,
                 com.listen.samebeat.data.stream.StreamClientId.ANDROID_VR,
                 com.listen.samebeat.data.stream.StreamClientId.WEBVIEW_INTERCEPT
@@ -5326,11 +5331,11 @@ class SameBeatCoreTest {
 
     @Test
     fun clientPriority_keepsHiddenWebViewDeadLastAndPromotesStickyNewPipeWhenBreakerClosed() {
-        // Anonymous default: ANDROID_VR -> NEWPIPE_WEB -> WEB_REMIX -> WEBVIEW_INTERCEPT
+        // Anonymous default: NEWPIPE_WEB -> ANDROID_VR -> WEB_REMIX -> WEBVIEW_INTERCEPT
         assertEquals(
             listOf(
-                StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
@@ -5361,6 +5366,7 @@ class SameBeatCoreTest {
             listOf(
                 StreamClientId.NEWPIPE_WEB,
                 StreamClientId.ANDROID_MUSIC,
+                StreamClientId.MWEB,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.ANDROID_VR,
                 StreamClientId.WEBVIEW_INTERCEPT
@@ -5404,8 +5410,8 @@ class SameBeatCoreTest {
         )
         assertEquals(
             listOf(
-                StreamClientId.ANDROID_VR,
                 StreamClientId.NEWPIPE_WEB,
+                StreamClientId.ANDROID_VR,
                 StreamClientId.WEB_REMIX,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
@@ -5741,8 +5747,9 @@ class SameBeatCoreTest {
         assertEquals(
             listOf(
                 StreamClientId.ANDROID_MUSIC,
-                StreamClientId.WEB_REMIX,
                 StreamClientId.ANDROID_VR,
+                StreamClientId.MWEB,
+                StreamClientId.WEB_REMIX,
                 StreamClientId.NEWPIPE_WEB,
                 StreamClientId.WEBVIEW_INTERCEPT
             ),
@@ -6187,6 +6194,179 @@ class SameBeatCoreTest {
                 nextTrackId = "   ",
                 alreadyPreResolvedTrackId = null
             )
+        )
+    }
+
+    @Test
+    fun newPipeSafetyNetReExtract_allowsOneFreshAttemptOnFlaky403AndSkipsOnBotBlock() {
+        // Excluded/cooled-down NewPipe not attempted yet -> allow 1 fresh safety-net re-extract
+        assertTrue(
+            YouTubeStreamExtractor.shouldRunNewPipeSafetyNetReExtract(
+                allowNewPipeFreshReExtract = true,
+                newPipeHitBotBlock = false,
+                newPipeAttemptedThisResolve = false,
+                newPipeFailedWithFlaky403 = false,
+                visionOsCircuitOpen = false,
+                alreadyTriedVisionOsThisResolve = false
+            )
+        )
+        // NewPipe hit a flaky 403 during this resolve -> allow 1 fresh safety-net re-extract
+        assertTrue(
+            YouTubeStreamExtractor.shouldRunNewPipeSafetyNetReExtract(
+                allowNewPipeFreshReExtract = true,
+                newPipeHitBotBlock = false,
+                newPipeAttemptedThisResolve = true,
+                newPipeFailedWithFlaky403 = true,
+                visionOsCircuitOpen = true,
+                alreadyTriedVisionOsThisResolve = true
+            )
+        )
+        // VisionOS breaker prevented VisionOS attempt earlier -> allow safety-net retry with VisionOS
+        assertTrue(
+            YouTubeStreamExtractor.shouldRunNewPipeSafetyNetReExtract(
+                allowNewPipeFreshReExtract = true,
+                newPipeHitBotBlock = false,
+                newPipeAttemptedThisResolve = true,
+                newPipeFailedWithFlaky403 = false,
+                visionOsCircuitOpen = true,
+                alreadyTriedVisionOsThisResolve = false
+            )
+        )
+        // Disallowed after guard consumed, or when NewPipe itself hit bot-check
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunNewPipeSafetyNetReExtract(
+                allowNewPipeFreshReExtract = false,
+                newPipeHitBotBlock = false,
+                newPipeAttemptedThisResolve = false,
+                newPipeFailedWithFlaky403 = true,
+                visionOsCircuitOpen = true,
+                alreadyTriedVisionOsThisResolve = false
+            )
+        )
+        assertFalse(
+            YouTubeStreamExtractor.shouldRunNewPipeSafetyNetReExtract(
+                allowNewPipeFreshReExtract = true,
+                newPipeHitBotBlock = true,
+                newPipeAttemptedThisResolve = true,
+                newPipeFailedWithFlaky403 = true,
+                visionOsCircuitOpen = false,
+                alreadyTriedVisionOsThisResolve = false
+            )
+        )
+    }
+
+    @Test
+    fun networkChangeFingerprintAndCooldownClear_resetsSessionCooldownsOnVpnOrInterfaceToggle() {
+        val tracker = com.listen.samebeat.data.stream.NetworkChangeFingerprintTracker()
+        // Initial network registration does not fire a change event
+        assertFalse(tracker.onNetworkUpdate(networkHandle = 100L, hasVpn = false, transportMask = 1))
+        // Noisy capability updates on same Wi-Fi network are ignored
+        assertFalse(tracker.onNetworkUpdate(networkHandle = 100L, hasVpn = false, transportMask = 1))
+        // VPN turned ON triggers reset
+        assertTrue(tracker.onNetworkUpdate(networkHandle = 200L, hasVpn = true, transportMask = 9))
+        // Same VPN remains stable
+        assertFalse(tracker.onNetworkUpdate(networkHandle = 200L, hasVpn = true, transportMask = 9))
+        // VPN turned OFF triggers reset
+        assertTrue(tracker.onNetworkUpdate(networkHandle = 100L, hasVpn = false, transportMask = 1))
+        // Wi-Fi -> Cellular switch triggers reset
+        assertTrue(tracker.onNetworkUpdate(networkHandle = 300L, hasVpn = false, transportMask = 2))
+        // Lost -> reconnect on same handle triggers reset
+        tracker.onNetworkLost()
+        assertTrue(tracker.onNetworkUpdate(networkHandle = 300L, hasVpn = false, transportMask = 2))
+
+        // clearSessionCooldowns wipes session cooldowns, per-track cooldowns, and VisionOS breaker
+        val extractor = YouTubeStreamExtractor()
+        val now = System.currentTimeMillis()
+        extractor.recordSessionCooldownIfDeterministic(
+            StreamClientId.NEWPIPE_WEB,
+            "LOGIN_REQUIRED: Sign in to confirm you're not a bot",
+            nowMs = now
+        )
+        extractor.blacklistClientForTrack("vid_vpn", StreamClientId.ANDROID_VR, nowMs = now)
+        extractor.tripVisionOsCircuitBreaker(nowMs = now, reason = "HTTP 403 @ byte 0")
+        assertTrue(extractor.isClientOnSessionCooldown(StreamClientId.NEWPIPE_WEB, now + 1_000L))
+        assertTrue(extractor.isClientOnCooldown("vid_vpn", StreamClientId.ANDROID_VR, now + 1_000L))
+        assertTrue(extractor.isVisionOsBlocked(now + 1_000L))
+
+        extractor.clearSessionCooldowns("VPN toggled")
+        assertFalse(extractor.isClientOnSessionCooldown(StreamClientId.NEWPIPE_WEB, now + 1_000L))
+        assertFalse(extractor.isClientOnCooldown("vid_vpn", StreamClientId.ANDROID_VR, now + 1_000L))
+        assertFalse(extractor.isVisionOsBlocked(now + 1_000L))
+    }
+
+    @Test
+    fun mwebAuthenticatedHeaders_andVpnBotBlockFastFailAndUserHint() {
+        val creds = com.listen.samebeat.data.local.YtMusicCredentials(
+            rawCookieHeader = "SAPISID=sapiVal; __Secure-3PAPISID=sapi3p",
+            sapisid = "sapiVal",
+            savedAtMs = System.currentTimeMillis()
+        )
+        // MWEB is a web-origin mobile client that legally carries Origin/Referer/Cookie/SAPISIDHASH
+        val mwebHeaders = YouTubeStreamExtractor.buildInnerTubePlayerHeaders(
+            clientId = StreamClientId.MWEB,
+            clientNameHeader = "2",
+            clientVersion = "2.20260805.01.00",
+            userAgent = "Mozilla/5.0",
+            origin = "https://m.youtube.com",
+            sendWebOriginHeaders = true,
+            useYouTubeMusicAuth = true,
+            visitorData = "VISITOR_MWEB",
+            ytmCreds = creds
+        )
+        assertEquals("2", mwebHeaders["X-YouTube-Client-Name"])
+        assertEquals("https://m.youtube.com", mwebHeaders["Origin"])
+        assertEquals("https://m.youtube.com", mwebHeaders["X-Origin"])
+        assertEquals("https://m.youtube.com/", mwebHeaders["Referer"])
+        assertEquals("0", mwebHeaders["X-Goog-AuthUser"])
+        assertEquals(creds.rawCookieHeader, mwebHeaders["Cookie"])
+        assertTrue(mwebHeaders["Authorization"].orEmpty().startsWith("SAPISIDHASH "))
+
+        // ANDROID_MUSIC still omits all web/cookie auth headers to prevent HTTP 400
+        val musicHeaders = YouTubeStreamExtractor.buildInnerTubePlayerHeaders(
+            clientId = StreamClientId.ANDROID_MUSIC,
+            clientNameHeader = "21",
+            clientVersion = "7.16.53",
+            userAgent = com.listen.samebeat.playback.GoogleVideoChunkHelper.ANDROID_MUSIC_USER_AGENT,
+            origin = "https://music.youtube.com",
+            sendWebOriginHeaders = false,
+            useYouTubeMusicAuth = false,
+            visitorData = "VISITOR_AM",
+            ytmCreds = creds
+        )
+        assertFalse(musicHeaders.containsKey("Origin"))
+        assertFalse(musicHeaders.containsKey("Cookie"))
+        assertFalse(musicHeaders.containsKey("Authorization"))
+
+        // HiddenWebView bot-check abort detection
+        assertTrue(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.isBotCheckAbortStatus("UNPLAYABLE:bot_check")
+        )
+        assertFalse(
+            com.listen.samebeat.data.stream.HiddenWebViewStreamResolver.isBotCheckAbortStatus("KICKED:1")
+        )
+
+        // VPN bot-block fails fast (no redundant 2nd pass, no auto-skip) and formats clear user hint
+        val vpnFailure =
+            "NewPipeExtractor: Sign in to confirm you're not a bot | WEB_REMIX: ciphered (6; decipher: ParsingException) | HiddenWebView: aborted(UNPLAYABLE:bot_check)"
+        assertFalse(com.listen.samebeat.playback.PlaybackController.isTransientResolutionError(vpnFailure))
+        assertFalse(
+            com.listen.samebeat.playback.AutoSkipPolicy.shouldAutoSkip(
+                inRoom = false,
+                roomHostSkipUnavailable = true,
+                userDefaultSkipUnavailable = true,
+                hasQueuedTracks = true,
+                consecutiveFailedTracks = 0,
+                isNetworkBotBlocked = true
+            )
+        )
+        assertTrue(com.listen.samebeat.playback.PlaybackErrorFormatter.isVpnOrNetworkBotBlockError(vpnFailure))
+        assertEquals(
+            com.listen.samebeat.playback.PlaybackErrorFormatter.VPN_BOT_CHECK_HINT,
+            com.listen.samebeat.playback.PlaybackErrorFormatter.formatUserFacingFailureReason(vpnFailure)
+        )
+        assertEquals(
+            "Stream probe rejected (HTTP 404)",
+            com.listen.samebeat.playback.PlaybackErrorFormatter.formatUserFacingFailureReason("Stream probe rejected (HTTP 404)")
         )
     }
 }

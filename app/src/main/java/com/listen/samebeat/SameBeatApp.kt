@@ -128,6 +128,52 @@ class SameBeatContainer(context: Context) {
         innerTubeClient = innerTubeClient,
         likedSongsRepository = likedSongsRepository
     )
+
+    private val networkFingerprintTracker =
+        com.listen.samebeat.data.stream.NetworkChangeFingerprintTracker()
+
+    init {
+        registerNetworkChangeCallback()
+    }
+
+    private fun registerNetworkChangeCallback() {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                private fun handleCapabilities(
+                    network: android.net.Network,
+                    caps: android.net.NetworkCapabilities?
+                ) {
+                    val hasVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                    var mask = 0
+                    if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) mask = mask or 1
+                    if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true) mask = mask or 2
+                    if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true) mask = mask or 4
+                    if (hasVpn) mask = mask or 8
+                    if (networkFingerprintTracker.onNetworkUpdate(network.networkHandle, hasVpn, mask)) {
+                        val reason = if (hasVpn) "VPN/network interface changed" else "network interface changed"
+                        streamExtractor.clearSessionCooldowns(reason)
+                    }
+                }
+
+                override fun onAvailable(network: android.net.Network) {
+                    handleCapabilities(network, runCatching { cm.getNetworkCapabilities(network) }.getOrNull())
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    networkCapabilities: android.net.NetworkCapabilities
+                ) {
+                    handleCapabilities(network, networkCapabilities)
+                }
+
+                override fun onLost(network: android.net.Network) {
+                    networkFingerprintTracker.onNetworkLost()
+                }
+            })
+        }
+    }
 }
 
 class SameBeatApp : Application() {

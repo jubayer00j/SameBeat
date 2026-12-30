@@ -71,11 +71,13 @@ class PlaybackController(
     private var consecutiveFailedTracks: Int = 0
     private val failedClientsForCurrentTrack = mutableSetOf<StreamClientId>()
     private var newPipeMidSongRetryUsed: Boolean = false
+    private var newPipeFreshReExtractUsed: Boolean = false
 
     private fun resetTrackRetryState() {
         retryCountForCurrentTrack = 0
         failedClientsForCurrentTrack.clear()
         newPipeMidSongRetryUsed = false
+        newPipeFreshReExtractUsed = false
     }
 
     private val loadGenerationCounter = AtomicLong(0L)
@@ -1007,15 +1009,19 @@ class PlaybackController(
             failedClientsForCurrentTrack.toSet()
         }
 
-        val hasRemainingClients = com.listen.samebeat.data.stream.YouTubeStreamExtractor
-            .buildOrderedClientPlan(
-                preferredClient = null,
-                excludedClients = prospectiveExcluded,
-                hasAuthCookies = streamExtractor.hasAuthCookies(),
-                preferAuthenticatedFallback = true,
-                visionOsCircuitOpen = streamExtractor.isVisionOsBlocked() || willTripVisionOs
-            )
-            .isNotEmpty()
+        val allowFreshReExtractFallback = failedClient == StreamClientId.NEWPIPE_WEB &&
+            isHttpAccessDenied &&
+            !newPipeFreshReExtractUsed
+        val hasRemainingClients = allowFreshReExtractFallback ||
+            com.listen.samebeat.data.stream.YouTubeStreamExtractor
+                .buildOrderedClientPlan(
+                    preferredClient = null,
+                    excludedClients = prospectiveExcluded,
+                    hasAuthCookies = streamExtractor.hasAuthCookies(),
+                    preferAuthenticatedFallback = true,
+                    visionOsCircuitOpen = streamExtractor.isVisionOsBlocked() || willTripVisionOs
+                )
+                .isNotEmpty()
 
         val decision = ByteZeroPlaybackRecoveryPolicy.decide(
             failedClient = failedClient,
@@ -1146,10 +1152,11 @@ class PlaybackController(
         lastPlaybackErrorMsg = reason
         consecutiveFailedTracks += 1
         val trackTitle = track?.title ?: "Track"
-        val conciseReason = reason.take(120)
+        val isNetworkBotBlocked = PlaybackErrorFormatter.isVpnOrNetworkBotBlockError(reason)
+        val conciseReason = PlaybackErrorFormatter.formatUserFacingFailureReason(reason)
         Log.w(
             TAG,
-            "[SameBeatPlayback] Terminal failure (#$consecutiveFailedTracks) track=${track?.id} reason=$reason"
+            "[SameBeatPlayback] Terminal failure (#$consecutiveFailedTracks) track=${track?.id} botBlocked=$isNetworkBotBlocked reason=$reason"
         )
         val allowAutoSkip = AutoSkipPolicy.shouldAutoSkip(
             inRoom = room != null,
@@ -1157,7 +1164,8 @@ class PlaybackController(
             userDefaultSkipUnavailable = preferencesRepository.preferences.value.defaultSkipUnavailable,
             hasQueuedTracks = if (room != null) room.queue.isNotEmpty() else _soloState.value.queue.isNotEmpty(),
             consecutiveFailedTracks = consecutiveFailedTracks,
-            maxConsecutiveFailedTracks = MAX_CONSECUTIVE_FAILED_TRACKS
+            maxConsecutiveFailedTracks = MAX_CONSECUTIVE_FAILED_TRACKS,
+            isNetworkBotBlocked = isNetworkBotBlocked
         )
         if (allowAutoSkip && room != null) {
             _statusBanner.value = "Skipped \"$trackTitle\" — $conciseReason"
@@ -1168,7 +1176,11 @@ class PlaybackController(
         } else {
             consecutiveFailedTracks = 0
             service?.resetPlayerCleanly()
-            _statusBanner.value = "Couldn't play \"$trackTitle\": $conciseReason"
+            _statusBanner.value = if (isNetworkBotBlocked) {
+                conciseReason
+            } else {
+                "Couldn't play \"$trackTitle\": $conciseReason"
+            }
             if (room != null) {
                 roomSyncRepository.updatePlaybackState(
                     isPlaying = false,
@@ -1753,7 +1765,8 @@ class PlaybackController(
                     track = track,
                     dataSaver = prefs.dataSaver,
                     excludedClients = failedClientsForCurrentTrack.toSet(),
-                    bypassCache = bypassCache
+                    bypassCache = bypassCache,
+                    allowNewPipeFreshReExtract = !newPipeFreshReExtractUsed
                 )
             }
         } finally {
@@ -1770,6 +1783,11 @@ class PlaybackController(
         }
 
         resolved.onSuccess { source ->
+            if (source.clientId == StreamClientId.NEWPIPE_WEB &&
+                StreamClientId.NEWPIPE_WEB in failedClientsForCurrentTrack
+            ) {
+                newPipeFreshReExtractUsed = true
+            }
             cachedSource = source
             lastPlaybackErrorMsg = PlaybackErrorRetentionPolicy.nextErrorOnSourcePrepared(lastPlaybackErrorMsg)
             val mediaUri = source.audioUri
@@ -2117,6 +2135,12 @@ class PlaybackController(
         internal fun isTransientResolutionError(message: String?): Boolean {
             val lower = message?.lowercase().orEmpty()
             if (lower.contains("aborted(sabr_only)")) return false
+            if (lower.contains("unplayable:bot_check")) return false
+            if (PlaybackErrorFormatter.isVpnOrNetworkBotBlockError(message) &&
+                (lower.contains("hiddenwebview:") || lower.contains("parsingexception") || lower.contains("ciphered ("))
+            ) {
+                return false
+            }
             return lower.contains("403") ||
                 lower.contains("410") ||
                 lower.contains("429") ||
@@ -2131,6 +2155,27 @@ class PlaybackController(
                 lower.contains("reset") ||
                 lower.contains("eof")
         }
+    }
+}
+
+/**
+ * Formats user-facing playback error messages without stripping raw details from Playback Diagnostics.
+ */
+object PlaybackErrorFormatter {
+    const val VPN_BOT_CHECK_HINT =
+        "YouTube blocked this network/VPN (bot-check). Try switching VPN server, disabling VPN, or switching Wi-Fi/mobile data."
+
+    fun isVpnOrNetworkBotBlockError(rawError: String?): Boolean {
+        if (rawError.isNullOrBlank()) return false
+        val lower = rawError.lowercase()
+        return lower.contains("not a bot") ||
+            lower.contains("login_required") ||
+            lower.contains("unplayable:bot_check")
+    }
+
+    fun formatUserFacingFailureReason(rawError: String?): String {
+        if (isVpnOrNetworkBotBlockError(rawError)) return VPN_BOT_CHECK_HINT
+        return rawError?.trim()?.take(120).orEmpty().ifBlank { "Playback unavailable" }
     }
 }
 
@@ -2263,8 +2308,10 @@ object AutoSkipPolicy {
         userDefaultSkipUnavailable: Boolean,
         hasQueuedTracks: Boolean,
         consecutiveFailedTracks: Int,
-        maxConsecutiveFailedTracks: Int = 3
+        maxConsecutiveFailedTracks: Int = 3,
+        isNetworkBotBlocked: Boolean = false
     ): Boolean {
+        if (isNetworkBotBlocked) return false
         if (!hasQueuedTracks) return false
         if (consecutiveFailedTracks >= maxConsecutiveFailedTracks) return false
         return if (inRoom) roomHostSkipUnavailable else userDefaultSkipUnavailable
