@@ -1,5 +1,6 @@
 package com.listen.samebeat.ui.components
 
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
@@ -18,5 +19,9 @@ fun ForceDarkDialogSystemBars() {
         val controller = WindowInsetsControllerCompat(window, view)
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
     }
 }

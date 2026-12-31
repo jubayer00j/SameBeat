@@ -238,7 +238,10 @@ fun ArtistChannelScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = if (hasMiniPlayer) 88.dp else 24.dp)
+                    contentPadding = PaddingValues(
+                        bottom = com.listen.samebeat.ui.components.SameBeatInsetsLayoutHelper
+                            .detailContentBottomPaddingDp(hasMiniPlayer).dp
+                    )
                 ) {
                     // Hero banner + circular avatar + Subscribe + Play / Shuffle
                     item(key = "artist_hero") {

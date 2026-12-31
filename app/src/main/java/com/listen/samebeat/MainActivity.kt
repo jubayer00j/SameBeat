@@ -647,12 +647,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                     )
                                     if (showSettingsMiniPlayer) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(androidx.compose.ui.Alignment.BottomCenter)
-                                                .fillMaxWidth()
-                                                .navigationBarsPadding()
-                                                .padding(bottom = 6.dp)
+                                        com.listen.samebeat.ui.components.SameBeatBottomChromeContainer(
+                                            modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
                                         ) {
                                             com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
                                                 track = settingsCurrentTrack,
@@ -884,12 +880,8 @@ class MainActivity : ComponentActivity() {
                                 backEnabled = !showGlobalNowPlaying
                             )
                             if (showArtistMiniPlayer) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(androidx.compose.ui.Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .navigationBarsPadding()
-                                        .padding(bottom = 6.dp)
+                                com.listen.samebeat.ui.components.SameBeatBottomChromeContainer(
+                                    modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
                                 ) {
                                     com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
                                         track = globalCurrentTrack,
@@ -1152,6 +1144,10 @@ class MainActivity : ComponentActivity() {
         val controller = WindowInsetsControllerCompat(window, targetView)
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

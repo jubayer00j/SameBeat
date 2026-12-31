@@ -6507,5 +6507,26 @@ class SameBeatCoreTest {
         assertFalse(YouTubeStreamExtractor.isTransientEmpty403Probe(403, "text/plain", 64))
         assertFalse(YouTubeStreamExtractor.isTransientEmpty403Probe(200, "audio/mp4", 1024))
     }
+
+    @Test
+    fun sameBeatInsetsLayoutHelper_respectsZeroInsetHardwareButtonsAndDynamicNavBars() {
+        val helper = com.listen.samebeat.ui.components.SameBeatInsetsLayoutHelper
+
+        // Android 8.1 hardware-button devices (0dp nav bar inset)
+        assertEquals(92f, helper.tabContentBottomPaddingDp(0f, hasMiniPlayer = false), 0.001f)
+        assertEquals(164f, helper.tabContentBottomPaddingDp(0f, hasMiniPlayer = true), 0.001f)
+
+        // Android 15/16 3-button nav bar (~48dp inset)
+        assertEquals(140f, helper.tabContentBottomPaddingDp(48f, hasMiniPlayer = false), 0.001f)
+        assertEquals(212f, helper.tabContentBottomPaddingDp(48f, hasMiniPlayer = true), 0.001f)
+
+        // Android 15/16 gesture nav pill (~24dp inset) and negative inset safety clamp
+        assertEquals(188f, helper.tabContentBottomPaddingDp(24f, hasMiniPlayer = true), 0.001f)
+        assertEquals(92f, helper.tabContentBottomPaddingDp(-12f, hasMiniPlayer = false), 0.001f)
+
+        // Settings / ArtistChannel detail views
+        assertEquals(96f, helper.detailContentBottomPaddingDp(hasMiniPlayer = true), 0.001f)
+        assertEquals(24f, helper.detailContentBottomPaddingDp(hasMiniPlayer = false), 0.001f)
+    }
 }
 

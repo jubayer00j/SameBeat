@@ -286,7 +286,8 @@ fun SoloMainShellScreen(
     val navBarBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars
         .asPaddingValues()
         .calculateBottomPadding()
-    val tabBottomPadding: Dp = navBarBottom + if (hasMiniPlayer) 146.dp else 78.dp
+    val tabBottomPadding: Dp = com.listen.samebeat.ui.components.SameBeatInsetsLayoutHelper
+        .tabContentBottomPaddingDp(navBarBottom.value, hasMiniPlayer).dp
 
     LaunchedEffect(Unit) {
         onHomeEntered()
@@ -313,7 +314,6 @@ fun SoloMainShellScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .navigationBarsPadding()
                 ) {
                     com.listen.samebeat.ui.components.LocalPlaylistDetailView(
                         data = openLocalPlaylist,
@@ -338,7 +338,6 @@ fun SoloMainShellScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .navigationBarsPadding()
                 ) {
                     PlaylistDetailView(
                         state = playlistDetailState,
@@ -351,7 +350,8 @@ fun SoloMainShellScreen(
                         onPlayTrackNow = onPlayTrackNow,
                         onOpenTrackOptions = { optionsTrack = it },
                         completedDownloadIds = completedDownloadIds,
-                        downloadingIds = downloadingIds
+                        downloadingIds = downloadingIds,
+                        bottomPadding = tabBottomPadding
                     )
                 }
             }
@@ -502,19 +502,15 @@ fun SoloMainShellScreen(
                     onLeaveActiveRoom = onLeaveActiveRoom,
                     onSaveRoomDefaults = onSaveRoomDefaults,
                     onDeleteRecentRoom = onDeleteRecentRoom,
-                    onOpenSettings = onOpenSettings
+                    onOpenSettings = onOpenSettings,
+                    bottomPadding = tabBottomPadding
                 )
             }
         }
 
-        // Persistent Mini-Player + 4-Tab Bottom Dock (flush edge-to-edge in Minimal Pro)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = if (shellThemeTokens.isMinimalStyle) 0.dp else 4.dp),
-            verticalArrangement = Arrangement.spacedBy(if (shellThemeTokens.isMinimalStyle) 0.dp else 6.dp)
+        // Persistent Mini-Player + 4-Tab Bottom Dock (edge-to-edge solid/scrim backing across all 3 themes)
+        com.listen.samebeat.ui.components.SameBeatBottomChromeContainer(
+            modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             if (currentTrack != null) {
                 PersistentMiniPlayerBar(

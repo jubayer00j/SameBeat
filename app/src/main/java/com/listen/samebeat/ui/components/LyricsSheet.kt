@@ -994,7 +994,7 @@ private fun SyncedLyricsReader(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 26.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(
@@ -1132,7 +1132,7 @@ private fun PlainLyricsReader(
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         itemsIndexed(lines) { _, line ->

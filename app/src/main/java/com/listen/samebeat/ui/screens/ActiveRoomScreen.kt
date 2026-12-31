@@ -527,36 +527,38 @@ fun ActiveRoomScreen(
                     val miniPlayerTrack = room.currentTrack
                     val showRoomMiniPlayer = miniPlayerTrack != null &&
                         (selectedTab == RoomTab.DISCOVER || selectedTab == RoomTab.LIBRARY)
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    com.listen.samebeat.ui.components.SameBeatBottomChromeContainer(
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        includeNavigationBarInset = false
                     ) {
-                        if (showRoomMiniPlayer && miniPlayerTrack != null) {
-                            com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
-                                track = miniPlayerTrack,
-                                isPlaying = isActuallyPlaying,
-                                isBuffering = isBuffering,
-                                positionMs = positionMs,
-                                durationMs = durationMs,
-                                activeRoomCode = room.code,
-                                imageLoader = imageLoader,
-                                onExpand = { selectedTab = RoomTab.QUEUE },
-                                onSkipPrevious = onSkipPrevious,
-                                onTogglePlayPause = onTogglePlayPause,
-                                onSkipNext = onSkipNext,
-                                isDownloaded = miniPlayerTrack.id in completedDownloadIds,
-                                isDownloading = miniPlayerTrack.id in downloadingIds
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (showRoomMiniPlayer && miniPlayerTrack != null) {
+                                com.listen.samebeat.ui.components.PersistentMiniPlayerBar(
+                                    track = miniPlayerTrack,
+                                    isPlaying = isActuallyPlaying,
+                                    isBuffering = isBuffering,
+                                    positionMs = positionMs,
+                                    durationMs = durationMs,
+                                    activeRoomCode = room.code,
+                                    imageLoader = imageLoader,
+                                    onExpand = { selectedTab = RoomTab.QUEUE },
+                                    onSkipPrevious = onSkipPrevious,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onSkipNext = onSkipNext,
+                                    isDownloaded = miniPlayerTrack.id in completedDownloadIds,
+                                    isDownloading = miniPlayerTrack.id in downloadingIds
+                                )
+                            }
+                            FloatingRoomBottomDock(
+                                selectedTab = selectedTab,
+                                onSelectTab = { selectedTab = it },
+                                showLibraryTab = isMusicAccountConnected
                             )
                         }
-                        FloatingRoomBottomDock(
-                            selectedTab = selectedTab,
-                            onSelectTab = { selectedTab = it },
-                            showLibraryTab = isMusicAccountConnected
-                        )
                     }
                 }
             }
@@ -2663,6 +2665,7 @@ private fun RoomLibraryTabContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {

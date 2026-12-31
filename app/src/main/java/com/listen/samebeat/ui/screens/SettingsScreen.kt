@@ -229,7 +229,8 @@ fun SettingsScreen(
                 start = 16.dp,
                 end = 16.dp,
                 top = 4.dp,
-                bottom = if (hasMiniPlayer) 86.dp else 18.dp
+                bottom = com.listen.samebeat.ui.components.SameBeatInsetsLayoutHelper
+                    .detailContentBottomPaddingDp(hasMiniPlayer).dp
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

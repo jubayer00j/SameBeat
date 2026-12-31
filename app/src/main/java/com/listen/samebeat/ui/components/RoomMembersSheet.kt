@@ -122,6 +122,7 @@ fun RoomMembersSheet(
         containerColor = if (themeTokens.isGlassStyle) Color(0xF00D1829) else SameBeatColors.SheetSurface,
         dragHandle = null
     ) {
+        ForceDarkDialogSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -203,7 +204,7 @@ fun RoomMembersSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 520.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Host-only Playback Controls Selector

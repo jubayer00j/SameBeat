@@ -303,7 +303,7 @@ fun FullNowPlayingScreen(
                 start = 18.dp,
                 end = 18.dp,
                 top = 4.dp,
-                bottom = if (themeTokens.isMinimalStyle) 24.dp else 36.dp
+                bottom = if (themeTokens.isMinimalStyle) 28.dp else 40.dp
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {

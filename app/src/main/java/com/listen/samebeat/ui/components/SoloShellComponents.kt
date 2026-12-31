@@ -19,13 +19,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,6 +80,89 @@ import com.listen.samebeat.ui.theme.SameBeatColors
 import com.listen.samebeat.ui.theme.sameBeatGlassPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/**
+ * Pure JVM-testable helper for consistent edge-to-edge bottom scroll clearance across
+ * Android 8.1 hardware-button devices (0dp nav inset) and Android 15/16 3-button or gesture bars.
+ */
+object SameBeatInsetsLayoutHelper {
+    const val TAB_BAR_CLEARANCE_DP = 92f
+    const val TAB_BAR_WITH_MINI_PLAYER_CLEARANCE_DP = 164f
+    const val MINI_PLAYER_ONLY_CLEARANCE_DP = 96f
+    const val BASE_SCROLL_CLEARANCE_DP = 24f
+
+    fun tabContentBottomPaddingDp(navBarBottomDp: Float, hasMiniPlayer: Boolean): Float {
+        val safeNav = navBarBottomDp.coerceAtLeast(0f)
+        return safeNav + if (hasMiniPlayer) TAB_BAR_WITH_MINI_PLAYER_CLEARANCE_DP else TAB_BAR_CLEARANCE_DP
+    }
+
+    fun detailContentBottomPaddingDp(hasMiniPlayer: Boolean): Float =
+        if (hasMiniPlayer) MINI_PLAYER_ONLY_CLEARANCE_DP else BASE_SCROLL_CLEARANCE_DP
+}
+
+/**
+ * Theme-matched bottom chrome backing for docked/floating navigation bars and mini-players.
+ * Keeps `0.dp` extra height on Android 8.1 hardware-button devices while preventing scrolling
+ * content from bleeding beneath the floating dock or Android 15/16 3-button/gesture nav bar.
+ */
+@Composable
+fun SameBeatBottomChromeContainer(
+    modifier: Modifier = Modifier,
+    includeNavigationBarInset: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val themeTokens = LocalSameBeatTheme.current
+
+    if (themeTokens.isMinimalStyle) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(themeTokens.dockSurface)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                content = content
+            )
+            if (includeNavigationBarInset) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                )
+            }
+        }
+    } else {
+        val scrimBrush = remember(themeTokens.background) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Transparent,
+                    0.30f to themeTokens.background.copy(alpha = 0.78f),
+                    0.72f to themeTokens.background.copy(alpha = 0.96f),
+                    1.0f to themeTokens.background
+                )
+            )
+        }
+        Column(modifier = modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(scrimBrush)
+                    .padding(top = 6.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = content
+            )
+            if (includeNavigationBarInset) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                        .background(themeTokens.background)
+                )
+            }
+        }
+    }
+}
 
 enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),

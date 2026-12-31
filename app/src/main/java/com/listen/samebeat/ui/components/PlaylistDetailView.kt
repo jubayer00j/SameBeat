@@ -80,6 +80,7 @@ fun PlaylistDetailView(
     onOpenTrackOptions: (Track) -> Unit,
     completedDownloadIds: Set<String> = emptySet(),
     downloadingIds: Set<String> = emptySet(),
+    bottomPadding: androidx.compose.ui.unit.Dp = SameBeatInsetsLayoutHelper.tabContentBottomPaddingDp(0f, hasMiniPlayer = true).dp,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -102,9 +103,8 @@ fun PlaylistDetailView(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .sameBeatAppBackdrop(playlistThemeTokens)
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 148.dp),
+            .sameBeatAppBackdrop(playlistThemeTokens),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Header Card: Back arrow + Cover Art + Full Title + Track Count + Action Row

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -125,7 +126,9 @@ fun HomeScreen(
     onLeaveActiveRoom: () -> Unit,
     onSaveRoomDefaults: (HostSettings, String?) -> Unit,
     onDeleteRecentRoom: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    bottomPadding: androidx.compose.ui.unit.Dp = com.listen.samebeat.ui.components.SameBeatInsetsLayoutHelper
+        .tabContentBottomPaddingDp(0f, hasMiniPlayer = true).dp
 ) {
     val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) {
@@ -161,9 +164,8 @@ fun HomeScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 184.dp),
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Minimal Midnight Aurora / Liquid Glass Header
@@ -1010,6 +1012,8 @@ private fun RoomDefaultsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 22.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
