@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/showcase/banner.png" alt="SameBeat — Listen together, perfectly in sync" width="100%">
+  <img src="docs/showcase/banner.png?v=230" alt="SameBeat — Listen together, perfectly in sync" width="100%">
 </p>
 
 <h1 align="center">SameBeat</h1>
