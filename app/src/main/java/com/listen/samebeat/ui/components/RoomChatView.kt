@@ -1340,9 +1340,12 @@ private fun GroupedChatBubbleItem(
                 Spacer(modifier = Modifier.width(8.dp))
             }
 
+            val bubbleMaxWidth = SameBeatTabletLayout.chatBubbleMaxWidthDp(
+                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+            ).dp
             Column(
                 horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start,
-                modifier = Modifier.widthIn(max = 285.dp)
+                modifier = Modifier.widthIn(max = bubbleMaxWidth)
             ) {
                 if (!isOwn && grouped.isFirstInGroup) {
                     Text(
@@ -1771,9 +1774,12 @@ private fun SharedTrackChatCard(
 ) {
     val cardTokens = com.listen.samebeat.ui.theme.LocalSameBeatTheme.current
     val cardShape = RoundedCornerShape(18.dp)
+    val cardMaxWidth = SameBeatTabletLayout.chatBubbleMaxWidthDp(
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+    ).coerceAtMost(380f).dp
     Column(
         modifier = Modifier
-            .widthIn(min = 235.dp, max = 285.dp)
+            .widthIn(min = 235.dp, max = cardMaxWidth)
             .let { mod ->
                 when {
                     cardTokens.isGlassStyle -> mod

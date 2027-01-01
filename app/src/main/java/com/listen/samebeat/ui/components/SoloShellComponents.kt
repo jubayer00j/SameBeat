@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +82,67 @@ import com.listen.samebeat.ui.theme.SameBeatColors
 import com.listen.samebeat.ui.theme.sameBeatGlassPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/**
+ * Pure JVM-testable layout mode classification for responsive phone vs tablet rendering.
+ */
+enum class DeviceLayoutMode {
+    PHONE,
+    TABLET_PORTRAIT,
+    TABLET_LANDSCAPE
+}
+
+/**
+ * Pure JVM-testable tablet breakpoint & width-constraint helper.
+ * Leaves phones (`widthDp < 600f`) completely untouched while keeping portrait/landscape tablets balanced.
+ */
+object SameBeatTabletLayout {
+    const val TABLET_MIN_WIDTH_DP = 600f
+    const val BOTTOM_CHROME_MAX_WIDTH_DP = 600f
+    const val MODAL_SHEET_MAX_WIDTH_DP = 640f
+    const val LANDSCAPE_LYRICS_SHEET_MAX_WIDTH_DP = 880f
+    const val DETAIL_CONTENT_MAX_WIDTH_DP = 760f
+    const val PORTRAIT_NOW_PLAYING_MAX_WIDTH_DP = 640f
+    const val PHONE_CHAT_BUBBLE_MAX_WIDTH_DP = 285f
+    const val TABLET_CHAT_BUBBLE_WIDTH_FRACTION = 0.68f
+    const val TABLET_CHAT_BUBBLE_HARD_CAP_DP = 560f
+
+    fun resolveLayoutMode(widthDp: Float, heightDp: Float): DeviceLayoutMode = when {
+        widthDp < TABLET_MIN_WIDTH_DP -> DeviceLayoutMode.PHONE
+        widthDp > heightDp -> DeviceLayoutMode.TABLET_LANDSCAPE
+        else -> DeviceLayoutMode.TABLET_PORTRAIT
+    }
+
+    fun isTablet(widthDp: Float): Boolean = widthDp >= TABLET_MIN_WIDTH_DP
+
+    fun isTabletLandscape(widthDp: Float, heightDp: Float): Boolean =
+        resolveLayoutMode(widthDp, heightDp) == DeviceLayoutMode.TABLET_LANDSCAPE
+
+    fun bottomChromeMaxWidthDp(widthDp: Float): Float? =
+        if (isTablet(widthDp)) BOTTOM_CHROME_MAX_WIDTH_DP else null
+
+    fun detailContentMaxWidthDp(widthDp: Float): Float? =
+        if (isTablet(widthDp)) DETAIL_CONTENT_MAX_WIDTH_DP else null
+
+    fun modalSheetMaxWidthDp(
+        widthDp: Float,
+        heightDp: Float = widthDp,
+        allowWideLandscape: Boolean = false
+    ): Float = if (allowWideLandscape && isTabletLandscape(widthDp, heightDp)) {
+        LANDSCAPE_LYRICS_SHEET_MAX_WIDTH_DP
+    } else {
+        MODAL_SHEET_MAX_WIDTH_DP
+    }
+
+    fun chatBubbleMaxWidthDp(widthDp: Float): Float {
+        if (widthDp < TABLET_MIN_WIDTH_DP) return PHONE_CHAT_BUBBLE_MAX_WIDTH_DP
+        return (widthDp * TABLET_CHAT_BUBBLE_WIDTH_FRACTION)
+            .coerceIn(PHONE_CHAT_BUBBLE_MAX_WIDTH_DP, TABLET_CHAT_BUBBLE_HARD_CAP_DP)
+    }
+
+    fun useTwoColumnNowPlaying(widthDp: Float, heightDp: Float): Boolean =
+        isTabletLandscape(widthDp, heightDp)
+}
 
 /**
  * Pure JVM-testable helper for consistent edge-to-edge bottom scroll clearance across
@@ -104,6 +167,8 @@ object SameBeatInsetsLayoutHelper {
  * Theme-matched bottom chrome backing for docked/floating navigation bars and mini-players.
  * Keeps `0.dp` extra height on Android 8.1 hardware-button devices while preventing scrolling
  * content from bleeding beneath the floating dock or Android 15/16 3-button/gesture nav bar.
+ * On tablets (`>= 600.dp`), centers the inner bar/mini-player cleanly at max `600.dp` while
+ * keeping the opaque/scrim backing full-width edge-to-edge.
  */
 @Composable
 fun SameBeatBottomChromeContainer(
@@ -112,15 +177,26 @@ fun SameBeatBottomChromeContainer(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val themeTokens = LocalSameBeatTheme.current
+    val chromeMaxWidth = SameBeatTabletLayout.bottomChromeMaxWidthDp(
+        LocalConfiguration.current.screenWidthDp.toFloat()
+    )
+    val innerWidthModifier = if (chromeMaxWidth != null) {
+        Modifier.widthIn(max = chromeMaxWidth.dp)
+    } else {
+        Modifier
+    }
 
     if (themeTokens.isMinimalStyle) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
-                .background(themeTokens.dockSurface)
+                .background(themeTokens.dockSurface),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(innerWidthModifier),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 content = content
             )
@@ -143,11 +219,16 @@ fun SameBeatBottomChromeContainer(
                 )
             )
         }
-        Column(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(scrimBrush),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(scrimBrush)
+                    .then(innerWidthModifier)
                     .padding(top = 6.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 content = content

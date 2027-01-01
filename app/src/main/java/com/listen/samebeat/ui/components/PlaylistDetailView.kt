@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -100,10 +101,22 @@ fun PlaylistDetailView(
     }
 
     val playlistThemeTokens = LocalSameBeatTheme.current
-    LazyColumn(
+    val detailMaxWidth = SameBeatTabletLayout.detailContentMaxWidthDp(
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+    )
+    Box(
         modifier = modifier
             .fillMaxSize()
             .sameBeatAppBackdrop(playlistThemeTokens),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .let { mod ->
+                if (detailMaxWidth != null) mod.widthIn(max = detailMaxWidth.dp)
+                else mod
+            },
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -374,6 +387,7 @@ fun PlaylistDetailView(
                 }
             }
         }
+    }
     }
 }
 

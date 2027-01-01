@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,17 +32,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -294,277 +308,565 @@ fun FullNowPlayingScreen(
             )
         }
 
-        LazyColumn(
-            state = listState,
+        androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 18.dp,
-                top = 4.dp,
-                bottom = if (themeTokens.isMinimalStyle) 28.dp else 40.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
+                .weight(1f)
         ) {
-            item(key = "full_now_playing_card") {
-                AuroraNowPlayingCard(
-                    track = currentTrack,
-                    isPlaying = isActuallyPlaying,
-                    isBuffering = isBuffering,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    imageLoader = imageLoader,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSeek = onSeek,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext,
-                    onOpenDiscover = onOpenDiscover,
-                    onOpenLyrics = onOpenLyrics,
-                    sleepTimerState = sleepTimerState,
-                    onOpenSleepTimer = onOpenSleepTimer,
-                    isLiked = currentTrack != null && likedTrackIds.contains(currentTrack.id),
-                    onToggleLike = onToggleSongLike,
-                    onArtistClick = onOpenArtist,
-                    isDownloaded = currentTrack != null && currentTrack.id in completedDownloadIds,
-                    isDownloading = currentTrack != null && currentTrack.id in downloadingIds,
-                    onDownloadTrack = onDownloadTrack,
-                    onRemoveDownload = onRemoveDownload
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
+            val isLandscapeTablet = SameBeatTabletLayout.useTwoColumnNowPlaying(
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value
+            )
+            val isPortraitTablet = SameBeatTabletLayout.isTablet(maxWidth.value) && !isLandscapeTablet
 
-            if (currentTrack != null) {
-                item(key = "full_lyrics_strip_card") {
-                    ThreeLineLyricsStripCard(
-                        track = currentTrack,
-                        lyricsState = lyricsState,
-                        positionMs = positionMs,
-                        isPlaying = isActuallyPlaying,
-                        isBuffering = isBuffering,
-                        isRomanized = isLyricsRomanized,
-                        karaokeSweepEnabled = karaokeSweepEnabled,
-                        imageLoader = imageLoader,
-                        onOpenFullLyrics = onOpenLyrics
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-            }
-
-            item(key = "full_up_next_header") {
-                val headerShape = if (localEntries.isEmpty()) {
-                    RoundedCornerShape(22.dp)
-                } else {
-                    RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .sameBeatCardSurface(headerShape, themeTokens)
-                        .padding(
-                            start = 14.dp,
-                            end = 14.dp,
-                            top = 14.dp,
-                            bottom = if (localEntries.isEmpty()) 14.dp else 10.dp
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Up Next",
-                            color = SameBeatColors.PrimaryText,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = if (localEntries.size > 1) "${localEntries.size} queued • hold ≡ to drag"
-                            else "${localEntries.size} queued",
-                            color = SameBeatColors.SecondaryText,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+            val upNextQueueContent: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
+                item(key = "full_up_next_header") {
+                    val headerShape = if (localEntries.isEmpty()) {
+                        RoundedCornerShape(22.dp)
+                    } else {
+                        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
                     }
-
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(SameBeatColors.ElevatedSurface)
-                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                            .sameBeatCardSurface(headerShape, themeTokens)
+                            .padding(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = 14.dp,
+                                bottom = if (localEntries.isEmpty()) 14.dp else 10.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        NowPlayingControlChip(
-                            icon = Icons.Rounded.AllInclusive,
-                            label = "Autoplay",
-                            active = autoplay,
-                            onClick = onToggleAutoplay
-                        )
-                        NowPlayingControlChip(
-                            icon = if (repeatMode == RepeatMode.TRACK) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                            label = when (repeatMode) {
-                                RepeatMode.OFF -> "Repeat"
-                                RepeatMode.QUEUE -> "Queue"
-                                RepeatMode.TRACK -> "Track"
-                            },
-                            active = repeatMode != RepeatMode.OFF,
-                            onClick = onCycleRepeat
-                        )
-                        NowPlayingControlChip(
-                            icon = Icons.Rounded.Shuffle,
-                            label = "Shuffle",
-                            active = false,
-                            onClick = onShuffleQueue
-                        )
-                        NowPlayingControlChip(
-                            icon = Icons.Rounded.DeleteSweep,
-                            label = "Clear",
-                            active = false,
-                            onClick = onClearQueue
-                        )
-                    }
-
-                    if (localEntries.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Queue is empty",
+                                text = "Up Next",
                                 color = SameBeatColors.PrimaryText,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "Add songs from Home, Search, or Library",
+                                text = if (localEntries.size > 1) "${localEntries.size} queued • hold ≡ to drag"
+                                else "${localEntries.size} queued",
                                 color = SameBeatColors.SecondaryText,
-                                fontSize = 12.sp
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SameBeatColors.ElevatedSurface)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            NowPlayingControlChip(
+                                icon = Icons.Rounded.AllInclusive,
+                                label = "Autoplay",
+                                active = autoplay,
+                                onClick = onToggleAutoplay
+                            )
+                            NowPlayingControlChip(
+                                icon = if (repeatMode == RepeatMode.TRACK) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                label = when (repeatMode) {
+                                    RepeatMode.OFF -> "Repeat"
+                                    RepeatMode.QUEUE -> "Queue"
+                                    RepeatMode.TRACK -> "Track"
+                                },
+                                active = repeatMode != RepeatMode.OFF,
+                                onClick = onCycleRepeat
+                            )
+                            NowPlayingControlChip(
+                                icon = Icons.Rounded.Shuffle,
+                                label = "Shuffle",
+                                active = false,
+                                onClick = onShuffleQueue
+                            )
+                            NowPlayingControlChip(
+                                icon = Icons.Rounded.DeleteSweep,
+                                label = "Clear",
+                                active = false,
+                                onClick = onClearQueue
+                            )
+                        }
+
+                        if (localEntries.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "Queue is empty",
+                                    color = SameBeatColors.PrimaryText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "Add songs from Home, Search, or Library",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(
+                    items = localEntries,
+                    key = { _, entry -> entry.stableKey }
+                ) { index, entry ->
+                    val isDragging = draggingKey == entry.stableKey
+                    val isLast = index == localEntries.lastIndex
+                    val rowShape = when {
+                        isDragging -> RoundedCornerShape(16.dp)
+                        isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragOffsetY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                    shadowElevation = 14f
+                                }
+                            }
+                            .onSizeChanged { size ->
+                                if (size.height > 0) itemHeightPx = size.height.toFloat()
+                            }
+                            .clip(rowShape)
+                            .background(if (isDragging) SameBeatColors.ElevatedSurface else SameBeatColors.SurfaceCard)
+                            .border(
+                                width = 1.dp,
+                                color = if (isDragging) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                shape = rowShape
+                            )
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    ) {
+                        SoloQueueRow(
+                            track = entry.track,
+                            index = index,
+                            totalCount = localEntries.size,
+                            isDragging = isDragging,
+                            imageLoader = imageLoader,
+                            dragHandleModifier = Modifier.pointerInput(entry.stableKey) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        val startIdx = localEntries.indexOfFirst { it.stableKey == entry.stableKey }
+                                        if (startIdx >= 0) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingKey = entry.stableKey
+                                            initialDragIndex = startIdx
+                                            currentDragIndex = startIdx
+                                            dragOffsetY = 0f
+                                        }
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (draggingKey != entry.stableKey) return@detectDragGesturesAfterLongPress
+                                        dragOffsetY += dragAmount.y
+                                        val liveIdx = localEntries.indexOfFirst { it.stableKey == entry.stableKey }
+                                        if (liveIdx >= 0) {
+                                            val swapTarget = QueueDragMath.computeSwapTarget(
+                                                currentIndex = liveIdx,
+                                                dragOffsetPx = dragOffsetY,
+                                                itemHeightPx = itemHeightPx,
+                                                totalItems = localEntries.size
+                                            )
+                                            if (swapTarget != liveIdx) {
+                                                val delta = swapTarget - liveIdx
+                                                localEntries = QueueDragMath.moveItem(localEntries, liveIdx, swapTarget)
+                                                currentDragIndex = swapTarget
+                                                dragOffsetY -= delta * itemHeightPx
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val from = initialDragIndex
+                                        val to = currentDragIndex
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        draggingKey = null
+                                        initialDragIndex = null
+                                        currentDragIndex = null
+                                        dragOffsetY = 0f
+                                        if (from != null && to != null && from != to) {
+                                            onMoveTrackInQueue(from, to)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        draggingKey = null
+                                        initialDragIndex = null
+                                        currentDragIndex = null
+                                        dragOffsetY = 0f
+                                        localEntries = QueueDragMath.assignStableKeys(queue)
+                                    }
+                                )
+                            },
+                            onClick = { onPlayTrackNow(entry.track) },
+                            onPlayNext = { onAddTrackToQueue(entry.track, true) },
+                            onMoveUp = { onMoveTrackInQueue(index, index - 1) },
+                            onMoveDown = { onMoveTrackInQueue(index, index + 1) },
+                            onRemove = { onRemoveTrackFromQueue(index) },
+                            isDownloaded = entry.track.id in completedDownloadIds,
+                            isDownloading = entry.track.id in downloadingIds
+                        )
                     }
                 }
             }
 
-            itemsIndexed(
-                items = localEntries,
-                key = { _, entry -> entry.stableKey }
-            ) { index, entry ->
-                val isDragging = draggingKey == entry.stableKey
-                val isLast = index == localEntries.lastIndex
-                val rowShape = when {
-                    isDragging -> RoundedCornerShape(16.dp)
-                    isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
-                    else -> RoundedCornerShape(0.dp)
-                }
-
-                Column(
+            if (isLandscapeTablet) {
+                val artworkSize = minOf(maxHeight * 0.56f, 260.dp)
+                val artworkCorner = if (themeTokens.isMinimalStyle) 12.dp else 22.dp
+                val isLiked = currentTrack != null && likedTrackIds.contains(currentTrack.id)
+                val isDownloaded = currentTrack != null && currentTrack.id in completedDownloadIds
+                val isDownloading = currentTrack != null && currentTrack.id in downloadingIds
+                Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (!isDragging) Modifier.animateItem() else Modifier)
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .graphicsLayer {
-                            if (isDragging) {
-                                translationY = dragOffsetY
-                                scaleX = 1.02f
-                                scaleY = 1.02f
-                                shadowElevation = 14f
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        SameBeatArtwork(
+                            url = currentTrack?.thumbUrl.orEmpty(),
+                            contentDescription = currentTrack?.title ?: "Now Playing",
+                            imageLoader = imageLoader,
+                            cornerRadius = artworkCorner,
+                            modifier = Modifier
+                                .size(artworkSize)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(artworkCorner))
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = currentTrack?.title?.ifBlank { "Now Playing" } ?: "Nothing playing",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = currentTrack?.displayArtist() ?: "Pick a track to start listening",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = if (currentTrack != null) {
+                                Modifier.clickable { onOpenArtist(currentTrack) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        if (currentTrack != null) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                NowPlayingControlChip(
+                                    icon = if (isLiked) androidx.compose.material.icons.Icons.Rounded.Favorite
+                                    else androidx.compose.material.icons.Icons.Rounded.FavoriteBorder,
+                                    label = if (isLiked) "Liked" else "Like",
+                                    active = isLiked,
+                                    onClick = { onToggleSongLike(currentTrack) }
+                                )
+                                NowPlayingControlChip(
+                                    icon = androidx.compose.material.icons.Icons.Rounded.Lyrics,
+                                    label = "Lyrics",
+                                    active = false,
+                                    onClick = onOpenLyrics
+                                )
+                                NowPlayingControlChip(
+                                    icon = androidx.compose.material.icons.Icons.Rounded.Bedtime,
+                                    label = "Timer",
+                                    active = sleepTimerState.isActive,
+                                    onClick = onOpenSleepTimer
+                                )
+                                NowPlayingControlChip(
+                                    icon = if (isDownloaded) androidx.compose.material.icons.Icons.Rounded.CheckCircle
+                                    else androidx.compose.material.icons.Icons.Rounded.Download,
+                                    label = when {
+                                        isDownloading -> "Saving"
+                                        isDownloaded -> "Saved"
+                                        else -> "Save"
+                                    },
+                                    active = isDownloaded || isDownloading,
+                                    onClick = {
+                                        if (isDownloaded) onRemoveDownload(currentTrack)
+                                        else onDownloadTrack(currentTrack)
+                                    }
+                                )
                             }
                         }
-                        .onSizeChanged { size ->
-                            if (size.height > 0) itemHeightPx = size.height.toFloat()
-                        }
-                        .clip(rowShape)
-                        .background(if (isDragging) SameBeatColors.ElevatedSurface else SameBeatColors.SurfaceCard)
-                        .border(
-                            width = 1.dp,
-                            color = if (isDragging) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
-                            shape = rowShape
-                        )
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                ) {
-                    SoloQueueRow(
-                        track = entry.track,
-                        index = index,
-                        totalCount = localEntries.size,
-                        isDragging = isDragging,
-                        imageLoader = imageLoader,
-                        dragHandleModifier = Modifier.pointerInput(entry.stableKey) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    val startIdx = localEntries.indexOfFirst { it.stableKey == entry.stableKey }
-                                    if (startIdx >= 0) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        draggingKey = entry.stableKey
-                                        initialDragIndex = startIdx
-                                        currentDragIndex = startIdx
-                                        dragOffsetY = 0f
-                                    }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    if (draggingKey != entry.stableKey) return@detectDragGesturesAfterLongPress
-                                    dragOffsetY += dragAmount.y
-                                    val liveIdx = localEntries.indexOfFirst { it.stableKey == entry.stableKey }
-                                    if (liveIdx >= 0) {
-                                        val swapTarget = QueueDragMath.computeSwapTarget(
-                                            currentIndex = liveIdx,
-                                            dragOffsetPx = dragOffsetY,
-                                            itemHeightPx = itemHeightPx,
-                                            totalItems = localEntries.size
-                                        )
-                                        if (swapTarget != liveIdx) {
-                                            val delta = swapTarget - liveIdx
-                                            localEntries = QueueDragMath.moveItem(localEntries, liveIdx, swapTarget)
-                                            currentDragIndex = swapTarget
-                                            dragOffsetY -= delta * itemHeightPx
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                    }
-                                },
-                                onDragEnd = {
-                                    val from = initialDragIndex
-                                    val to = currentDragIndex
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    draggingKey = null
-                                    initialDragIndex = null
-                                    currentDragIndex = null
-                                    dragOffsetY = 0f
-                                    if (from != null && to != null && from != to) {
-                                        onMoveTrackInQueue(from, to)
-                                    }
-                                },
-                                onDragCancel = {
-                                    draggingKey = null
-                                    initialDragIndex = null
-                                    currentDragIndex = null
-                                    dragOffsetY = 0f
-                                    localEntries = QueueDragMath.assignStableKeys(queue)
-                                }
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(0.58f)
+                            .fillMaxHeight(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        item(key = "landscape_controls_card") {
+                            LandscapeNowPlayingControlsCard(
+                                positionMs = positionMs,
+                                durationMs = durationMs.takeIf { it > 0L } ?: (currentTrack?.durationMs ?: 0L),
+                                isPlaying = isActuallyPlaying,
+                                isBuffering = isBuffering,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onSeek = onSeek,
+                                onSkipPrevious = onSkipPrevious,
+                                onSkipNext = onSkipNext
                             )
-                        },
-                        onClick = { onPlayTrackNow(entry.track) },
-                        onPlayNext = { onAddTrackToQueue(entry.track, true) },
-                        onMoveUp = { onMoveTrackInQueue(index, index - 1) },
-                        onMoveDown = { onMoveTrackInQueue(index, index + 1) },
-                        onRemove = { onRemoveTrackFromQueue(index) },
-                        isDownloaded = entry.track.id in completedDownloadIds,
-                        isDownloading = entry.track.id in downloadingIds
-                    )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
+
+                        if (currentTrack != null) {
+                            item(key = "full_lyrics_strip_card") {
+                                ThreeLineLyricsStripCard(
+                                    track = currentTrack,
+                                    lyricsState = lyricsState,
+                                    positionMs = positionMs,
+                                    isPlaying = isActuallyPlaying,
+                                    isBuffering = isBuffering,
+                                    isRomanized = isLyricsRomanized,
+                                    karaokeSweepEnabled = karaokeSweepEnabled,
+                                    imageLoader = imageLoader,
+                                    onOpenFullLyrics = onOpenLyrics
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+                        }
+
+                        upNextQueueContent()
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .let { mod ->
+                                if (isPortraitTablet) {
+                                    mod.widthIn(max = SameBeatTabletLayout.PORTRAIT_NOW_PLAYING_MAX_WIDTH_DP.dp)
+                                } else {
+                                    mod
+                                }
+                            },
+                        contentPadding = PaddingValues(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = 4.dp,
+                            bottom = if (themeTokens.isMinimalStyle) 28.dp else 40.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        item(key = "full_now_playing_card") {
+                            AuroraNowPlayingCard(
+                                track = currentTrack,
+                                isPlaying = isActuallyPlaying,
+                                isBuffering = isBuffering,
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                imageLoader = imageLoader,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onSeek = onSeek,
+                                onSkipPrevious = onSkipPrevious,
+                                onSkipNext = onSkipNext,
+                                onOpenDiscover = onOpenDiscover,
+                                onOpenLyrics = onOpenLyrics,
+                                sleepTimerState = sleepTimerState,
+                                onOpenSleepTimer = onOpenSleepTimer,
+                                isLiked = currentTrack != null && likedTrackIds.contains(currentTrack.id),
+                                onToggleLike = onToggleSongLike,
+                                onArtistClick = onOpenArtist,
+                                isDownloaded = currentTrack != null && currentTrack.id in completedDownloadIds,
+                                isDownloading = currentTrack != null && currentTrack.id in downloadingIds,
+                                onDownloadTrack = onDownloadTrack,
+                                onRemoveDownload = onRemoveDownload
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
+
+                        if (currentTrack != null) {
+                            item(key = "full_lyrics_strip_card") {
+                                ThreeLineLyricsStripCard(
+                                    track = currentTrack,
+                                    lyricsState = lyricsState,
+                                    positionMs = positionMs,
+                                    isPlaying = isActuallyPlaying,
+                                    isBuffering = isBuffering,
+                                    isRomanized = isLyricsRomanized,
+                                    karaokeSweepEnabled = karaokeSweepEnabled,
+                                    imageLoader = imageLoader,
+                                    onOpenFullLyrics = onOpenLyrics
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+                        }
+
+                        upNextQueueContent()
+                    }
                 }
             }
         }
     }
     }
+}
+
+@Composable
+private fun LandscapeNowPlayingControlsCard(
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit
+) {
+    val themeTokens = LocalSameBeatTheme.current
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableFloatStateOf(0f) }
+    val shownPositionMs = if (isDragging) dragPositionMs.toLong() else positionMs.coerceIn(0L, safeDuration)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sameBeatCardSurface(RoundedCornerShape(22.dp), themeTokens)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        androidx.compose.material3.Slider(
+            value = (shownPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
+            onValueChange = { fraction ->
+                isDragging = true
+                dragPositionMs = fraction * safeDuration.toFloat()
+            },
+            onValueChangeFinished = {
+                isDragging = false
+                onSeek(dragPositionMs.toLong().coerceIn(0L, durationMs.coerceAtLeast(0L)))
+            },
+            colors = androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = if (themeTokens.isMinimalStyle) Color.White else SameBeatColors.AuroraCyan,
+                activeTrackColor = if (themeTokens.isMinimalStyle) Color.White else SameBeatColors.AuroraCyan,
+                inactiveTrackColor = SameBeatColors.BorderSubtle
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatCompactPlayerTime(shownPositionMs),
+                color = SameBeatColors.SecondaryText,
+                fontSize = 11.5.sp
+            )
+            Text(
+                text = formatCompactPlayerTime(durationMs.coerceAtLeast(0L)),
+                color = SameBeatColors.SecondaryText,
+                fontSize = 11.5.sp
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onSkipPrevious, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous",
+                    tint = SameBeatColors.PrimaryText,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (themeTokens.isMinimalStyle) {
+                            Brush.linearGradient(listOf(Color.White, Color.White))
+                        } else {
+                            Brush.horizontalGradient(
+                                listOf(SameBeatColors.AuroraCyan, SameBeatColors.AuroraEmerald)
+                            )
+                        }
+                    )
+                    .clickable(onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isBuffering) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = Color(0xFF080808),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(24.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) androidx.compose.material.icons.Icons.Rounded.Pause
+                        else androidx.compose.material.icons.Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color(0xFF080808),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onSkipNext, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Rounded.SkipNext,
+                    contentDescription = "Next",
+                    tint = SameBeatColors.PrimaryText,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun formatCompactPlayerTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(min, sec)
 }
 
 @Composable

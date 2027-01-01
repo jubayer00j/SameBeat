@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -120,10 +121,22 @@ fun LocalPlaylistDetailView(
     val coverUrl = localTracks.firstOrNull()?.artworkUrl
 
     val localPlaylistTokens = LocalSameBeatTheme.current
-    LazyColumn(
+    val localDetailMaxWidth = SameBeatTabletLayout.detailContentMaxWidthDp(
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+    )
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .sameBeatAppBackdrop(localPlaylistTokens),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .let { mod ->
+                if (localDetailMaxWidth != null) mod.widthIn(max = localDetailMaxWidth.dp)
+                else mod
+            },
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -430,6 +443,7 @@ fun LocalPlaylistDetailView(
                 }
             }
         }
+    }
     }
 
     if (showRenameDialog) {

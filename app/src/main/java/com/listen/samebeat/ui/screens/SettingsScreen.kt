@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -193,10 +194,22 @@ fun SettingsScreen(
         pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    val settingsDetailMaxWidth = com.listen.samebeat.ui.components.SameBeatTabletLayout.detailContentMaxWidthDp(
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .sameBeatAppBackdrop(themeTokens),
+        contentAlignment = Alignment.TopCenter
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .sameBeatAppBackdrop(themeTokens)
+            .let { mod ->
+                if (settingsDetailMaxWidth != null) mod.widthIn(max = settingsDetailMaxWidth.dp)
+                else mod
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -1589,6 +1602,7 @@ fun SettingsScreen(
             }
         )
     }
+    }
 }
 
 @Composable
@@ -1854,6 +1868,7 @@ private fun DownloadsAndStorageBottomSheet(
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = com.listen.samebeat.ui.components.SameBeatTabletLayout.MODAL_SHEET_MAX_WIDTH_DP.dp,
         containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText
     ) {

@@ -119,6 +119,7 @@ fun RoomMembersSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = SameBeatTabletLayout.MODAL_SHEET_MAX_WIDTH_DP.dp,
         containerColor = if (themeTokens.isGlassStyle) Color(0xF00D1829) else SameBeatColors.SheetSurface,
         dragHandle = null
     ) {

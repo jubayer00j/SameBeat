@@ -83,6 +83,7 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.listen.samebeat.data.lyrics.KaraokeTimingEngine
 import com.listen.samebeat.data.lyrics.LyricLine
 import com.listen.samebeat.data.lyrics.LyricsParser
@@ -190,9 +191,20 @@ fun LyricsBottomSheet(
     }
 
     val themeTokens = LocalSameBeatTheme.current
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscapeTablet = SameBeatTabletLayout.useTwoColumnNowPlaying(
+        widthDp = config.screenWidthDp.toFloat(),
+        heightDp = config.screenHeightDp.toFloat()
+    )
+    val sheetMaxWidthDp = SameBeatTabletLayout.modalSheetMaxWidthDp(
+        widthDp = config.screenWidthDp.toFloat(),
+        heightDp = config.screenHeightDp.toFloat(),
+        allowWideLandscape = true
+    ).dp
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = sheetMaxWidthDp,
         containerColor = SameBeatColors.SheetSurface,
         contentColor = SameBeatColors.PrimaryText,
         dragHandle = {
@@ -207,147 +219,8 @@ fun LyricsBottomSheet(
         }
     ) {
         ForceDarkDialogSystemBars()
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.86f)
-                .let { mod ->
-                    if (themeTokens.isGlassStyle) mod.sameBeatAppBackdrop(themeTokens) else mod
-                }
-        ) {
-            if (themeTokens.isGlassStyle) {
-                LiquidGlassAlbumBackdrop(
-                    artworkUrl = track?.thumbUrl,
-                    imageLoader = imageLoader,
-                    scrimAlpha = 0.72f
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-            ) {
-                // Header: Mini album art + Track info + Aa Romanize chip + Paste/Edit & Close actions
-                // Frosted elevated container in Liquid Glass prevents any background text bleed-through.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .let { mod ->
-                            if (themeTokens.isGlassStyle) {
-                                mod
-                                    .sameBeatCardSurface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        tokens = themeTokens,
-                                        elevated = true
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            } else {
-                                mod
-                            }
-                        },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SameBeatArtwork(
-                        url = track?.thumbUrl,
-                        contentDescription = track?.title ?: "Lyrics",
-                        imageLoader = imageLoader,
-                        cornerRadius = 10.dp,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(10.dp))
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track?.title ?: "Lyrics",
-                            color = SameBeatColors.PrimaryText,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = track?.artist?.ifBlank { "Unknown Artist" } ?: "",
-                                color = SameBeatColors.SecondaryText,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (lyricsState is LyricsUiState.Found) {
-                                LyricsSourceBadge(lyrics = lyricsState.lyrics)
-                            }
-                        }
-                    }
-                    if (hasNonLatinScript && !isEditingManual) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (isRomanized) SameBeatColors.AuroraCyan.copy(alpha = 0.2f)
-                                    else SameBeatColors.ElevatedSurface
-                                )
-                            .border(
-                                width = 1.dp,
-                                color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .clickable { onToggleRomanized() }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Aa",
-                            color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-                if (track != null) {
-                    IconButton(
-                        onClick = {
-                            if (!isEditingManual && lyricsState is LyricsUiState.Found) {
-                                manualDraft = if (lyricsState.lyrics.isSynced) {
-                                    LyricsParser.serializeToLrc(lyricsState.lyrics.syncedLines)
-                                } else {
-                                    lyricsState.lyrics.plainText
-                                }
-                            }
-                            isEditingManual = !isEditingManual
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.EditNote,
-                            contentDescription = "Paste or edit lyrics",
-                            tint = if (isEditingManual) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close lyrics",
-                        tint = SameBeatColors.SecondaryText
-                    )
-                }
-            }
 
-            // Compact Provider Switcher + Sync Timing Offset Controls
+        val providerAndOffsetControls: @Composable () -> Unit = {
             if (track != null && !isEditingManual) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -491,30 +364,26 @@ fun LyricsBottomSheet(
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Main OLED / Frosted Glass / Matte Black Lyrics Container
+        val lyricsBodyBox: @Composable (Modifier) -> Unit = { boxMod ->
             val lyricsContainerShape = RoundedCornerShape(22.dp)
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .let { mod ->
-                        when {
-                            themeTokens.isGlassStyle ->
-                                mod.sameBeatCardSurface(shape = lyricsContainerShape, tokens = themeTokens)
-                            themeTokens.isMinimalStyle ->
-                                mod
-                                    .clip(lyricsContainerShape)
-                                    .background(SameBeatColors.Background)
-                            else ->
-                                mod
-                                    .clip(lyricsContainerShape)
-                                    .background(SameBeatColors.Background)
-                                    .border(1.dp, SameBeatColors.BorderSubtle, lyricsContainerShape)
-                        }
+                modifier = boxMod.let { mod ->
+                    when {
+                        themeTokens.isGlassStyle ->
+                            mod.sameBeatCardSurface(shape = lyricsContainerShape, tokens = themeTokens)
+                        themeTokens.isMinimalStyle ->
+                            mod
+                                .clip(lyricsContainerShape)
+                                .background(SameBeatColors.Background)
+                        else ->
+                            mod
+                                .clip(lyricsContainerShape)
+                                .background(SameBeatColors.Background)
+                                .border(1.dp, SameBeatColors.BorderSubtle, lyricsContainerShape)
                     }
+                }
             ) {
                 when {
                     track == null -> {
@@ -644,9 +513,295 @@ fun LyricsBottomSheet(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(if (isLandscapeTablet) 0.88f else 0.86f)
+                .let { mod ->
+                    if (themeTokens.isGlassStyle) mod.sameBeatAppBackdrop(themeTokens) else mod
+                }
+        ) {
+            if (themeTokens.isGlassStyle) {
+                LiquidGlassAlbumBackdrop(
+                    artworkUrl = track?.thumbUrl,
+                    imageLoader = imageLoader,
+                    scrimAlpha = 0.72f
+                )
+            }
+            if (isLandscapeTablet) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.36f)
+                            .fillMaxHeight()
+                            .let { mod ->
+                                if (themeTokens.isGlassStyle) {
+                                    mod
+                                        .sameBeatCardSurface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            tokens = themeTokens,
+                                            elevated = true
+                                        )
+                                        .padding(14.dp)
+                                } else {
+                                    mod.padding(vertical = 4.dp)
+                                }
+                            }
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        SameBeatArtwork(
+                            url = track?.thumbUrl,
+                            contentDescription = track?.title ?: "Lyrics",
+                            imageLoader = imageLoader,
+                            cornerRadius = 16.dp,
+                            modifier = Modifier
+                                .size(136.dp)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = track?.title ?: "Lyrics",
+                            color = SameBeatColors.PrimaryText,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = track?.artist?.ifBlank { "Unknown Artist" } ?: "",
+                            color = SameBeatColors.SecondaryText,
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (lyricsState is LyricsUiState.Found) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LyricsSourceBadge(lyrics = lyricsState.lyrics)
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hasNonLatinScript && !isEditingManual) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (isRomanized) SameBeatColors.AuroraCyan.copy(alpha = 0.2f)
+                                            else SameBeatColors.ElevatedSurface
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                            shape = RoundedCornerShape(999.dp)
+                                        )
+                                        .clickable { onToggleRomanized() }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Aa",
+                                        color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            if (track != null) {
+                                IconButton(
+                                    onClick = {
+                                        if (!isEditingManual && lyricsState is LyricsUiState.Found) {
+                                            manualDraft = if (lyricsState.lyrics.isSynced) {
+                                                LyricsParser.serializeToLrc(lyricsState.lyrics.syncedLines)
+                                            } else {
+                                                lyricsState.lyrics.plainText
+                                            }
+                                        }
+                                        isEditingManual = !isEditingManual
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EditNote,
+                                        contentDescription = "Paste or edit lyrics",
+                                        tint = if (isEditingManual) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close lyrics",
+                                    tint = SameBeatColors.SecondaryText
+                                )
+                            }
+                        }
+                        providerAndOffsetControls()
+                    }
+                    lyricsBodyBox(
+                        Modifier
+                            .weight(0.64f)
+                            .fillMaxHeight()
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                ) {
+                    // Header: Mini album art + Track info + Aa Romanize chip + Paste/Edit & Close actions
+                    // Frosted elevated container in Liquid Glass prevents any background text bleed-through.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let { mod ->
+                                if (themeTokens.isGlassStyle) {
+                                    mod
+                                        .sameBeatCardSurface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            tokens = themeTokens,
+                                            elevated = true
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                } else {
+                                    mod
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SameBeatArtwork(
+                            url = track?.thumbUrl,
+                            contentDescription = track?.title ?: "Lyrics",
+                            imageLoader = imageLoader,
+                            cornerRadius = 10.dp,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .border(1.dp, SameBeatColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track?.title ?: "Lyrics",
+                                color = SameBeatColors.PrimaryText,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = track?.artist?.ifBlank { "Unknown Artist" } ?: "",
+                                    color = SameBeatColors.SecondaryText,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (lyricsState is LyricsUiState.Found) {
+                                    LyricsSourceBadge(lyrics = lyricsState.lyrics)
+                                }
+                            }
+                        }
+                        if (hasNonLatinScript && !isEditingManual) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (isRomanized) SameBeatColors.AuroraCyan.copy(alpha = 0.2f)
+                                        else SameBeatColors.ElevatedSurface
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.BorderSubtle,
+                                        shape = RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { onToggleRomanized() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Aa",
+                                    color = if (isRomanized) SameBeatColors.AuroraCyan else SameBeatColors.PrimaryText,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        if (track != null) {
+                            IconButton(
+                                onClick = {
+                                    if (!isEditingManual && lyricsState is LyricsUiState.Found) {
+                                        manualDraft = if (lyricsState.lyrics.isSynced) {
+                                            LyricsParser.serializeToLrc(lyricsState.lyrics.syncedLines)
+                                        } else {
+                                            lyricsState.lyrics.plainText
+                                        }
+                                    }
+                                    isEditingManual = !isEditingManual
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EditNote,
+                                    contentDescription = "Paste or edit lyrics",
+                                    tint = if (isEditingManual) SameBeatColors.AuroraCyan else SameBeatColors.SecondaryText
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close lyrics",
+                                tint = SameBeatColors.SecondaryText
+                            )
+                        }
+                    }
+
+                    providerAndOffsetControls()
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    lyricsBodyBox(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
         }
     }
 }

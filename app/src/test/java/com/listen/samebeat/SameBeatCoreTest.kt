@@ -6528,5 +6528,39 @@ class SameBeatCoreTest {
         assertEquals(96f, helper.detailContentBottomPaddingDp(hasMiniPlayer = true), 0.001f)
         assertEquals(24f, helper.detailContentBottomPaddingDp(hasMiniPlayer = false), 0.001f)
     }
+
+    @Test
+    fun sameBeatTabletLayout_handlesPhonePortraitTabletAndLandscapeTabletBreakpoints() {
+        val layout = com.listen.samebeat.ui.components.SameBeatTabletLayout
+
+        // Phones (< 600dp): untouched defaults
+        for ((w, h) in listOf(360f to 780f, 412f to 915f, 599f to 800f)) {
+            assertEquals(com.listen.samebeat.ui.components.DeviceLayoutMode.PHONE, layout.resolveLayoutMode(w, h))
+            assertFalse(layout.isTablet(w))
+            assertNull(layout.bottomChromeMaxWidthDp(w))
+            assertNull(layout.detailContentMaxWidthDp(w))
+            assertEquals(285f, layout.chatBubbleMaxWidthDp(w), 0.001f)
+            assertFalse(layout.useTwoColumnNowPlaying(w, h))
+        }
+
+        // Portrait tablets (~3:4 / 4:5, width >= 600dp and height >= width)
+        assertEquals(com.listen.samebeat.ui.components.DeviceLayoutMode.TABLET_PORTRAIT, layout.resolveLayoutMode(600f, 800f))
+        assertEquals(com.listen.samebeat.ui.components.DeviceLayoutMode.TABLET_PORTRAIT, layout.resolveLayoutMode(720f, 960f))
+        assertTrue(layout.isTablet(720f))
+        assertEquals(600f, layout.bottomChromeMaxWidthDp(720f)!!, 0.001f)
+        assertEquals(760f, layout.detailContentMaxWidthDp(720f)!!, 0.001f)
+        assertEquals(640f, layout.modalSheetMaxWidthDp(720f, 960f, allowWideLandscape = true), 0.001f)
+        assertEquals(489.6f, layout.chatBubbleMaxWidthDp(720f), 0.05f)
+        assertFalse(layout.useTwoColumnNowPlaying(720f, 960f))
+
+        // Landscape tablets (width > height && width >= 600dp)
+        assertEquals(com.listen.samebeat.ui.components.DeviceLayoutMode.TABLET_LANDSCAPE, layout.resolveLayoutMode(960f, 600f))
+        assertEquals(com.listen.samebeat.ui.components.DeviceLayoutMode.TABLET_LANDSCAPE, layout.resolveLayoutMode(1100f, 700f))
+        assertTrue(layout.isTabletLandscape(960f, 600f))
+        assertTrue(layout.useTwoColumnNowPlaying(960f, 600f))
+        assertEquals(880f, layout.modalSheetMaxWidthDp(960f, 600f, allowWideLandscape = true), 0.001f)
+        assertEquals(640f, layout.modalSheetMaxWidthDp(960f, 600f, allowWideLandscape = false), 0.001f)
+        assertEquals(560f, layout.chatBubbleMaxWidthDp(1100f), 0.001f)
+    }
 }
 
